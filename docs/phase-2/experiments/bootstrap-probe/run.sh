@@ -30,6 +30,7 @@ program = "/system/bin/servicemanager"
 args = []
 profile = "system"
 restart = "never"
+property_permissions = ["servicemanager.ready"]
 
 [[tasks]]
 id = "hwservicemanager"
@@ -37,6 +38,7 @@ program = "/system_ext/bin/hwservicemanager"
 args = []
 profile = "system"
 restart = "never"
+property_permissions = ["hwservicemanager.*"]
 EOF
 target/debug/andlinkd --config "$WORK/config.toml" >"$WORK/daemon.out" 2>&1 &
 PID=$!

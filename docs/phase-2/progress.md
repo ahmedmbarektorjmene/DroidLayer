@@ -137,3 +137,61 @@ No genuine Android framework/services boot, no PackageManager/installd install,
 no app launch, no SurfaceFlinger/DisplayManager, no Wayland window. B1 critical;
 B2/B3/B4/B5/B7/B8/B9/B10/B11/B12/B13 still open/partial as documented in
 `blockers.md`.
+
+## 2026-12-16 - Production property service (B4 component) and B1 SwiftShader ICD probe
+
+### Implemented and verified
+
+- **Production property service (B4 component, partial):** new
+  `crates/andlink-sandbox/src/property.rs` started by the session supervisor
+  before `SessionEvent::Ready`. It parses the bundle serialized `property_info`
+  trie, initializes Bionic `prop_area` files for all contexts plus
+  `properties_serial`, seeds partition build props in AOSP order with boot
+  derivations (`ro.product.*`, `ro.build.fingerprint`, abilist, vendor API
+  level) and `ro.property_service.version=2`, and serves
+  `PROP_MSG_SETPROP2`/legacy v1 on `/dev/socket/property_service` with property
+  name/value/type validation, `ro.*` write-once, dirty backup/serial/futex
+  notification, and explicit control-property rejection (`ctl.*`,
+  `sys.powerctl`, `selinux.restorecon_recursive`).
+- **Non-SELinux property ACL model:** writes are default-deny per task via
+  config `property_permissions` (exact name or trailing `*`) for system-profile
+  tasks only; app-profile declarations are rejected at config validation.
+  `SO_PEERCRED` PIDs are mapped to managed tasks by `/proc/<pid>/status` PPid
+  walking so shell/helper descendants inherit task identity. This is an
+  explicit, documented divergence from Android SELinux domains (B2/B3 remain
+  open).
+- **Tests:** `cargo test --workspace --offline` -> 26 passed (15
+  `andlink-runtime`, 11 `andlink-sandbox`), including new property service unit
+  tests for serialized trie parsing, prop area add/update/serial/long values,
+  v1/v2 protocol, ACL/app denial, type validation, read-only, malformed
+  names/control properties, and boot seeding/derivation.
+- **Production-runtime property probe:**
+  `docs/phase-2/experiments/property-probe/run.sh` -> log
+  `docs/phase-2/logs/property-probe.log`. Genuine Android 17 `/system/bin/sh`,
+  `getprop`, `setprop` through `andlinkd` read seeded props, wrote
+  `test.andlink.value` with explicit ACL, were denied without grant and from
+  app profile (`PROP_ERROR_PERMISSION_DENIED`), rejected invalid bool
+  (`PROP_ERROR_INVALID_VALUE`), rejected `ro.build.version.sdk` overwrite
+  (`PROP_ERROR_READ_ONLY_PROPERTY`), and rejected `ctl.start`
+  (`PROP_ERROR_HANDLE_CONTROL_MESSAGE`).
+- **Bootstrap probe after property service:** log
+  `docs/phase-2/logs/bootstrap-probe-b4.log`: genuine `hwservicemanager`
+  successfully wrote `hwservicemanager.disabled=false` via v2 property protocol;
+  `servicemanager` no longer logged the old-protocol warning; both still abort
+  with SIGABRT on SELinux context handling (B2/B3).
+- **B1 direct SwiftShader probe (local, not yet packaged reproducibly):**
+  Bionic x86_64 `vulkan.pastel.so` built locally from pinned AOSP SwiftShader
+  (`612a16bff02042e51d6bb154dfd4107d43ed876f`) with NDK r30. Probe
+  `docs/phase-2/experiments/b1-vulkan-probe/` log
+  `docs/phase-2/logs/b1-swiftshader-icd-probe.log`: direct
+  `vk_icdGetInstanceProcAddr` -> `vkCreateInstance` -> SwiftShader physical
+  device/queue OK inside production `andlinkd`. Framework loader integration
+  (property selection/ANGLE) and SF/DisplayManager/pixels remain OPEN.
+
+### Still not achieved
+
+No genuine Android framework/services boot, no Binder service registration,
+no APEX/init full lifecycle, no PackageManager/installd install, no app launch,
+no SurfaceFlinger/DisplayManager frames, no Wayland window. B1 critical;
+B2/B3/B4(init lifecycle)/B5/B7/B8/B9/B10/B11/B12/B13 remain open/partial as
+recorded in `blockers.md`.

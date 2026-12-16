@@ -8,9 +8,9 @@ shims, and no pass claims from experiment-only harnesses.
 
 | Layer | What | Command / location | Current status |
 |---|---|---|---|
-| L1 Host unit tests | Config validation, path resolution, bundle contract, subuid parsing/map composition, control protocol serialization, sandbox map validation/protocol, APK AXML/preflight | `cargo test --workspace --offline` | **20 passed** (15 runtime, 5 sandbox) |
+| L1 Host unit tests | Config validation, path resolution, bundle contract, subuid parsing/map composition, control protocol serialization, sandbox map validation/protocol, APK AXML/preflight, property service parser/protocol/ACL | `cargo test --workspace --offline` | **26 passed** (15 runtime, 11 sandbox) |
 | L2 Host runtime acceptance | Real daemon/CLI/sandbox lifecycle and security negative tests against genuine Android 17 binaries | `scripts/phase2/run-milestone1.sh` | **PASS** (Milestone 1) |
-| L3 Android service bootstrap tests | Real property service/init, servo managers, apexd, zygote, system_server, HALs; no shims in maps | Planned M2 | Not yet implemented |
+| L3 Android service bootstrap tests | Real property service/init, service managers, apexd, zygote, system_server, HALs; no shims in maps | `docs/phase-2/experiments/{property-probe,bootstrap-probe}/run.sh` + planned M2 | Property service component **PASS** with genuine getprop/setprop; full bootstrap not implemented (B2/B3/B4 lifecycle) |
 | L4 Graphics/virtual display tests | SurfaceFlinger/DisplayManager bring-up, frame buffer correctness, stress | Planned M3 | Blocked B1 |
 | L5 APK/app lifecycle tests | Host APK preflight; real PackageManager install, launch under sandbox, data persist, crash/restart, JIT/AOT | `scripts/phase2/run-apk-preflight-tests.sh` + planned M4/M5 | Preflight **PASS**; PackageManager install/app launch not implemented (blocked) |
 | L6 Wayland/input/audio/network tests | xdg_toplevel presentation, frame commit/release, keyboard/pointer injection, brokers | Planned M6 | Not yet implemented |
@@ -63,6 +63,31 @@ assertions). Formal log: `docs/phase-2/logs/apk-preflight.log` (PASS). Unit log:
 
 This is host preflight only; it does not install or launch the APK and makes no
 PackageManager claim. See `docs/phase-2/apk-installation.md`.
+
+## 2c. Production property service tests (L1/L3 partial, B4)
+
+Unit tests (`cargo test -p andlink-sandbox --offline`, 11 sandbox tests incl. 6
+property tests) cover serialized `property_info` trie parsing, `prop_area`
+add/update/serial/long values, v1 and v2 socket protocols, per-task ACL and
+app-profile denial, property type validation, `ro.*` write-once semantics,
+malformed names/control-property rejection, and build.prop seeding/derivation.
+
+Production-runtime probe: `docs/phase-2/experiments/property-probe/run.sh`,
+log `docs/phase-2/logs/property-probe.log`. Genuine Android 17 `/system/bin/sh`,
+`getprop`, `setprop` through `andlinkd` assert:
+- seeded values `ro.property_service.version=2`, `ro.build.version.sdk=37`,
+  derived fingerprint/model/abilist and `ro.vendor.api_level`;
+- explicit `property_permissions` grant allows add/update and read-back;
+- missing grant and app-profile task are denied (`PROP_ERROR_PERMISSION_DENIED`);
+- invalid bool value rejected (`PROP_ERROR_INVALID_VALUE`) leaving old value;
+- `ro.*` update rejected (`PROP_ERROR_READ_ONLY_PROPERTY`);
+- `ctl.start` rejected (`PROP_ERROR_HANDLE_CONTROL_MESSAGE`).
+
+Bootstrap probe log `docs/phase-2/logs/bootstrap-probe-b4.log` additionally
+shows genuine `hwservicemanager` writing `hwservicemanager.disabled=false`
+through the property service; both service managers still abort on SELinux
+context handling (B2/B3 open). This is not full init/service lifecycle or
+SELinux domain enforcement.
 
 ## 3. Milestone 1 end-to-end acceptance (L2)
 
@@ -224,8 +249,12 @@ test names; each must produce reproducible logs/evidence):
 
 ## 6. Current verification verdict
 
-- **Milestone 1 host runtime foundation: PASS** on the local host (16 unit tests,
-  e2e acceptance script, logs referenced above).
+- **Milestone 1 host runtime foundation: PASS** on the local host (26 unit
+  tests currently; original 16 in the M1 log, e2e acceptance script, logs
+  referenced above).
+- **B4 production property service component: PASS** with genuine
+  getprop/setprop and hwservicemanager write; full init/service lifecycle,
+  APEX readiness and SELinux domain semantics remain open.
 - **Phase 2 complete / Android apps run as native Wayland windows: NOT YET.**
   Blockers B1-B5, B7-B13 remain open/partial as documented in
   [blockers.md](blockers.md); M2-M8 are not implemented.

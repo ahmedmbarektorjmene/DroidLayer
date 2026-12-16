@@ -106,7 +106,7 @@ Library plus binary `andlink-sandbox session --spec <file|-> --control-fd <fd>`.
   | `/dev` | fresh tmpfs with allowlisted devices: null, zero, full, random, urandom |
   | `/dev/binderfs` | binderfs mount; `binder`, `hwbinder`, `vndbinder` added via `BINDER_CTL_ADD` |
   | `/dev/binder`, `/dev/hwbinder`, `/dev/vndbinder` | bind mounts of binderfs nodes |
-  | `/dev/__properties__/property_info` | staged trie file (property service itself is B4) |
+  | `/dev/__properties__/property_info` | staged trie file; the production property service (B4 component) creates `prop_area` files beside it and serves `/dev/socket/property_service` |
   | `/proc` | procfs mounted in session PID namespace |
   | `/mnt`, `/storage`, `/sdcard`, `/etc`, `/root`, `/dev/socket` | empty skeleton dirs for later milestones |
 
@@ -224,7 +224,7 @@ Config selection uses `--config` or `$XDG_CONFIG_HOME/andlink/config.toml` /
 `~/.config/andlink/config.toml`. Future commands (`install`, `launch`, `stop`,
 `uninstall`, AOSP tooling) are planned in the implementation plan; they must not
 be exposed until backed by real runtime components. Genuine APK installation via
-PackageManager/installd is not implemented yet (B1/B4 bootstrap blockers).
+PackageManager/installd is not implemented yet (B1/B2/B3 bootstrap blockers; the production property service B4 component exists but full init/service lifecycle is pending).
 
 ## 4. Persistent Android data (blocker B6)
 
@@ -251,7 +251,8 @@ tooling for subordinate-owned trees.
 - Baseline seccomp denylist (kernel attack surface / namespace escape syscalls).
 - Binderfs instance per session mounted inside the user namespace; app Landlock
   allows `/dev/binderfs` and device nodes. Binder security contexts/ACLs are
-  not claimed (B2/B3, B4).
+  not claimed (B2/B3). Default-deny per-task property write ACLs are enforced by
+  the production property service component (B4; explicit non-SELinux model).
 - Host daemon runs unprivileged as the invoking user; it relies on unprivileged
   user namespaces + newuidmap/newgidmap + kernel Landlock/seccomp/binderfs.
 
@@ -270,8 +271,9 @@ Milestone 1 does not present windows and does not start Android framework
 services. The interface contracts for later milestones:
 
 - **Android system services (M2):** run real AOSP `servicemanager`, `hwservicemanager`,
-  property service, `installd`, `apexd`, `zygote`, `surfaceflinger` and
-  `system_server` in the session with production adaptations for B2/B3/B4/B5/B7/B10.
+  property service (B4 component exists), `installd`, `apexd`, `zygote`,
+  `surfaceflinger` and `system_server` in the session with production
+  adaptations for B2/B3/B4/B5/B7/B10.
 - **Graphics/display (M3, B1):** host-compatible allocator/composer/EGL path so
   genuine SurfaceFlinger/DisplayManagerService initialize; one Android task/window
   maps to one virtual display and one Wayland `xdg_toplevel`.

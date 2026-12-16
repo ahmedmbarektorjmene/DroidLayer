@@ -11,7 +11,7 @@ B1 remains the critical technical blocker for framework boot and app windows.
 | **B1** | Host-compatible graphics stack for SurfaceFlinger/DisplayManager | **Critical** | **OPEN**; production probes reproduce EGL/ANGLE failure; no Bionic software Vulkan/GLES+allocator/composer yet | M3 (critical path) |
 | **B2** | No host SELinux; AOSP property/service secctx absent | High | **OPEN**; no shim in production crates; production model not implemented | M2/M7 |
 | **B3** | Rust kernel Binder lacks LSM secctx; AOSP aspect path | High | **OPEN**; binderfs/devices implemented, no secctx adaptation | M2/M7 |
-| **B4** | Real init/property service not in production | High | **OPEN**; production probe shows genuine servicemanager/hwservicemanager abort without property service | M2 |
+| **B4** | Real init/property service not in production | High | **PARTIAL**; production property service implemented and verified with genuine getprop/setprop and hwservicemanager write; init/service lifecycle and APEX readiness remain | M2 |
 | **B5** | cgroup v2/task_profiles BPF/PSI absence; libprocessgroup | High | **OPEN**; no processgroup shim used; no cgroup integration | M5/M7 |
 | **B6** | Persistent Android `/data` across mapped UIDs | High | **MITIGATED/CLOSED for M1 session model**; validated persistence + ownership + isolation; lifecycle/quotas open | M1 done; follow-ups M4/M7 |
 | **B7** | Missing vendor HALs/VINTF and watchdog HIDL crash | Medium-High | **OPEN**; not addressed in M1 | M2 |
@@ -56,11 +56,20 @@ B1 remains the critical technical blocker for framework boot and app windows.
   SELinux preload. The session sandbox relies on userns, mount isolation,
   Landlock, UID separation and seccomp. AOSP services relying on SELinux calls
   are not booted yet.
+- **Phase 2 update (2026-12-16):** the production property service now
+  enforces a separate default-deny property-write ACL model per task (see B4),
+  and genuine `hwservicemanager` successfully writes
+  `hwservicemanager.disabled=false`. However both genuine `servicemanager`
+  and `hwservicemanager` still abort in their SELinux/context-manager paths
+  (`Failed to acquire hwservicemanager context`; servicemanager SIGABRT) with
+  no SELinux filesystem present. Logs: `docs/phase-2/logs/bootstrap-probe-b4.log`,
+  `docs/phase-2/logs/property-probe.log`.
 - **Next step:** define and test the production non-SELinux security model:
-  property service ACLs, service registration/caller allowlists, Binder UID/PID
-  attribution, reduced system-task privileges. Any AOSP adaptation must be a
-  small pinned-source patch, not a permissive shim; negative tests must show
-  policy enforcement. Document residual divergence from Android SELinux.
+  property service ACLs (implemented), service registration/caller allowlists,
+  Binder UID/PID attribution, reduced system-task privileges. Any AOSP
+  adaptation must be a small pinned-source patch, not a permissive shim;
+  negative tests must show policy enforcement. Document residual divergence
+  from Android SELinux.
 
 ### B3 - Rust kernel Binder lacks LSM security-context path (High, OPEN)
 
@@ -80,26 +89,46 @@ B1 remains the critical technical blocker for framework boot and app windows.
   transactions, FD passing, UID/PID attribution, death notification and negative
   ACL tests through genuine service manager; no `LD_PRELOAD` production shim.
 
-### B4 - Real init/property service (High, OPEN)
+### B4 - Real init/property service (High, PARTIAL)
 
 - **Evidence:** Phase 1 D used a minimal experimental framework harness and
   minimal `PROP_MSG_SETPROP2` property service, not full AOSP init/rc/ueventd/vold.
 - **M1 status:** Sandbox stages the bundle `property_info` file at
-  `/dev/__properties__/property_info`; there is no property service daemon or
-  init.rc/service lifecycle yet. Daemon/system task started via control protocol
-  is the only lifecycle mechanism.
-- **Phase 2 probe (2026-12-16):** genuine `servicemanager` and
-  `hwservicemanager` started as system tasks via `andlinkd` (no shims) both abort
-  immediately with SIGABRT; logs show old property protocol because
-  `ro.property_service.version` is unset and failure setting
-  `hwservicemanager.disabled`. Script/log:
-  `docs/phase-2/experiments/bootstrap-probe/`, `docs/phase-2/logs/bootstrap-probe.log`,
-  `docs/phase-2/android-bootstrap.md`.
-- **Next step:** decide between adapting real AOSP init/property_service for
-  non-SELinux namespace operation or implementing a documented production
-  bootstrap supervisor that preserves Android property/service semantics; test
-  ordering, restart, property ACLs, service notifications and APEX readiness.
-  Whichever route, no experiment harness binary in production.
+  `/dev/__properties__/property_info`; there was no property service daemon or
+  init.rc/service lifecycle yet.
+- **Baseline Phase 2 probe:** genuine `servicemanager` and `hwservicemanager`
+  started as system tasks via `andlinkd` (no shims) both aborted immediately
+  with SIGABRT; servicemanager logged old property protocol because
+  `ro.property_service.version` was unset and hwservicemanager failed to set
+  `hwservicemanager.disabled`. Log: `docs/phase-2/logs/bootstrap-probe.log`.
+- **Implemented (component, 2026-12-16):** `crates/andlink-sandbox/src/property.rs`
+  starts a production property service in the session supervisor before tasks:
+  parses the bundle serialized `property_info` trie, initializes all Bionic
+  `prop_area` files and `properties_serial`, seeds partition `build.prop` files
+  with AOSP ordering/derivations and `ro.property_service.version=2`, serves
+  `PROP_MSG_SETPROP2` and v1 socket requests with name/value/type validation,
+  `ro.*` write-once semantics, dirty-backup/serial/futex notifications, and
+  explicit default-deny per-task property ACLs (`property_permissions`; app
+  tasks always denied) with `SO_PEERCRED` PID/descendant attribution. Control
+  properties (`ctl.*`, `sys.powerctl`, `selinux.restorecon_recursive`) are
+  rejected until real control actions exist.
+- **Verification:** `cargo test -p andlink-sandbox --offline` property tests;
+  genuine `/system/bin/sh`, `getprop`, `setprop` through production `andlinkd`
+  in `docs/phase-2/experiments/property-probe/run.sh` -> log
+  `docs/phase-2/logs/property-probe.log` (seeded props, allowed write/update,
+  default-deny ACL, app-profile denial, invalid bool type, `ro.*` read-only,
+  control rejection, descendant PID attribution). Re-run bootstrap probe with
+  explicit ACLs -> log `docs/phase-2/logs/bootstrap-probe-b4.log`: genuine
+  hwservicemanager sets `hwservicemanager.disabled=false` through the property
+  service and servicemanager no longer uses the old protocol, but both still
+  abort on SELinux context handling (B2/B3).
+- **Remaining:** no AOSP `init` rc/service ordering/lifecycle/restart actions,
+  no `ctl.*` service control or `property_service_for_system`, no full
+  readiness state machine, and no APEX activation/readiness (B10). Also no
+  SELinux domain enforcement (documented non-SELinux ACL divergence).
+- **Next step:** add production service ordering/lifecycle/readiness and APEX
+  activation semantics without fake control actions or permissive shims; then
+  complete B2/B3 to get genuine servicemanager/hwservicemanager staying alive.
 
 ### B5 - Cgroups/task_profiles/BPF/PSI and libprocessgroup (High, OPEN)
 
@@ -248,7 +277,7 @@ B1 remains the critical technical blocker for framework boot and app windows.
 | `experiments/phase1/binder/selinux_shim.c` (permissive libselinux) | Excluded; B2 open |
 | `experiments/phase1/binder/binder_nosecctx_shim.c` (libandlink-binder-nosecctx) | Excluded; B3 open |
 | `experiments/phase1/binder/framework_shim.c` (libprocessgroup no-op) | Excluded; B5 open |
-| `experiments/phase1/guest/framework-harness` (minimal init/property substitute) | Excluded; B4 open |
+| `experiments/phase1/guest/framework-harness` (minimal init/property substitute) | Excluded; replaced by production property service, B4 init lifecycle still partial |
 | Phase 1 `prop-exec` process-wide property helper / `LD_PRELOAD` wrappers | Excluded; no production reference |
 | Prepared prebuilt SDK payload under `.phase1-work` | Used only via dev stage script for M1 verification; not a release artifact; B8 open |
 

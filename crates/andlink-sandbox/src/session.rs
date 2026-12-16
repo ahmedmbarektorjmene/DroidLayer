@@ -1,7 +1,8 @@
 //! Session namespace setup and in-namespace supervisor (PID 1).
 
 use crate::{
-    IdMapEntry, SandboxSpec, SessionCommand, SessionEvent, TaskProfile, TaskRuntimeStatus, TaskSpec,
+    property::PropertyService, IdMapEntry, SandboxSpec, SessionCommand, SessionEvent, TaskProfile,
+    TaskRuntimeStatus, TaskSpec,
 };
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::{CStr, CString};
@@ -729,6 +730,41 @@ struct TaskEntry {
     running: bool,
 }
 
+fn read_proc_ppid(pid: i32) -> Option<i32> {
+    let text = fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix("PPid:") {
+            return rest.split_whitespace().next()?.parse().ok();
+        }
+    }
+    None
+}
+
+/// Resolve a property client PID to the managed task that owns it, walking
+/// /proc parent links so children of a managed service inherit its ACL identity.
+fn resolve_peer_task<'a>(pid: u32, tasks: &'a HashMap<String, TaskEntry>) -> Option<&'a TaskSpec> {
+    let mut cur = pid as i32;
+    for _ in 0..32 {
+        if cur <= 0 {
+            break;
+        }
+        if let Some(t) = tasks.values().find(|t| t.running && t.pid == Some(cur)) {
+            return Some(&t.spec);
+        }
+        if cur == 1 {
+            break;
+        }
+        let Some(ppid) = read_proc_ppid(cur) else {
+            break;
+        };
+        if ppid <= 0 || ppid == cur {
+            break;
+        }
+        cur = ppid;
+    }
+    None
+}
+
 fn prepare_app_data(uid: u32, gid: u32) -> Result<(), String> {
     fs::create_dir_all("/data/user").map_err(|e| format!("create /data/user: {e}"))?;
     let _ = fs::set_permissions("/data/user", fs::Permissions::from_mode(0o755));
@@ -1149,6 +1185,12 @@ fn spawn_task(
             if u == 0 || g == 0 {
                 return Err(format!("app task {} must not run as uid/gid 0", task.id));
             }
+            if !task.property_permissions.is_empty() {
+                return Err(format!(
+                    "app task {} must not declare property permissions",
+                    task.id
+                ));
+            }
             if !uid_in_map(&spec.uid_map, u) || !uid_in_map(&spec.gid_map, g) {
                 return Err(format!(
                     "app task {} uid/gid {}:{} not in session id maps",
@@ -1163,6 +1205,14 @@ fn spawn_task(
                     "system task {} must specify both uid and gid or neither",
                     task.id
                 ));
+            }
+            for pattern in &task.property_permissions {
+                if !crate::property::is_valid_permission_pattern(pattern) {
+                    return Err(format!(
+                        "system task {} has invalid property permission {pattern:?}",
+                        task.id
+                    ));
+                }
             }
             if let (Some(u), Some(g)) = (uid, gid) {
                 if !uid_in_map(&spec.uid_map, u) || !uid_in_map(&spec.gid_map, g) {
@@ -1291,6 +1341,7 @@ fn run_supervisor(spec: SandboxSpec, control_fd: RawFd) -> Result<(), String> {
     }
     install_stop_handlers();
     let abi = query_landlock_abi();
+    let mut property = PropertyService::start()?;
     send_event(
         control_fd,
         &SessionEvent::Ready {
@@ -1367,15 +1418,32 @@ fn run_supervisor(spec: SandboxSpec, control_fd: RawFd) -> Result<(), String> {
                 }
             }
         }
-        // Poll control socket briefly so exits are reported promptly.
-        let mut pfd = libc::pollfd {
-            fd: control_fd,
-            events: libc::POLLIN,
-            revents: 0,
-        };
+        // Poll control socket and property listener briefly so exits and
+        // property requests are handled promptly.
+        let mut pfds = [
+            libc::pollfd {
+                fd: control_fd,
+                events: libc::POLLIN,
+                revents: 0,
+            },
+            libc::pollfd {
+                fd: property.as_ref().map(|p| p.listener_fd()).unwrap_or(-1),
+                events: libc::POLLIN,
+                revents: 0,
+            },
+        ];
+        let nfds = if property.is_some() { 2 } else { 1 };
         let timeout = if shutting { 25 } else { 100 };
-        let pr = unsafe { libc::poll(&mut pfd, 1, timeout) };
-        if pr > 0 && (pfd.revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR)) != 0 {
+        let pr = unsafe { libc::poll(pfds.as_mut_ptr(), nfds, timeout) };
+        if pr > 0
+            && property.is_some()
+            && (pfds[1].revents & (libc::POLLIN | libc::POLLERR | libc::POLLHUP)) != 0
+        {
+            if let Some(svc) = property.as_mut() {
+                svc.accept_pending(|pid| resolve_peer_task(pid, &tasks));
+            }
+        }
+        if pr > 0 && (pfds[0].revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR)) != 0 {
             let alive = match recv_available(control_fd, &mut read_buf) {
                 Ok(v) => v,
                 Err(e) => return Err(e),

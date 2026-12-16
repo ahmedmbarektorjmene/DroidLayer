@@ -1,0 +1,46 @@
+daemon: pid=102687 clean_shutdown=false config=/home/torchi/Projects/Android-Linux/.phase2-work/bootstrap-probe/config.toml
+session: state=running pid=Some(102689) restarts=0 binderfs=true landlock_abi=Some(11)
+task servicemanager: state=failed profile=system uid=None gid=None pid=None restarts=0 last_exit=Some(ExitReport { code: None, signal: Some(6) })
+task hwservicemanager: state=failed profile=system uid=None gid=None pid=None restarts=0 last_exit=Some(ExitReport { code: None, signal: Some(6) })
+--- daemon ---
+[andlinkd 1797438948083] INFO starting andlinkd pid=102687 config=/home/torchi/Projects/Android-Linux/.phase2-work/bootstrap-probe/config.toml bundle=/home/torchi/Projects/Android-Linux/.phase2-work/bundle
+[andlinkd 1797438948083] INFO started session helper pid=102689 (binderfs=true)
+[andlinkd 1797438948156] INFO session ready (Landlock ABI 11)
+[andlinkd 1797438948157] INFO requested spawn of task servicemanager
+[andlinkd 1797438948157] INFO requested spawn of task hwservicemanager
+[andlinkd 1797438948167] INFO task servicemanager started pid=2
+[andlinkd 1797438948169] INFO task hwservicemanager started pid=3
+[andlinkd 1797438948281] INFO task servicemanager exited code=None signal=Some(6)
+[andlinkd 1797438948282] INFO task hwservicemanager exited code=None signal=Some(6)
+[andlinkd 1797438951103] INFO shutdown requested
+[andlinkd 1797438951105] INFO session supervisor reported shutdown complete
+[andlinkd 1797438951106] WARN session control socket closed by helper
+[andlinkd 1797438951118] WARN session control socket closed by helper
+[andlinkd 1797438951119] INFO session helper pid=102689 exited status=exit status: 0
+[andlinkd 1797438951121] INFO shutdown complete (clean)
+--- session ---
+[andlinkd 1797438948083] starting Android session via /home/torchi/Projects/Android-Linux/target/debug/andlink-sandbox
+[andlink-property] loaded 112 entries from /system/build.prop
+[andlink-property] loaded 23 entries from /system_ext/etc/build.prop
+[andlink-property] loaded 88 entries from /vendor/build.prop
+[andlink-property] loaded 75 entries from /product/etc/build.prop
+[andlink-property] applied 266/266 boot properties from build.prop files
+[andlink-property] derived ro.product.brand=Android
+[andlink-property] derived ro.product.device=emu64x
+[andlink-property] derived ro.product.manufacturer=unknown
+[andlink-property] derived ro.product.model=Android SDK built for x86_64
+[andlink-property] derived ro.product.name=sdk_phone64_x86_64
+[andlink-property] derived ro.build.product=emu64x
+[andlink-property] derived ro.build.fingerprint=Android/sdk_phone64_x86_64/emu64x:17/CE2A.260420.051.A3/16571990:userdebug/test-keys
+[andlink-property] derived ro.product.cpu.abilist=x86_64
+[andlink-property] derived ro.vendor.api_level=202604
+[andlink-property] ready: 382 contexts, 279 seeded property values (serial 279)
+libc: Fatal signal 6 (SIGABRT), code -1 (SI_QUEUE) in tid 2 (servicemanager), pid 2 (servicemanager)
+[andlink-property] task=hwservicemanager pid=3 uid=0 set hwservicemanager.disabled=false (context u:object_r:hwservicemanager_prop:s0)
+SELinux: Loaded hwservice context from:
+		/system/etc/selinux/plat_hwservice_contexts
+		/system_ext/etc/selinux/system_ext_hwservice_contexts
+		/product/etc/selinux/product_hwservice_contexts
+		/vendor/etc/selinux/vendor_hwservice_contexts
+Failed to acquire hwservicemanager context.
+libc: Fatal signal 6 (SIGABRT), code -1 (SI_QUEUE) in tid 3 (hwservicemanage), pid 3 (hwservicemanage)

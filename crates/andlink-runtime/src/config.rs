@@ -101,6 +101,8 @@ pub struct TaskConfig {
     #[serde(default)]
     pub gid: Option<u32>,
     #[serde(default)]
+    pub property_permissions: Vec<String>,
+    #[serde(default)]
     pub restart: RestartPolicy,
     #[serde(default = "default_restart_backoff_ms")]
     pub restart_backoff_ms: u64,
@@ -229,6 +231,14 @@ impl ResolvedConfig {
                     t.id
                 ));
             }
+            for pattern in &t.property_permissions {
+                if !andlink_sandbox::property::is_valid_permission_pattern(pattern) {
+                    return Err(format!(
+                        "task {} has invalid property_permissions pattern {pattern:?}",
+                        t.id
+                    ));
+                }
+            }
             match t.profile {
                 Profile::App => {
                     let u = t
@@ -241,6 +251,12 @@ impl ResolvedConfig {
                         return Err(format!(
                             "app task {} must not use uid/gid 0 (got {}:{})",
                             t.id, u, g
+                        ));
+                    }
+                    if !t.property_permissions.is_empty() {
+                        return Err(format!(
+                            "app task {} must not declare property_permissions",
+                            t.id
                         ));
                     }
                 }
@@ -359,6 +375,10 @@ restart_backoff_ms = 200
             ("version = 1\n[paths]\nbundle = \"b\"\n[[tasks]]\nid = \"a\"\nprogram = \"/system/bin/sh\"\nprofile = \"system\"\nuid = 2000\n", "both uid and gid"),
             // bad restart backoff
             ("version = 1\n[paths]\nbundle = \"b\"\n[[tasks]]\nid = \"a\"\nprogram = \"/system/bin/sh\"\nprofile = \"system\"\nrestart_backoff_ms = 1\n", "restart_backoff_ms"),
+            // wildcard-only property ACL pattern
+            ("version = 1\n[paths]\nbundle = \"b\"\n[[tasks]]\nid = \"a\"\nprogram = \"/system/bin/sh\"\nprofile = \"system\"\nproperty_permissions = [\"*\"]\n", "invalid property_permissions"),
+            // app tasks may not request property writes
+            ("version = 1\n[paths]\nbundle = \"b\"\n[[tasks]]\nid = \"a\"\nprogram = \"/system/bin/sh\"\nprofile = \"app\"\nuid = 10001\ngid = 10001\nproperty_permissions = [\"test.*\"]\n", "must not declare property_permissions"),
         ];
         for (idx, (text, needle)) in cases.iter().enumerate() {
             let p = dir.join(format!("bad-{idx}.toml"));
@@ -384,6 +404,7 @@ restart_backoff_ms = 200
             profile: Profile::System,
             uid: None,
             gid: None,
+            property_permissions: vec!["test.*".into(), "ro.test.value".into()],
             restart: RestartPolicy::Never,
             restart_backoff_ms: 500,
         }];
@@ -397,6 +418,10 @@ restart_backoff_ms = 200
         assert_eq!(
             cfg.tasks[0].args,
             vec!["-c".to_string(), "echo hi".to_string()]
+        );
+        assert_eq!(
+            cfg.tasks[0].property_permissions,
+            vec!["test.*".to_string(), "ro.test.value".to_string()]
         );
         let _ = fs::remove_dir_all(dir);
     }
@@ -438,6 +463,15 @@ pub fn render_initial_config(bundle: &Path, tasks: &[TaskConfig]) -> String {
         }
         if let Some(g) = t.gid {
             out.push_str(&format!("gid = {g}\n"));
+        }
+        if !t.property_permissions.is_empty() {
+            let perms = t
+                .property_permissions
+                .iter()
+                .map(|p| format!("{p:?}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            out.push_str(&format!("property_permissions = [{perms}]\n"));
         }
         let restart = match t.restart {
             RestartPolicy::Never => "never",

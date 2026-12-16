@@ -10,6 +10,7 @@
 //! libprocessgroup no-op, minimal init/property service) are intentionally not
 //! part of this crate.
 
+pub mod property;
 pub mod session;
 
 use serde::{Deserialize, Serialize};
@@ -76,6 +77,10 @@ pub struct TaskSpec {
     pub uid: Option<u32>,
     #[serde(default)]
     pub gid: Option<u32>,
+    /// Explicit property-write ACL patterns for system tasks (exact names or
+    /// trailing '*'). Empty means deny all writes. Ignored/denied for apps.
+    #[serde(default)]
+    pub property_permissions: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -232,6 +237,7 @@ mod tests {
                 profile: TaskProfile::App,
                 uid: Some(10000),
                 gid: Some(10000),
+                property_permissions: Vec::new(),
             },
         };
         let json = serde_json::to_string(&cmd).unwrap();

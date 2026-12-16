@@ -1,0 +1,85 @@
+daemon: pid=105722 clean_shutdown=false config=/home/torchi/Projects/Android-Linux/.phase2-work/property-probe/config.toml
+session: state=running pid=Some(105724) restarts=0 binderfs=true landlock_abi=Some(11)
+task allowed-probe: state=exited profile=system uid=None gid=None pid=None restarts=0 last_exit=Some(ExitReport { code: Some(0), signal: None })
+task ungranted-probe: state=exited profile=system uid=None gid=None pid=None restarts=0 last_exit=Some(ExitReport { code: Some(0), signal: None })
+task app-probe: state=exited profile=app uid=Some(10001) gid=Some(10001) pid=None restarts=0 last_exit=Some(ExitReport { code: Some(0), signal: None })
+--- daemon ---
+[andlinkd 1797439146058] INFO starting andlinkd pid=105722 config=/home/torchi/Projects/Android-Linux/.phase2-work/property-probe/config.toml bundle=/home/torchi/Projects/Android-Linux/.phase2-work/bundle
+[andlinkd 1797439146058] INFO started session helper pid=105724 (binderfs=true)
+[andlinkd 1797439146141] INFO session ready (Landlock ABI 11)
+[andlinkd 1797439146143] INFO requested spawn of task allowed-probe
+[andlinkd 1797439146143] INFO requested spawn of task ungranted-probe
+[andlinkd 1797439146143] INFO requested spawn of task app-probe
+[andlinkd 1797439146153] INFO task allowed-probe started pid=2
+[andlinkd 1797439146155] INFO task ungranted-probe started pid=3
+[andlinkd 1797439146156] INFO task app-probe started pid=4
+[andlinkd 1797439146187] INFO task app-probe exited code=Some(0) signal=None
+[andlinkd 1797439146350] INFO task allowed-probe exited code=Some(0) signal=None
+[andlinkd 1797439147249] INFO task ungranted-probe exited code=Some(0) signal=None
+[andlinkd 1797439150080] INFO shutdown requested
+[andlinkd 1797439150082] INFO session supervisor reported shutdown complete
+[andlinkd 1797439150083] WARN session control socket closed by helper
+[andlinkd 1797439150094] WARN session control socket closed by helper
+[andlinkd 1797439150096] INFO session helper pid=105724 exited status=exit status: 0
+[andlinkd 1797439150098] INFO shutdown complete (clean)
+--- session ---
+[andlinkd 1797439146058] starting Android session via /home/torchi/Projects/Android-Linux/target/debug/andlink-sandbox
+[andlink-property] loaded 112 entries from /system/build.prop
+[andlink-property] loaded 23 entries from /system_ext/etc/build.prop
+[andlink-property] loaded 88 entries from /vendor/build.prop
+[andlink-property] loaded 75 entries from /product/etc/build.prop
+[andlink-property] applied 266/266 boot properties from build.prop files
+[andlink-property] derived ro.product.brand=Android
+[andlink-property] derived ro.product.device=emu64x
+[andlink-property] derived ro.product.manufacturer=unknown
+[andlink-property] derived ro.product.model=Android SDK built for x86_64
+[andlink-property] derived ro.product.name=sdk_phone64_x86_64
+[andlink-property] derived ro.build.product=emu64x
+[andlink-property] derived ro.build.fingerprint=Android/sdk_phone64_x86_64/emu64x:17/CE2A.260420.051.A3/16571990:userdebug/test-keys
+[andlink-property] derived ro.product.cpu.abilist=x86_64
+[andlink-property] derived ro.vendor.api_level=202604
+[andlink-property] ready: 382 contexts, 279 seeded property values (serial 279)
+[andlink-property] deny 'app.andlink.value' task=app-probe pid=6 uid=10001 gid=10001: no ACL grant (target context u:object_r:default_prop:s0)
+libc: Unable to set property "app.andlink.value" to "hacked": PROP_ERROR_PERMISSION_DENIED (0x18)
+Failed to set property 'app.andlink.value' to 'hacked'.
+See dmesg for error reason.
+app_rc=0
+[andlink-property] deny 'ungranted.andlink.value' task=ungranted-probe pid=5 uid=0 gid=0: no ACL grant (target context u:object_r:default_prop:s0)
+libc: Unable to set property "ungranted.andlink.value" to "hacked": PROP_ERROR_PERMISSION_DENIED (0x18)
+Failed to set property 'ungranted.andlink.value' to 'hacked'.
+See dmesg for error reason.
+PROBE allowed: ro.property_service.version=2
+app_get=
+PROBE app: APP_DONE
+PROBE ungranted: rc=1 get=
+PROBE allowed: ro.build.fingerprint=Android/sdk_phone64_x86_64/emu64x:17/CE2A.260420.051.A3/16571990:userdebug/test-keys
+PROBE allowed: ro.product.cpu.abilist=x86_64
+PROBE allowed: ro.vendor.api_level=202604
+PROBE allowed: ro.build.version.sdk=37
+[andlink-property] task=allowed-probe pid=15 uid=0 set test.andlink.value=hello (context u:object_r:default_prop:s0)
+PROBE allowed: set hello rc=0 get=hello
+[andlink-property] task=allowed-probe pid=17 uid=0 set test.andlink.value=world (context u:object_r:default_prop:s0)
+PROBE allowed: set world rc=0 get=world
+[andlink-property] deny 'denied.andlink.value' task=allowed-probe pid=19 uid=0 gid=0: no ACL grant (target context u:object_r:default_prop:s0)
+libc: Unable to set property "denied.andlink.value" to "hacked": PROP_ERROR_PERMISSION_DENIED (0x18)
+Failed to set property 'denied.andlink.value' to 'hacked'.
+See dmesg for error reason.
+PROBE allowed: ungranted rc=1 get=
+[andlink-property] task=allowed-probe pid=21 uid=0 set servicemanager.ready=true (context u:object_r:servicemanager_prop:s0)
+PROBE allowed: bool true rc=0 get=true
+[andlink-property] deny 'servicemanager.ready' task=allowed-probe pid=23 uid=0 gid=0: value does not match type 'bool'
+libc: Unable to set property "servicemanager.ready" to "yes": PROP_ERROR_INVALID_VALUE (0x14)
+Failed to set property 'servicemanager.ready' to 'yes'.
+See dmesg for error reason.
+PROBE allowed: bool invalid rc=1 get=true
+libc: Unable to set property "ro.build.version.sdk" to "99": PROP_ERROR_READ_ONLY_PROPERTY (0xb)
+Failed to set property 'ro.build.version.sdk' to '99'.
+See dmesg for error reason.
+PROBE allowed: ro update rc=1 get=37
+[andlink-property] deny 'ctl.start' task=allowed-probe pid=27 uid=0 gid=0: control properties are not enabled
+libc: Unable to set property "ctl.start" to "surfaceflinger": PROP_ERROR_HANDLE_CONTROL_MESSAGE (0x20)
+Failed to set property 'ctl.start' to 'surfaceflinger'.
+See dmesg for error reason.
+PROBE allowed: ctl rc=1
+PROBE allowed: ALLOWED_DONE
+PROBE ungranted: UNGRANTED_DONE
