@@ -1,0 +1,19 @@
+andlink-nsrun: init socket /dev/socket/zygote fd=3
+andlink-nsrun: init socket /dev/socket/usap_pool_primary fd=4
+[framework-harness] area_init rc=-1 (fsetxattr limitation expected)
+[framework-harness] seeded 77 properties
+[framework-harness] property_service listening
+[framework-harness] starting servicemanager
+[framework-harness] starting hwservicemanager
+[framework-harness] starting graphics allocator (minigbm)
+[framework-harness] starting graphics composer3 (ranchu)
+[framework-harness] starting surfaceflinger
+[framework-harness] allocator exited early: ExitStatus(unix_wait_status(256))
+[framework-harness] starting lights HAL
+[framework-harness] starting installd
+[framework-harness] starting android.system.suspend-service
+[framework-harness] starting apexd daemon (registers apexservice)
+[framework-harness] starting zygote64
+[framework-harness] zygote pid 24
+no suitable EGLConfig found, giving up (format: 1, vendor: Android, version: 1.4 Android META-EGL, extensions: EGL_ANDROID_front_buffer_auto_refresh EGL_ANDROID_get_native_client_buffer EGL_ANDROID_presentation_time EGL_EXT_surface_CTA861_3_metadata EGL_EXT_surface_SMPTE2086_metadata EGL_KHR_get_all_proc_addresses EGL_KHR_swap_buffers_with_damage EGL_ANDROID_get_frame_timestamps , Client API: OpenGL_ES)
+[framework-harness] zygote exited: ExitStatus(unix_wait_status(9))

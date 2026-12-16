@@ -1,0 +1,3 @@
+LIBSELINUX_R {
+  global: *;
+};

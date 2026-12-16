@@ -1,0 +1,14 @@
+[workspace]
+resolver = "2"
+members = [
+    "bionic-smoke",
+    "smoke-cdylib",
+    "sandbox-probe",
+    "frame-client",
+    "binder-test",
+    "framework-harness",
+]
+
+[profile.release]
+debug = false
+strip = false

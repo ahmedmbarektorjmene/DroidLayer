@@ -1,0 +1,26 @@
+andlink-nsrun: Landlock ABI 11 enabled for app uid 10000
+andlink-nsrun: seccomp-BPF app denylist installed (25 syscalls)
+[sandbox] pid=1 uid=10000 gid=10000
+[sandbox] ALLOW write /data/user/10000/own.txt ok
+[sandbox] ALLOW write /tmp/scratch.txt ok
+[sandbox] ALLOW open /dev/null ok
+[sandbox] ALLOW open /dev/zero ok
+[sandbox] ALLOW open /dev/binder fd=3 BINDER_VERSION ioctl rc=0 version=8 errno=Os { code: 2, kind: NotFound, message: "No such file or directory" }
+[sandbox] ALLOW read /system/bin/toybox (611232 bytes)
+[sandbox] DENY read /system/build.prop (root-only mode 0600; apps use property area): Permission denied (os error 13)
+[sandbox] DENY read /etc/hostname: No such file or directory (os error 2)
+[sandbox] DENY read /etc/passwd: No such file or directory (os error 2)
+[sandbox] DENY read /home/torchi/Projects/Android-Linux/docs/phase-0/report.md: No such file or directory (os error 2)
+[sandbox] DENY read /proc/1/root/etc/passwd: No such file or directory (os error 2)
+[sandbox] ALLOW read /proc/1/cmdline (private pidns self): "/andlink/sandbox-probe "
+[sandbox] fixture visible in mount namespace /data/user/10001/secret.txt mode=644 size=21
+[sandbox] DENY read other app data /data/user/10001/secret.txt: Permission denied (os error 13)
+[sandbox] DENY write other app data /data/user/10001/secret.txt: Permission denied (os error 13)
+[sandbox] fixture visible in mount namespace /data/host-secret.txt mode=644 size=24
+[sandbox] DENY read /data/host-secret.txt: Permission denied (os error 13)
+[sandbox] DENY write /dev/__properties__: Permission denied (os error 13)
+[sandbox] mount(tmpfs) rc=-1 errno=Os { code: 1, kind: PermissionDenied, message: "Operation not permitted" }
+[sandbox] ptrace(PTRACE_TRACEME) rc=-1 errno=Os { code: 1, kind: PermissionDenied, message: "Operation not permitted" }
+[sandbox] unshare(CLONE_NEWUSER) rc=-1 errno=Os { code: 1, kind: PermissionDenied, message: "Operation not permitted" }
+[sandbox] ALLOW read /proc/self/status (1200 bytes)
+[sandbox] RESULT=PASS

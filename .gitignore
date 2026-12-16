@@ -1,0 +1,9 @@
+/.phase1-work/
+/experiments/phase1/target/
+/experiments/phase1/guest/target/
+/target/
+**/target/
+**/__pycache__/
+*.pyc
+*.swp
+.DS_Store

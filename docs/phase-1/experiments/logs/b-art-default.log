@@ -1,0 +1,20 @@
+[prop-exec] area_init rc=-1 (ignored; staged property_info present)
+[prop-exec] seeded 10 properties; exec /apex/com.android.art/bin/dalvikvm64
+[art] mode=all
+[art] java.vm.name=Dalvik
+[art] java.vm.version=2.1.0
+[art] java.version=0
+[art] os.arch=x86_64
+[art] runtime.maxMemory=268435456
+[art] totalMaps=2282 bootImageMaps=35
+[art] firstBootMap=7071c000-70a20000 rw-p 00000000 00:00 0                                  [anon:dalvik-/system/framework/boot.art]
+[art] bootImage=PASS
+[art] corelibs=PASS
+[art] jni add=42 callback=java-cb:ping threadCallback=java-cb:thread last=thread
+[art] jni vmInfo=JNI_OnLoad=called JNIEnv=0x7fc1a2412cd0
+[art] jni=PASS
+[art] threads counter=160000 sync=160000 -> PASS
+[art] gc totalBefore=2097152 totalAfter=25215008 free=25133056 weakCleared=true sink=1128
+[art] gc=PASS
+[art] exceptions=PASS msg=phase1-check
+[art] OVERALL=PASS

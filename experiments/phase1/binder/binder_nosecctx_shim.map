@@ -1,0 +1,10 @@
+LIBC {
+  global:
+    ioctl;
+};
+LIBBINDER {
+  global:
+    _ZN7android7BBinder16setRequestingSidEb;
+    _ZNK7android14IPCThreadState22getServingStackPointerEv;
+  _ZNK7android8hardware14IPCThreadState22getServingStackPointerEv;
+};
