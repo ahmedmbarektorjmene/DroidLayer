@@ -8,10 +8,10 @@ B1 remains the critical technical blocker for framework boot and app windows.
 
 | ID | Blocker | Severity | Phase 2 status | Milestone |
 |---|---|---|---|---|
-| **B1** | Host-compatible graphics stack for SurfaceFlinger/DisplayManager | **Critical** | **OPEN**; unchanged technical blocker; M1 implements no graphics | M3 (critical path) |
+| **B1** | Host-compatible graphics stack for SurfaceFlinger/DisplayManager | **Critical** | **OPEN**; production probes reproduce EGL/ANGLE failure; no Bionic software Vulkan/GLES+allocator/composer yet | M3 (critical path) |
 | **B2** | No host SELinux; AOSP property/service secctx absent | High | **OPEN**; no shim in production crates; production model not implemented | M2/M7 |
 | **B3** | Rust kernel Binder lacks LSM secctx; AOSP aspect path | High | **OPEN**; binderfs/devices implemented, no secctx adaptation | M2/M7 |
-| **B4** | Real init/property service not in production | High | **OPEN**; only property_info staging file in rootfs | M2 |
+| **B4** | Real init/property service not in production | High | **OPEN**; production probe shows genuine servicemanager/hwservicemanager abort without property service | M2 |
 | **B5** | cgroup v2/task_profiles BPF/PSI absence; libprocessgroup | High | **OPEN**; no processgroup shim used; no cgroup integration | M5/M7 |
 | **B6** | Persistent Android `/data` across mapped UIDs | High | **MITIGATED/CLOSED for M1 session model**; validated persistence + ownership + isolation; lifecycle/quotas open | M1 done; follow-ups M4/M7 |
 | **B7** | Missing vendor HALs/VINTF and watchdog HIDL crash | Medium-High | **OPEN**; not addressed in M1 | M2 |
@@ -35,6 +35,12 @@ B1 remains the critical technical blocker for framework boot and app windows.
 - **Production policy:** Do not fake SurfaceFlinger/DisplayManager/HWC or
   bypass the graphics path; do not claim framework boot until genuine SurfaceFlinger
   and DisplayManagerService initialize in the production runtime.
+- **Phase 2 probes (2026-12-16):** Bionic x86_64 EGL probe through production
+  `andlinkd` shows default EGL initializes but `eglChooseConfig` returns 0;
+  direct genuine ANGLE fails `eglInitialize` with Vulkan error -3 because only
+  goldfish/gfxstream `vulkan.ranchu.so` is shipped. Reproducible scripts/logs:
+  `docs/phase-2/experiments/b1-egl-probe/`, `docs/phase-2/logs/b1-{egl,angle}-probe.log`,
+  `docs/phase-2/graphics.md`.
 - **Next step (M3):** dedicated spike to evaluate real AOSP-compatible options:
   Bionic-built Mesa (llvmpipe/zink) or SwiftShader EGL/GLES + a real composer/
   allocator HAL suited to host DRM/Wayland, or minimal documented AOSP fork if
@@ -82,6 +88,13 @@ B1 remains the critical technical blocker for framework boot and app windows.
   `/dev/__properties__/property_info`; there is no property service daemon or
   init.rc/service lifecycle yet. Daemon/system task started via control protocol
   is the only lifecycle mechanism.
+- **Phase 2 probe (2026-12-16):** genuine `servicemanager` and
+  `hwservicemanager` started as system tasks via `andlinkd` (no shims) both abort
+  immediately with SIGABRT; logs show old property protocol because
+  `ro.property_service.version` is unset and failure setting
+  `hwservicemanager.disabled`. Script/log:
+  `docs/phase-2/experiments/bootstrap-probe/`, `docs/phase-2/logs/bootstrap-probe.log`,
+  `docs/phase-2/android-bootstrap.md`.
 - **Next step:** decide between adapting real AOSP init/property_service for
   non-SELinux namespace operation or implementing a documented production
   bootstrap supervisor that preserves Android property/service semantics; test

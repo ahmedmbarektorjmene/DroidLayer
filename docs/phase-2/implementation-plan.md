@@ -12,7 +12,7 @@ technical blockers (notably B1 graphics).
 | **A** | Production runtime foundation | `andlink-sandbox`, `andlink-runtime`, `andlinkd`, `andlink-cli`, config/layout/bundle/doctor/control, tests | **Milestone 1 implemented and verified** (host runtime foundation; no Android framework/app launch yet) |
 | **B** | Android session bootstrap | Real init/property service, servicemanager/hwservicemanager, installd, apexd, zygote, system_server minimal services; production B2/B3/B4/B5/B7/B10 adaptations | Planned (M2); depends on B1 for full framework gate, some pieces can progress independently |
 | **C** | Graphics, display, frame transport | Host-compatible graphics stack for SurfaceFlinger/DisplayManager (B1); virtual display per task; frame buffers via brokered sockets/memfd/dmabuf; future Wayland frame path | Planned (M3/M6); **blocked by critical B1** |
-| **D** | APK management | Preflight (zip/manifest/ABI x86_64/no ARM), PackageManager/installd install flow, split APK sessions, failure reporting, verification/provenance | Planned (M4) |
+| **D** | APK management | Preflight (zip/manifest/ABI x86_64/no ARM), PackageManager/installd install flow, split APK sessions, failure reporting, verification/provenance | **Partial M4:** host preflight + CLI inspect/check + project test APK implemented/tested; PackageManager/installd install flow blocked on framework boot |
 | **E** | Application execution and lifecycle | ActivityManager/zygote/app_process launch, per-app sandbox application in zygote hook or documented launcher fallback, persistent data per UID, process groups/cgroups (B5), restart/crash lifecycle | Planned (M5); M1 provides sandbox + task runtime substrate |
 | **F** | Wayland integration and input | Host glibc Rust Wayland client (one xdg_toplevel per Android task/window), decorations, frame presentation/synchronization, seat input capture + keycode/coordinate mapping into Android InputManager | Planned (M6) |
 | **G** | Production security, isolation, reproducibility and release | SELinux-less security model/ACLs (B2/B3), seccomp allowlist and Binder ACLs (B11), threat model, pinned-source build server/CI (B8/B9), SBOM/licenses/source offer, packaging | In progress: M1 baseline sandbox + doctor + source/build pin skeleton; full hardening and build server planned (M7/M8) |
@@ -102,7 +102,16 @@ and validated (pixel/checksum); no EGLConfig/minigbm failure; reproducibility on
 supported GPU/software-render matrix documented. This gates M5/M6 full
 acceptance.
 
-### M4 - APK management
+### M4 - APK management (partial: host preflight implemented 2026-12-16)
+
+**Implemented:** `andlink_runtime::apk` ZIP/binary-AXML parser, metadata and
+ABI/split/signature-scheme preflight, `andlink apk inspect/check`, project-owned
+test APK source/build script and preflight acceptance tests. Logs:
+`docs/phase-2/logs/apk-preflight.log`, `docs/phase-2/logs/unit-tests-apk.log`.
+
+**Still pending:** genuine PackageManager/installd install flow, daemon/CLI
+`install`, split APK sessions, install/uninstall/query acceptance; blocked by
+framework boot (B1/B2/B3/B4/B5/B7/B10).
 
 **Scope:** Rust preflight (valid zip/APK, AndroidManifest metadata needs,
 x86_64 ABI policy rejecting ARM-only apps early), package install orchestration

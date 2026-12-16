@@ -218,11 +218,13 @@ Foreground host daemon, one per `run_dir` (flock). Responsibilities implemented:
 
 Commands implemented: `init --bundle PATH [--config PATH] [--force]`,
 `doctor [--config PATH]`, `status [--config PATH]`,
-`shutdown [--config PATH]`, `version`. Config selection uses `--config` or
-`$XDG_CONFIG_HOME/andlink/config.toml` / `~/.config/andlink/config.toml`.
-Future commands (`run`, `install`, `launch`, `kill`, `update`, AOSP tooling)
-are planned in the implementation plan; they must not be exposed until backed
-by real runtime components.
+`shutdown [--config PATH]`, `version`, and host-side preflight
+`apk inspect <apk> [--json]` / `apk check <apk> [--json]` (does not install).
+Config selection uses `--config` or `$XDG_CONFIG_HOME/andlink/config.toml` /
+`~/.config/andlink/config.toml`. Future commands (`install`, `launch`, `stop`,
+`uninstall`, AOSP tooling) are planned in the implementation plan; they must not
+be exposed until backed by real runtime components. Genuine APK installation via
+PackageManager/installd is not implemented yet (B1/B4 bootstrap blockers).
 
 ## 4. Persistent Android data (blocker B6)
 

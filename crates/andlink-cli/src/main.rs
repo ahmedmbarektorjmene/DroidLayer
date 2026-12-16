@@ -1,3 +1,4 @@
+use andlink_runtime::apk::{inspect_apk, preflight_apk, ApkInfo};
 use andlink_runtime::config::{self, default_config_path, render_initial_config, ResolvedConfig};
 use andlink_runtime::control::{send_request, ControlRequest, StatusReport};
 use andlink_runtime::hostcheck;
@@ -15,8 +16,130 @@ fn usage() -> ! {
     );
     eprintln!("  status [--config PATH]                         query andlinkd status");
     eprintln!("  shutdown [--config PATH]                       request graceful daemon shutdown");
+    eprintln!("  apk inspect <FILE.apk> [--json]                inspect APK metadata and install preflight");
+    eprintln!("  apk check <FILE.apk> [--json]                  validate APK install preflight (exit 1 if unsupported)");
     eprintln!("  version                                        print version");
     exit(2);
+}
+
+fn print_apk_info(info: &ApkInfo) {
+    println!("path: {}", info.path);
+    println!("size: {} bytes  sha256: {}", info.size_bytes, info.sha256);
+    println!(
+        "package: {}  versionCode: {:?}  versionName: {:?}",
+        info.package_name, info.version_code, info.version_name
+    );
+    println!(
+        "sdk: min={:?} target={:?}  extractNativeLibs={:?}",
+        info.min_sdk, info.target_sdk, info.extract_native_libs
+    );
+    println!(
+        "launcher: {:?}  activities: {}",
+        info.launcher_activity,
+        info.activities.len()
+    );
+    for a in &info.activities {
+        println!(
+            "  activity {} exported={:?} launcher={}",
+            a.name, a.exported, a.launcher
+        );
+    }
+    println!("native ABIs: [{}]", info.native_abis.join(", "));
+    println!("selected ABI: {:?}", info.selected_abi);
+    for l in &info.native_libs {
+        println!("  native lib: {l}");
+    }
+    println!("permissions: [{}]", info.permissions.join(", "));
+    println!(
+        "split: {} splitName={:?} requiresSplits={}",
+        info.is_split, info.split_name, info.requires_splits
+    );
+    println!("signature schemes: [{}]", info.signature_schemes.join(", "));
+    match info.preflight() {
+        Ok(pf) => println!(
+            "install preflight: OK (package={} selected_abi={:?} launcher={:?})",
+            pf.package_name, pf.selected_abi, pf.launcher_activity
+        ),
+        Err(e) => println!("install preflight: FAILED ({e})"),
+    }
+}
+
+fn cmd_apk(sub: Option<&str>, path: Option<&PathBuf>, json: bool) -> ! {
+    let Some(sub) = sub else {
+        eprintln!("andlink apk: expected subcommand 'inspect' or 'check'");
+        exit(2);
+    };
+    let Some(path) = path else {
+        eprintln!("andlink apk {sub}: APK path is required");
+        exit(2);
+    };
+    match sub {
+        "inspect" => match inspect_apk(path) {
+            Ok(info) => {
+                if json {
+                    match serde_json::to_string_pretty(&info) {
+                        Ok(s) => println!("{s}"),
+                        Err(e) => {
+                            eprintln!("andlink apk inspect: serialize: {e}");
+                            exit(1);
+                        }
+                    }
+                } else {
+                    print_apk_info(&info);
+                }
+                exit(0);
+            }
+            Err(e) => {
+                if json {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&e).unwrap_or_else(|_| e.to_string())
+                    );
+                }
+                eprintln!("andlink apk inspect: {e}");
+                exit(1);
+            }
+        },
+        "check" => match preflight_apk(path) {
+            Ok((_info, pf)) => {
+                if json {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&pf)
+                            .unwrap_or_else(|e| format!("{{\"error\": \"{e}\"}}"))
+                    );
+                } else {
+                    println!(
+                        "install preflight OK: package={} version={:?}/{:?} min_sdk={:?} target_sdk={:?} launcher={:?} abi={:?} schemes=[{}] sha256={}",
+                        pf.package_name,
+                        pf.version_code,
+                        pf.version_name,
+                        pf.min_sdk,
+                        pf.target_sdk,
+                        pf.launcher_activity,
+                        pf.selected_abi,
+                        pf.signature_schemes.join(","),
+                        pf.apk_sha256
+                    );
+                }
+                exit(0);
+            }
+            Err(e) => {
+                if json {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&e).unwrap_or_else(|_| e.to_string())
+                    );
+                }
+                eprintln!("andlink apk check: FAILED ({e})");
+                exit(1);
+            }
+        },
+        other => {
+            eprintln!("andlink apk: unknown subcommand {other}");
+            exit(2);
+        }
+    }
 }
 
 fn print_status(s: &StatusReport) {
@@ -45,6 +168,7 @@ fn main() {
     let mut config_path: Option<PathBuf> = None;
     let mut bundle: Option<PathBuf> = None;
     let mut force = false;
+    let mut json = false;
     let mut positional: Vec<String> = Vec::new();
     let mut i = 0usize;
     while i < args.len() {
@@ -65,6 +189,7 @@ fn main() {
                 bundle = Some(PathBuf::from(&args[i]));
             }
             "--force" => force = true,
+            "--json" => json = true,
             other if other.starts_with('-') => {
                 eprintln!("andlink: unknown option {other}");
                 usage();
@@ -187,6 +312,11 @@ fn main() {
                     exit(1);
                 }
             }
+        }
+        "apk" => {
+            let sub = positional.get(1).map(|s| s.as_str());
+            let path = positional.get(2).map(PathBuf::from);
+            cmd_apk(sub, path.as_ref(), json);
         }
         other => {
             let _ = config::default_config_path();

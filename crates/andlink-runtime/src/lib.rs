@@ -1,3 +1,4 @@
+pub mod apk;
 pub mod bundle;
 pub mod config;
 pub mod control;

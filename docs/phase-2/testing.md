@@ -8,11 +8,11 @@ shims, and no pass claims from experiment-only harnesses.
 
 | Layer | What | Command / location | Current status |
 |---|---|---|---|
-| L1 Host unit tests | Config validation, path resolution, bundle contract, subuid parsing/map composition, control protocol serialization, sandbox map validation/protocol | `cargo test --workspace --offline` | **16 passed** (11 runtime, 5 sandbox) |
+| L1 Host unit tests | Config validation, path resolution, bundle contract, subuid parsing/map composition, control protocol serialization, sandbox map validation/protocol, APK AXML/preflight | `cargo test --workspace --offline` | **20 passed** (15 runtime, 5 sandbox) |
 | L2 Host runtime acceptance | Real daemon/CLI/sandbox lifecycle and security negative tests against genuine Android 17 binaries | `scripts/phase2/run-milestone1.sh` | **PASS** (Milestone 1) |
 | L3 Android service bootstrap tests | Real property service/init, servo managers, apexd, zygote, system_server, HALs; no shims in maps | Planned M2 | Not yet implemented |
 | L4 Graphics/virtual display tests | SurfaceFlinger/DisplayManager bring-up, frame buffer correctness, stress | Planned M3 | Blocked B1 |
-| L5 APK/app lifecycle tests | Install/preflight, real APK launch under sandbox, data persist, crash/restart, JIT/AOT | Planned M4/M5 | Not yet implemented |
+| L5 APK/app lifecycle tests | Host APK preflight; real PackageManager install, launch under sandbox, data persist, crash/restart, JIT/AOT | `scripts/phase2/run-apk-preflight-tests.sh` + planned M4/M5 | Preflight **PASS**; PackageManager install/app launch not implemented (blocked) |
 | L6 Wayland/input/audio/network tests | xdg_toplevel presentation, frame commit/release, keyboard/pointer injection, brokers | Planned M6 | Not yet implemented |
 | L7 Security hardening tests | Negative suite/fuzzing for sandbox, Binder ACL, seccomp, host isolation | Planned M7 | Partial baseline in L2 |
 | L8 Reproducibility/provenance tests | Pinned source build, checksum/SBOM, clean rebuild comparison, bundle verifier | Planned M8 | Not yet implemented |
@@ -44,6 +44,25 @@ Coverage:
     command); response omits absent fields and round-trips status report.
 - Binary crates currently have no unit tests; their behavior is covered by L2
   and doctor/init checks.
+
+## 2b. APK preflight tests (L1/L5 partial, M4)
+
+Command: `scripts/phase2/run-apk-preflight-tests.sh` (builds workspace offline,
+builds the test APK via `scripts/phase2/build-test-apk.sh`, runs preflight
+assertions). Formal log: `docs/phase-2/logs/apk-preflight.log` (PASS). Unit log:
+`docs/phase-2/logs/unit-tests-apk.log` (20 passed). Assertions:
+
+- test APK `com.example.andlinktest` builds, `apksigner verify` passes with APK
+  Signature Scheme v3, `aapt2 dump badging` reports versionCode 1, versionName
+  1.0, targetSdk 37, launchable activity `com.example.andlinktest.MainActivity`;
+- `andlink apk inspect --json` fields and SHA-256/size match file;
+- `andlink apk check --json` returns preflight OK;
+- corrupt file rejected (`InvalidZip`); arm64-v8a-only APK rejected
+  (`UnsupportedAbi`) while inspect reports its ABI; unsigned APK rejected
+  (`UnsignedApk`).
+
+This is host preflight only; it does not install or launch the APK and makes no
+PackageManager claim. See `docs/phase-2/apk-installation.md`.
 
 ## 3. Milestone 1 end-to-end acceptance (L2)
 

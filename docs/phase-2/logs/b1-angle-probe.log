@@ -1,0 +1,12 @@
+daemon: pid=88304 clean_shutdown=false config=/home/torchi/Projects/Android-Linux/.phase2-work/b1-angle-probe/config.toml
+session: state=running pid=Some(88306) restarts=0 binderfs=true landlock_abi=Some(11)
+task angle-probe: state=failed profile=system uid=None gid=None pid=None restarts=0 last_exit=Some(ExitReport { code: Some(3), signal: None })
+--- probe output (session.log) ---
+[andlinkd 1797434940025] starting Android session via /home/torchi/Projects/Android-Linux/target/debug/andlink-sandbox
+ERR: Display.cpp:1097 (initialize): ANGLE Display::initialize error 0: Internal Vulkan error (-3): Initialization of an object could not be completed for implementation-specific reasons, in external/angle/src/libANGLE/renderer/vulkan/vk_renderer.cpp, initialize:2657.
+ERR: Display.cpp:1097 (initialize): ANGLE Display::initialize error 0: Internal Vulkan error (-3): Initialization of an object could not be completed for implementation-specific reasons, in external/angle/src/libANGLE/renderer/vulkan/vk_renderer.cpp, initialize:2657.
+dlopen libEGL_angle.so -> 0x53455245848432b7
+symbols getDisplay=0x7fccbffe3b00 initialize=0x7fccbffe3b50 chooseConfig=0x7fccbffe37c0 queryString=0x7fccbffe3c10
+ANGLE eglGetDisplay -> 0x7fcf02c141f0
+ANGLE eglInitialize -> 0 (0.0)
+ANGLE eglGetError=0x3001

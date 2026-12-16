@@ -21,6 +21,11 @@ production design.
   `andlink`, covering config/doctor, shared session user/mount/PID namespace,
   binderfs, multi-UID app tasks, Landlock, baseline seccomp, persistent `/data`,
   control socket, restart policy, single-instance lock and graceful shutdown.
+- **Phase 2 APK preflight (partial M4):** host-side `andlink apk inspect/check`
+  validates ZIP/manifest metadata, signature scheme presence, x86_64 ABI policy
+  and split rejection; project-owned signed test APK source and reproducible
+  build script are included. Genuine PackageManager/installd installation is
+  **not** implemented yet and `andlink install` is not exposed.
 
 **Not yet achieved:** full Android framework boot, SurfaceFlinger/DisplayManager
 (B1), APK install, app launch, Wayland window presentation, input, audio/network.
@@ -34,7 +39,7 @@ The runtime does **not** yet run Android applications end to end. See
       andlink-sandbox/      session namespace sandbox + in-session supervisor
       andlink-runtime/      config, layout, bundle contract, ID maps, doctor, IPC
       andlinkd/             host daemon: supervision, restarts, state, control
-      andlink-cli/          `andlink` CLI (init, doctor, status, shutdown)
+      andlink-cli/          `andlink` CLI (init, doctor, status, shutdown, apk)
     android/                pinned upstream source lock, forks and patches (policy)
     build/                  remote AOSP build server, toolchain pins, provenance
     packaging/              future distribution packaging (not release-ready)
@@ -87,3 +92,6 @@ see blocker B8.
 - [docs/phase-2/progress.md](docs/phase-2/progress.md)
 - [docs/phase-2/blockers.md](docs/phase-2/blockers.md)
 - [docs/phase-2/testing.md](docs/phase-2/testing.md)
+- [docs/phase-2/android-bootstrap.md](docs/phase-2/android-bootstrap.md)
+- [docs/phase-2/graphics.md](docs/phase-2/graphics.md)
+- [docs/phase-2/apk-installation.md](docs/phase-2/apk-installation.md)

@@ -90,3 +90,50 @@ than experiment scripts.
 4. **M4/M5/M6** app install, app execution, and Wayland/input vertical slice.
 5. **M7** security hardening/threat model and negative test suite before any
    release claim.
+
+## 2026-12-16 - APK preflight, B1/B4 production-runtime diagnostics
+
+Work continued on solvable host-side pieces while B1 remains the critical
+framework gate.
+
+### Implemented and verified
+
+- **Host APK inspection/preflight (partial M4):** new
+  `crates/andlink-runtime/src/apk.rs` (ZIP validation, binary AXML manifest
+  parser, metadata/permissions/activities/launcher, native ABI scan with
+  x86_64-only policy, v1/v2/v3 structural signature scheme detection, split
+  rejection, SHA-256) and CLI `andlink apk inspect|check <apk> [--json]`.
+  `andlink install` is deliberately not exposed because no genuine
+  PackageManager/installd path exists yet.
+- **Project test APK:** `tests/apk/andlink-test/` (Java Activity with status text
+  and clickable button) and `scripts/phase2/build-test-apk.sh` using pinned SDK
+  build-tools 37.0.0 + platform android-37.0 + host JDK; generates
+  `.phase2-work/test-apk/andlink-test.apk` signed with a test-only key. Binary
+  and keystore stay git-ignored.
+- **Tests:** `cargo test --workspace --offline` -> 20 passed (15 runtime, 5
+  sandbox), log `docs/phase-2/logs/unit-tests-apk.log`;
+  `scripts/phase2/run-apk-preflight-tests.sh` -> PASS, log
+  `docs/phase-2/logs/apk-preflight.log` (apksigner v3 + aapt2 verification,
+  inspect/check JSON fields, corrupt -> InvalidZip, arm64-v8a-only ->
+  UnsupportedAbi, unsigned -> UnsignedApk).
+- **B1 production probes (no Phase 1 shims):**
+  `docs/phase-2/experiments/b1-egl-probe/` runs a Bionic x86_64 EGL/GLES2 probe
+  and a direct ANGLE probe as system tasks through `andlinkd`. Logs
+  `docs/phase-2/logs/b1-egl-probe.log` and `b1-angle-probe.log`: default EGL
+  initializes but `eglChooseConfig` returns 0 configs; genuine ANGLE fails
+  `eglInitialize` with Vulkan error -3 because the payload only ships the
+  goldfish/gfxstream `vulkan.ranchu.so` ICD. B1 remains OPEN.
+- **B4 production probe:** `docs/phase-2/experiments/bootstrap-probe/run.sh`
+  starts genuine `servicemanager` and `hwservicemanager` as system tasks with no
+  shims; both immediately SIGABRT because no real property service sets
+  `ro.property_service.version` / accepts property writes. Log
+  `docs/phase-2/logs/bootstrap-probe.log`. B4/B3 remain OPEN.
+- Added docs `docs/phase-2/apk-installation.md`, `graphics.md`,
+  `android-bootstrap.md`.
+
+### Still not achieved
+
+No genuine Android framework/services boot, no PackageManager/installd install,
+no app launch, no SurfaceFlinger/DisplayManager, no Wayland window. B1 critical;
+B2/B3/B4/B5/B7/B8/B9/B10/B11/B12/B13 still open/partial as documented in
+`blockers.md`.
