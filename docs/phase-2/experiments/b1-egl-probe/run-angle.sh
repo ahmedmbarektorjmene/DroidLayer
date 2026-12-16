@@ -29,6 +29,7 @@ shutdown_grace_ms = 500
 
 [session]
 binderfs = true
+boot_properties = { "ro.hardware.vulkan" = "pastel" }
 
 [[tasks]]
 id = "angle-probe"
@@ -39,7 +40,7 @@ restart = "never"
 EOF
 target/debug/andlinkd --config "$WORK/config.toml" >"$WORK/daemon.out" 2>&1 &
 PID=$!
-for i in $(seq 1 50); do
+for i in $(seq 1 150); do
   if ! kill -0 "$PID" 2>/dev/null; then break; fi
   if target/debug/andlink --config "$WORK/config.toml" status 2>/dev/null | grep -q "task angle-probe: state=exited"; then break; fi
   sleep 0.1

@@ -51,6 +51,11 @@ pub struct SessionConfig {
     pub subuid_base: Option<u32>,
     pub subgid_base: Option<u32>,
     pub id_count: Option<u32>,
+    /// Trusted boot/early-init property assignments for the session property
+    /// service (for example device graphics configuration until the AOSP init
+    /// rc engine is integrated).
+    #[serde(default)]
+    pub boot_properties: BTreeMap<String, String>,
 }
 
 impl Default for SessionConfig {
@@ -60,6 +65,7 @@ impl Default for SessionConfig {
             subuid_base: None,
             subgid_base: None,
             id_count: None,
+            boot_properties: BTreeMap::new(),
         }
     }
 }
@@ -204,6 +210,10 @@ impl ResolvedConfig {
             if n == 0 || n > 65_535 {
                 return Err("session.id_count must be between 1 and 65535".into());
             }
+        }
+        for (name, value) in &self.session.boot_properties {
+            andlink_sandbox::property::validate_configured_boot_property(name, value)
+                .map_err(|e| format!("session.boot_properties: {e}"))?;
         }
         let mut seen = std::collections::BTreeSet::new();
         for t in &self.tasks {

@@ -11,6 +11,9 @@ typedef const char *(*eglQueryString_t)(void *, int);
 typedef void *(*eglGetProcAddress_t)(const char *);
 
 int main(void) {
+    setvbuf(stdout, NULL, _IONBF, 0);
+    setvbuf(stderr, NULL, _IONBF, 0);
+    printf("ANGLE_PROBE_START\n");
     void *h = dlopen("/system/lib64/libEGL_angle.so", RTLD_NOW);
     printf("dlopen libEGL_angle.so -> %p\n", h);
     if (!h) { printf("dlopen error: %s\n", dlerror()); return 1; }

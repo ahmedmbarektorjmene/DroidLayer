@@ -396,6 +396,24 @@ pub fn permission_matches(pattern: &str, name: &str) -> bool {
     }
 }
 
+/// Validate a configured boot property name/value before the session starts.
+/// Control properties are rejected until real control actions exist.
+pub fn validate_configured_boot_property(name: &str, value: &str) -> Result<(), String> {
+    if name.starts_with("ctl.") || name == "sys.powerctl" || name == "selinux.restorecon_recursive"
+    {
+        return Err(format!(
+            "boot property {name:?} is a control property and is not supported"
+        ));
+    }
+    if !is_legal_property_name(name) {
+        return Err(format!("invalid boot property name {name:?}"));
+    }
+    if !is_legal_property_value(name, value) {
+        return Err(format!("invalid value for boot property {name:?}"));
+    }
+    Ok(())
+}
+
 fn trim_c_whitespace(value: &str) -> &str {
     let bytes = value.as_bytes();
     let mut start = 0usize;
@@ -999,11 +1017,12 @@ pub struct PropertyService {
 }
 
 impl PropertyService {
-    pub fn start() -> Result<Option<Self>, String> {
+    pub fn start(boot_properties: &BTreeMap<String, String>) -> Result<Option<Self>, String> {
         Self::start_in(
             Path::new(PROP_CONTEXT_ROOT),
             Path::new(PROP_SOCKET_PATH),
             None,
+            boot_properties,
         )
     }
 
@@ -1013,6 +1032,7 @@ impl PropertyService {
         root: &Path,
         socket_path: &Path,
         prop_files: Option<&[PathBuf]>,
+        boot_properties: &BTreeMap<String, String>,
     ) -> Result<Option<Self>, String> {
         let info_path = root.join("property_info");
         if !info_path.exists() {
@@ -1020,6 +1040,20 @@ impl PropertyService {
             return Ok(None);
         }
         let info = PropertyInfo::load(&info_path)?;
+        for (name, value) in boot_properties {
+            validate_configured_boot_property(name, value)?;
+            let Some(lookup) = info.lookup(name) else {
+                return Err(format!(
+                    "boot property {name:?} has no property_info context"
+                ));
+            };
+            if !check_property_type(&lookup.type_name, value) {
+                return Err(format!(
+                    "boot property {name:?} value does not match type '{}'",
+                    lookup.type_name
+                ));
+            }
+        }
         let mut areas = Vec::with_capacity(info.contexts().len());
         for context in info.contexts() {
             if context.is_empty()
@@ -1062,7 +1096,7 @@ impl PropertyService {
             listener_path,
             seeded: 0,
         };
-        service.seed_boot_properties(prop_files);
+        service.seed_boot_properties(prop_files, boot_properties)?;
         eprintln!(
             "[andlink-property] ready: {} contexts, {} seeded property values (serial {})",
             service.info.contexts().len(),
@@ -1317,7 +1351,11 @@ impl PropertyService {
         self.get(name).is_some()
     }
 
-    fn seed_boot_properties(&mut self, prop_files: Option<&[PathBuf]>) {
+    fn seed_boot_properties(
+        &mut self,
+        prop_files: Option<&[PathBuf]>,
+        boot_properties: &BTreeMap<String, String>,
+    ) -> Result<(), String> {
         let mut props: BTreeMap<String, String> = BTreeMap::new();
         let default_files: Vec<PathBuf> = [
             "/system/build.prop",
@@ -1374,7 +1412,35 @@ impl PropertyService {
         eprintln!(
             "[andlink-property] applied {applied}/{attempted} boot properties from build.prop files"
         );
+        let boot_attempted = boot_properties.len();
+        let mut boot_applied = 0usize;
+        for (name, value) in boot_properties {
+            if let Some(existing) = self.get(name) {
+                if existing == *value {
+                    boot_applied += 1;
+                    continue;
+                }
+                return Err(format!(
+                    "configured boot property {name}={value:?} conflicts with existing value {existing:?}"
+                ));
+            }
+            let code = self.set_trusted(name, value);
+            if code != PROP_SUCCESS {
+                return Err(format!(
+                    "configured boot property {name}={value:?} rejected: {code:#x}"
+                ));
+            }
+            boot_applied += 1;
+            eprintln!("[andlink-property] configured boot property {name}={value}");
+        }
+        if boot_attempted > 0 {
+            self.seeded += boot_applied;
+            eprintln!(
+                "[andlink-property] applied {boot_applied}/{boot_attempted} configured boot properties"
+            );
+        }
         self.derive_boot_properties();
+        Ok(())
     }
 
     fn set_derived(&mut self, name: &str, value: &str, log: bool) {
@@ -1867,7 +1933,7 @@ mod tests {
         let dir = tmpdir(tag);
         fs::write(dir.join("property_info"), encode_property_info()).unwrap();
         let socket = dir.join("property_service");
-        let svc = PropertyService::start_in(&dir, &socket, prop_files)
+        let svc = PropertyService::start_in(&dir, &socket, prop_files, &BTreeMap::new())
             .unwrap()
             .unwrap();
         (dir, socket, svc)
@@ -2035,7 +2101,7 @@ mod tests {
         fs::write(dir.join("property_info"), encode_property_info()).unwrap();
         let socket = dir.join("property_service");
         let files = vec![p1, p2];
-        let svc = PropertyService::start_in(&dir, &socket, Some(&files))
+        let svc = PropertyService::start_in(&dir, &socket, Some(&files), &BTreeMap::new())
             .unwrap()
             .unwrap();
         assert_eq!(svc.get("ro.property_service.version").as_deref(), Some("2"));
@@ -2045,6 +2111,43 @@ mod tests {
         // string brand property must have been rejected by type validation.
         assert_eq!(svc.get("ro.product.brand"), None);
         drop(svc);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn property_service_applies_configured_boot_properties_and_rejects_conflicts() {
+        let dir = tmpdir("svc-bootprops");
+        let p = dir.join("props");
+        fs::write(&p, "ro.product.brand=Android\n").unwrap();
+        fs::write(dir.join("property_info"), encode_property_info()).unwrap();
+        let socket = dir.join("property_service");
+        let mut boot = BTreeMap::new();
+        boot.insert("ro.test.boot".to_string(), "7".to_string());
+        let svc = PropertyService::start_in(&dir, &socket, Some(std::slice::from_ref(&p)), &boot)
+            .unwrap()
+            .unwrap();
+        assert_eq!(svc.get("ro.test.boot").as_deref(), Some("7"));
+        drop(svc);
+
+        let mut conflict = BTreeMap::new();
+        conflict.insert("ro.test.boot".to_string(), "8".to_string());
+        assert!(PropertyService::start_in(
+            &dir,
+            &socket,
+            Some(std::slice::from_ref(&p)),
+            &conflict
+        )
+        .is_err());
+
+        let mut bad_type = BTreeMap::new();
+        bad_type.insert("test.bool".to_string(), "yes".to_string());
+        assert!(PropertyService::start_in(
+            &dir,
+            &socket,
+            Some(std::slice::from_ref(&p)),
+            &bad_type
+        )
+        .is_err());
         let _ = fs::remove_dir_all(dir);
     }
 }

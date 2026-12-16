@@ -41,12 +41,25 @@ B1 remains the critical technical blocker for framework boot and app windows.
   goldfish/gfxstream `vulkan.ranchu.so` is shipped. Reproducible scripts/logs:
   `docs/phase-2/experiments/b1-egl-probe/`, `docs/phase-2/logs/b1-{egl,angle}-probe.log`,
   `docs/phase-2/graphics.md`.
-- **Next step (M3):** dedicated spike to evaluate real AOSP-compatible options:
-  Bionic-built Mesa (llvmpipe/zink) or SwiftShader EGL/GLES + a real composer/
-  allocator HAL suited to host DRM/Wayland, or minimal documented AOSP fork if
-  needed. Exit criteria: SurfaceFlinger registers AIDL service and stays alive;
-  DisplayManagerService/system_server get past the previous block; frames can
-  be produced into a virtual display buffer; no experiment shims.
+- **Phase 2 SwiftShader results (2026-12-16):** locally built Bionic x86_64
+  SwiftShader ICD from pinned AOSP `external/swiftshader` commit
+  `612a16bff02042e51d6bb154dfd4107d43ed876f` with NDK r30. Direct ICD probe
+  succeeds (instance/device/queue). With production property service
+  `[session] boot_properties` setting `ro.hardware.vulkan=pastel`, genuine
+  framework `libvulkan.so` enumerates `SwiftShader Device (Subzero)`. Direct
+  ANGLE `eglInitialize` now blocks in `android::waitForAllocator()` ->
+  `AServiceManager_isDeclared()` waiting for the graphics allocator service
+  through the service manager (host gdb backtrace). Logs:
+  `docs/phase-2/logs/b1-{vulkan-probe-swiftshader,swiftshader-icd-probe,angle-swiftshader-wait-allocator}.log`.
+  B1 remains OPEN: no servicemanager/Binder (B2/B3), no allocator HAL (B7), no
+  SurfaceFlinger/DisplayManager/frame/pixel validation, SwiftShader build not
+  yet packaged under pinned patches/scripts (B8).
+- **Next step (M3):** complete B2/B3 genuine Binder service manager path and
+  real graphics allocator/composer HAL closure; then run genuine SurfaceFlinger
+  through the production runtime. Exit criteria: SurfaceFlinger registers AIDL
+  service and stays alive; DisplayManagerService/system_server get past the
+  previous block; frames can be produced into a virtual display buffer and
+  pixel-validated; no experiment shims.
 
 ### B2 - No host SELinux / missing AOSP security contexts (High, OPEN)
 

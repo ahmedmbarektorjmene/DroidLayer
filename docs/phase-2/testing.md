@@ -8,7 +8,7 @@ shims, and no pass claims from experiment-only harnesses.
 
 | Layer | What | Command / location | Current status |
 |---|---|---|---|
-| L1 Host unit tests | Config validation, path resolution, bundle contract, subuid parsing/map composition, control protocol serialization, sandbox map validation/protocol, APK AXML/preflight, property service parser/protocol/ACL | `cargo test --workspace --offline` | **26 passed** (15 runtime, 11 sandbox) |
+| L1 Host unit tests | Config validation, path resolution, bundle contract, subuid parsing/map composition, control protocol serialization, sandbox map validation/protocol, APK AXML/preflight, property service parser/protocol/ACL | `cargo test --workspace --offline` | **27 passed** (15 runtime, 12 sandbox) |
 | L2 Host runtime acceptance | Real daemon/CLI/sandbox lifecycle and security negative tests against genuine Android 17 binaries | `scripts/phase2/run-milestone1.sh` | **PASS** (Milestone 1) |
 | L3 Android service bootstrap tests | Real property service/init, service managers, apexd, zygote, system_server, HALs; no shims in maps | `docs/phase-2/experiments/{property-probe,bootstrap-probe}/run.sh` + planned M2 | Property service component **PASS** with genuine getprop/setprop; full bootstrap not implemented (B2/B3/B4 lifecycle) |
 | L4 Graphics/virtual display tests | SurfaceFlinger/DisplayManager bring-up, frame buffer correctness, stress | Planned M3 | Blocked B1 |
@@ -249,7 +249,7 @@ test names; each must produce reproducible logs/evidence):
 
 ## 6. Current verification verdict
 
-- **Milestone 1 host runtime foundation: PASS** on the local host (26 unit
+- **Milestone 1 host runtime foundation: PASS** on the local host (27 unit
   tests currently; original 16 in the M1 log, e2e acceptance script, logs
   referenced above).
 - **B4 production property service component: PASS** with genuine

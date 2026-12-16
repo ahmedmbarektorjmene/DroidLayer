@@ -32,6 +32,7 @@ shutdown_grace_ms = 500
 
 [session]
 binderfs = true
+boot_properties = { "ro.hardware.vulkan" = "pastel" }
 
 [[tasks]]
 id = "egl-probe"

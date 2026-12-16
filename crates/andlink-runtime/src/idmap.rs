@@ -189,6 +189,7 @@ pub fn build_sandbox_spec(
         gid_map,
         binderfs: cfg.session.binderfs,
         env: BTreeMap::new(),
+        boot_properties: cfg.session.boot_properties.clone(),
     })
 }
 
@@ -251,6 +252,7 @@ mod tests {
             subuid_base: Some(120000),
             subgid_base: Some(220000),
             id_count: Some(2000),
+            ..SessionConfig::default()
         };
         let (u, _) = compose_maps(1000, 1000, 100000, 65536, 200000, 65536, &session).unwrap();
         assert_eq!((u[1].outside, u[1].count), (120000, 2000));
@@ -260,6 +262,7 @@ mod tests {
             subuid_base: Some(160000),
             subgid_base: Some(220000),
             id_count: Some(10000),
+            ..SessionConfig::default()
         };
         let err = compose_maps(1000, 1000, 100000, 65536, 200000, 65536, &bad).unwrap_err();
         assert!(err.contains("outside /etc/subuid range"));
@@ -269,6 +272,7 @@ mod tests {
             subuid_base: None,
             subgid_base: None,
             id_count: Some(0),
+            ..SessionConfig::default()
         };
         assert!(compose_maps(1000, 1000, 100000, 65536, 200000, 65536, &zero).is_err());
     }

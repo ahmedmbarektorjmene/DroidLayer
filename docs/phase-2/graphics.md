@@ -59,6 +59,43 @@ into Bionic processes is not a supported route and violates the target-domain
 boundary. A Bionic-target renderer/ICD must be built for the Android closure
 (from pinned source or AOSP/Soong build), not borrowed from host /usr/lib.
 
+## Phase 2 update: SwiftShader built and selected by framework libvulkan
+
+The Bionic x86_64 SwiftShader ICD (`vulkan.pastel.so`, AOSP
+`external/swiftshader` commit `612a16bff02042e51d6bb154dfd4107d43ed876f`) was
+built locally with NDK r30 and staged in the dev payload under
+`/system/lib64/hw/` and `/vendor/lib64/hw/` (packaging into a reproducible
+pinned patch/build script under `android/`/`scripts/phase2` is still pending,
+B8).
+
+Two production-runtime probes now pass/record the next gate:
+
+- **Framework loader probe:** with the production property service's new
+  configured boot property `ro.hardware.vulkan=pastel`, genuine
+  `/system/lib64/libvulkan.so` enumerates one physical device:
+  `SwiftShader Device (Subzero)` type 4, API 1.3.0, vendor `0x1ae0`, device
+  `0xc0de`. Log: `docs/phase-2/logs/b1-vulkan-probe-swiftshader.log`.
+- **Direct ICD probe:** bypassing the loader, direct
+  `vk_icdGetInstanceProcAddr` -> `vkCreateInstance` -> `vkCreateDevice` and
+  queue creation succeed in production `andlinkd`. Log:
+  `docs/phase-2/logs/b1-swiftshader-icd-probe.log`.
+- **ANGLE after SwiftShader:** direct `libEGL_angle.so` `eglInitialize` no
+  longer fails with Vulkan error -3, but blocks inside `android::waitForAllocator()`
+  -> `AServiceManager_isDeclared()` -> `defaultServiceManager()` waiting for
+  the graphics allocator service through the service manager. A host gdb
+  backtrace confirms the main thread is in `WaitForProperty`/Binder service
+  manager initialization while SwiftShader worker threads are idle. Log:
+  `docs/phase-2/logs/b1-angle-swiftshader-wait-allocator.log`.
+  This is expected: B2/B3 (genuine servicemanager/Binder) and B7 (allocator
+  HAL/service) are not bootstrapped yet. It also shows the next concrete
+  dependency chain for SF/DisplayManager graphics: servicemanager ->
+  graphics allocator HAL -> ANGLE/SF.
+
+Configured `[session] boot_properties` (validated name/value/type, trusted
+seed before tasks, control properties rejected) is the production mechanism
+for device boot/early-init properties until the AOSP init rc engine exists.
+No fake SurfaceFlinger/DisplayManager/composer/allocator is used.
+
 ## Viable implementation route (next B1 work)
 
 1. **Bionic software Vulkan/GLES renderer:** build a Bionic x86_64 Vulkan ICD
@@ -67,10 +104,8 @@ boundary. A Bionic-target renderer/ICD must be built for the Android closure
    the NDK/AOSP toolchain, and install it under the appropriate
    `/vendor/lib64/hw/vulkan.<tag>.so` / EGL driver path. ANGLE or Mesa EGL then
    gives SurfaceFlinger/RenderEngine a valid EGLConfig and GLES context.
-   A source checkout attempt of SwiftShader in this local session was aborted
-   because the full repository (~0.9 GB without submodules/deps) was impractical
-   over the available connection and requires the pinned-source build
-   infrastructure (B8); no build result is claimed.
+   SwiftShader is now built locally (see update above); reproducible patch/build
+   packaging and the remaining allocator/composer HAL are still pending (B8/B1).
 2. **Real allocator/composer HAL for the host:** replace the emulator
    minigbm/ranchu composer dependency with a genuine Android HAL implementation
    for our runtime: AIDL `IAllocator` + gralloc4 mapper backed by memfd/shared

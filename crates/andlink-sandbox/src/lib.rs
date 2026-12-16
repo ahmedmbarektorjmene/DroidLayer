@@ -48,6 +48,10 @@ pub struct SandboxSpec {
     pub binderfs: bool,
     #[serde(default)]
     pub env: BTreeMap<String, String>,
+    /// Trusted boot/early-init property assignments from the host device
+    /// configuration, seeded by the property service before tasks start.
+    #[serde(default)]
+    pub boot_properties: BTreeMap<String, String>,
 }
 
 fn default_true() -> bool {

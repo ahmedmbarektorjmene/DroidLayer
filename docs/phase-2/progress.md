@@ -195,3 +195,20 @@ no APEX/init full lifecycle, no PackageManager/installd install, no app launch,
 no SurfaceFlinger/DisplayManager frames, no Wayland window. B1 critical;
 B2/B3/B4(init lifecycle)/B5/B7/B8/B9/B10/B11/B12/B13 remain open/partial as
 recorded in `blockers.md`.
+
+## 2026-12-16 - Boot property configuration and framework Vulkan SwiftShader selection
+
+- Added production config `[session] boot_properties` (validated property
+  name/value/type/conflict, trusted seed before task spawns; control properties
+  rejected) wired config -> daemon -> sandbox spec -> property service.
+  Unit tests: `cargo test --workspace --offline` -> 27 passed (15 runtime, 12
+  sandbox).
+- Genuine framework `/system/lib64/libvulkan.so` in production `andlinkd` now
+  selects the locally built pinned-source SwiftShader ICD with
+  `ro.hardware.vulkan=pastel` and enumerates `SwiftShader Device (Subzero)`
+  (log `docs/phase-2/logs/b1-vulkan-probe-swiftshader.log`).
+- ANGLE `eglInitialize` now blocks in `android::waitForAllocator()` waiting
+  for the graphics allocator service via Binder/service manager (host gdb
+  backtrace in `docs/phase-2/logs/b1-angle-swiftshader-wait-allocator.log`),
+  confirming B2/B3 and B7 allocator closure as the next critical path. B1
+  remains OPEN.

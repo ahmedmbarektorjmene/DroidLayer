@@ -42,6 +42,11 @@ Implemented behavior:
   semantics. `ctl.*`, `sys.powerctl`, and
   `selinux.restorecon_recursive` are rejected because control-message
   handling is not implemented yet.
+- **Configured boot properties:** optional `[session] boot_properties` table in
+  the daemon config supplies trusted boot/early-init property assignments
+  (validated names, values, non-control, `property_info` type and conflict
+  checks) seeded after build props before tasks start. Used for device graphics
+  selection (`ro.hardware.vulkan=pastel`) until the AOSP init rc engine exists.
 - **Non-SELinux ACL model:** property writes are default-deny. A system-profile
   task may write only properties matching an explicit
   `property_permissions` pattern (exact name or trailing `*`) in its task

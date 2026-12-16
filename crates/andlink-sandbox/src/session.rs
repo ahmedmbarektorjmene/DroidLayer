@@ -1341,7 +1341,7 @@ fn run_supervisor(spec: SandboxSpec, control_fd: RawFd) -> Result<(), String> {
     }
     install_stop_handlers();
     let abi = query_landlock_abi();
-    let mut property = PropertyService::start()?;
+    let mut property = PropertyService::start(&spec.boot_properties)?;
     send_event(
         control_fd,
         &SessionEvent::Ready {
