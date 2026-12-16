@@ -1,0 +1,450 @@
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ConfigFile {
+    version: u32,
+    paths: PathsFile,
+    #[serde(default)]
+    daemon: DaemonConfig,
+    #[serde(default)]
+    session: SessionConfig,
+    #[serde(default)]
+    tasks: Vec<TaskConfig>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PathsFile {
+    bundle: PathBuf,
+    #[serde(default)]
+    data_dir: Option<PathBuf>,
+    #[serde(default)]
+    logs_dir: Option<PathBuf>,
+    #[serde(default)]
+    state_dir: Option<PathBuf>,
+    #[serde(default)]
+    run_dir: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct DaemonConfig {
+    pub shutdown_grace_ms: u64,
+}
+
+impl Default for DaemonConfig {
+    fn default() -> Self {
+        Self {
+            shutdown_grace_ms: 3000,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SessionConfig {
+    pub binderfs: bool,
+    pub subuid_base: Option<u32>,
+    pub subgid_base: Option<u32>,
+    pub id_count: Option<u32>,
+}
+
+impl Default for SessionConfig {
+    fn default() -> Self {
+        Self {
+            binderfs: true,
+            subuid_base: None,
+            subgid_base: None,
+            id_count: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum Profile {
+    System,
+    #[default]
+    App,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum RestartPolicy {
+    #[default]
+    Never,
+    OnFailure,
+    Always,
+}
+
+fn default_restart_backoff_ms() -> u64 {
+    500
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TaskConfig {
+    pub id: String,
+    pub program: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+    #[serde(default)]
+    pub profile: Profile,
+    #[serde(default)]
+    pub uid: Option<u32>,
+    #[serde(default)]
+    pub gid: Option<u32>,
+    #[serde(default)]
+    pub restart: RestartPolicy,
+    #[serde(default = "default_restart_backoff_ms")]
+    pub restart_backoff_ms: u64,
+}
+
+#[derive(Debug, Clone)]
+pub struct ResolvedConfig {
+    pub config_path: PathBuf,
+    pub version: u32,
+    pub bundle_dir: PathBuf,
+    pub data_dir: PathBuf,
+    pub logs_dir: PathBuf,
+    pub state_dir: PathBuf,
+    pub run_dir: PathBuf,
+    pub daemon: DaemonConfig,
+    pub session: SessionConfig,
+    pub tasks: Vec<TaskConfig>,
+}
+
+impl ResolvedConfig {
+    pub fn load(path: &Path) -> Result<Self, String> {
+        let abs = if path.is_absolute() {
+            path.to_path_buf()
+        } else {
+            std::env::current_dir()
+                .map_err(|e| format!("cwd: {e}"))?
+                .join(path)
+        };
+        let text =
+            fs::read_to_string(&abs).map_err(|e| format!("read config {}: {e}", abs.display()))?;
+        let parsed: ConfigFile =
+            toml::from_str(&text).map_err(|e| format!("parse config {}: {e}", abs.display()))?;
+        if parsed.version != 1 {
+            return Err(format!(
+                "unsupported config version {} (expected 1)",
+                parsed.version
+            ));
+        }
+        let config_path =
+            fs::canonicalize(&abs).map_err(|e| format!("resolve config {}: {e}", abs.display()))?;
+        let base = config_path
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| PathBuf::from("/"));
+        let resolve_rel = |p: PathBuf| -> PathBuf {
+            if p.is_absolute() {
+                p
+            } else {
+                base.join(p)
+            }
+        };
+        let bundle_dir = resolve_rel(parsed.paths.bundle);
+        let data_home = xdg_dir("XDG_DATA_HOME", ".local/share").join("andlink");
+        let data_dir = resolve_rel(
+            parsed
+                .paths
+                .data_dir
+                .unwrap_or_else(|| data_home.join("data")),
+        );
+        let logs_dir = resolve_rel(
+            parsed
+                .paths
+                .logs_dir
+                .unwrap_or_else(|| data_home.join("logs")),
+        );
+        let state_dir = resolve_rel(
+            parsed
+                .paths
+                .state_dir
+                .unwrap_or_else(|| data_home.join("state")),
+        );
+        let uid = unsafe { libc::getuid() };
+        let default_run = match std::env::var_os("XDG_RUNTIME_DIR") {
+            Some(v) if !v.is_empty() => PathBuf::from(v).join("andlink"),
+            _ => PathBuf::from(format!("/tmp/andlink-{uid}")),
+        };
+        let run_dir = resolve_rel(parsed.paths.run_dir.unwrap_or(default_run));
+        let resolved = Self {
+            config_path,
+            version: parsed.version,
+            bundle_dir,
+            data_dir,
+            logs_dir,
+            state_dir,
+            run_dir,
+            daemon: parsed.daemon,
+            session: parsed.session,
+            tasks: parsed.tasks,
+        };
+        resolved.validate()?;
+        Ok(resolved)
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        if self.daemon.shutdown_grace_ms < 100 || self.daemon.shutdown_grace_ms > 60_000 {
+            return Err("daemon.shutdown_grace_ms must be between 100 and 60000".into());
+        }
+        if let Some(n) = self.session.id_count {
+            if n == 0 || n > 65_535 {
+                return Err("session.id_count must be between 1 and 65535".into());
+            }
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        for t in &self.tasks {
+            if t.id.is_empty()
+                || t.id.len() > 64
+                || !t
+                    .id
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_' || c == '-')
+            {
+                return Err(format!("invalid task id {:?}", t.id));
+            }
+            if !seen.insert(t.id.clone()) {
+                return Err(format!("duplicate task id {}", t.id));
+            }
+            if !t.program.starts_with('/') || t.program.split('/').any(|c| c == "..") {
+                return Err(format!(
+                    "task {} program must be a guest absolute path without ..",
+                    t.id
+                ));
+            }
+            if t.restart_backoff_ms < 50 || t.restart_backoff_ms > 60_000 {
+                return Err(format!(
+                    "task {} restart_backoff_ms must be between 50 and 60000",
+                    t.id
+                ));
+            }
+            match t.profile {
+                Profile::App => {
+                    let u = t
+                        .uid
+                        .ok_or_else(|| format!("app task {} requires uid", t.id))?;
+                    let g = t
+                        .gid
+                        .ok_or_else(|| format!("app task {} requires gid", t.id))?;
+                    if u == 0 || g == 0 {
+                        return Err(format!(
+                            "app task {} must not use uid/gid 0 (got {}:{})",
+                            t.id, u, g
+                        ));
+                    }
+                }
+                Profile::System => {
+                    if t.uid.is_some() != t.gid.is_some() {
+                        return Err(format!(
+                            "system task {} must set both uid and gid or neither",
+                            t.id
+                        ));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn xdg_dir(var: &str, fallback: &str) -> PathBuf {
+    match std::env::var_os(var) {
+        Some(v) if !v.is_empty() => PathBuf::from(v),
+        _ => {
+            let home = std::env::var_os("HOME")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from("/tmp"));
+            home.join(fallback)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+
+    fn tmp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "andlink-config-test-{tag}-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn loads_relative_paths_and_validates_tasks() {
+        let dir = tmp_dir("ok");
+        let cfg_path = dir.join("config.toml");
+        fs::write(
+            &cfg_path,
+            r#"version = 1
+
+[paths]
+bundle = "bundle"
+data_dir = "data"
+logs_dir = "logs"
+state_dir = "state"
+run_dir = "run"
+
+[daemon]
+shutdown_grace_ms = 1200
+
+[session]
+binderfs = false
+subuid_base = 110000
+subgid_base = 210000
+id_count = 1000
+
+[[tasks]]
+id = "app.one"
+program = "/system/bin/sh"
+args = ["-c", "echo ok"]
+env = { FOO = "bar" }
+profile = "app"
+uid = 10000
+gid = 10000
+restart = "on_failure"
+restart_backoff_ms = 200
+"#,
+        )
+        .unwrap();
+        let cfg = ResolvedConfig::load(&cfg_path).unwrap();
+        let base = fs::canonicalize(&dir).unwrap();
+        assert_eq!(cfg.config_path, base.join("config.toml"));
+        assert_eq!(cfg.bundle_dir, base.join("bundle"));
+        assert_eq!(cfg.data_dir, base.join("data"));
+        assert_eq!(cfg.run_dir, base.join("run"));
+        assert!(!cfg.session.binderfs);
+        assert_eq!(cfg.daemon.shutdown_grace_ms, 1200);
+        assert_eq!(cfg.tasks.len(), 1);
+        assert_eq!(cfg.tasks[0].uid, Some(10000));
+        assert_eq!(cfg.tasks[0].restart, RestartPolicy::OnFailure);
+        assert_eq!(cfg.tasks[0].env.get("FOO").map(String::as_str), Some("bar"));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn rejects_unsafe_or_invalid_configs() {
+        let dir = tmp_dir("bad");
+        let cases = [
+            // app as root
+            ("version = 1\n[paths]\nbundle = \"b\"\n[[tasks]]\nid = \"a\"\nprogram = \"/system/bin/sh\"\nprofile = \"app\"\nuid = 0\ngid = 0\n", "must not use uid/gid 0"),
+            // duplicate task id
+            ("version = 1\n[paths]\nbundle = \"b\"\n[[tasks]]\nid = \"a\"\nprogram = \"/system/bin/sh\"\nprofile = \"system\"\n[[tasks]]\nid = \"a\"\nprogram = \"/system/bin/sh\"\nprofile = \"system\"\n", "duplicate task id"),
+            // relative program
+            ("version = 1\n[paths]\nbundle = \"b\"\n[[tasks]]\nid = \"a\"\nprogram = \"system/bin/sh\"\nprofile = \"system\"\n", "guest absolute path"),
+            // path escape in program
+            ("version = 1\n[paths]\nbundle = \"b\"\n[[tasks]]\nid = \"a\"\nprogram = \"/system/../etc/passwd\"\nprofile = \"system\"\n", "without .."),
+            // unknown key
+            ("version = 1\nunknown_key = true\n[paths]\nbundle = \"b\"\n", "unknown field"),
+            // unsupported version
+            ("version = 2\n[paths]\nbundle = \"b\"\n", "unsupported config version"),
+            // system task with only uid
+            ("version = 1\n[paths]\nbundle = \"b\"\n[[tasks]]\nid = \"a\"\nprogram = \"/system/bin/sh\"\nprofile = \"system\"\nuid = 2000\n", "both uid and gid"),
+            // bad restart backoff
+            ("version = 1\n[paths]\nbundle = \"b\"\n[[tasks]]\nid = \"a\"\nprogram = \"/system/bin/sh\"\nprofile = \"system\"\nrestart_backoff_ms = 1\n", "restart_backoff_ms"),
+        ];
+        for (idx, (text, needle)) in cases.iter().enumerate() {
+            let p = dir.join(format!("bad-{idx}.toml"));
+            fs::write(&p, text).unwrap();
+            let err = ResolvedConfig::load(&p).unwrap_err();
+            assert!(
+                err.contains(needle),
+                "case {idx}: expected error containing {needle:?}, got {err:?}"
+            );
+        }
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn initial_config_renders_and_reloads_with_system_tasks() {
+        let dir = tmp_dir("init");
+        let bundle = dir.join("bundle");
+        let tasks = vec![TaskConfig {
+            id: "shell".into(),
+            program: "/system/bin/sh".into(),
+            args: vec!["-c".into(), "echo hi".into()],
+            env: BTreeMap::new(),
+            profile: Profile::System,
+            uid: None,
+            gid: None,
+            restart: RestartPolicy::Never,
+            restart_backoff_ms: 500,
+        }];
+        let text = render_initial_config(&bundle, &tasks);
+        let cfg_path = dir.join("config.toml");
+        fs::write(&cfg_path, text).unwrap();
+        let cfg = ResolvedConfig::load(&cfg_path).unwrap();
+        assert_eq!(cfg.bundle_dir, bundle);
+        assert_eq!(cfg.tasks.len(), 1);
+        assert_eq!(cfg.tasks[0].profile, Profile::System);
+        assert_eq!(
+            cfg.tasks[0].args,
+            vec!["-c".to_string(), "echo hi".to_string()]
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+}
+
+/// Config path used when --config is not supplied.
+pub fn default_config_path() -> PathBuf {
+    xdg_dir("XDG_CONFIG_HOME", ".config")
+        .join("andlink")
+        .join("config.toml")
+}
+
+/// Render a minimal version-1 config file.
+pub fn render_initial_config(bundle: &Path, tasks: &[TaskConfig]) -> String {
+    let mut out = String::new();
+    out.push_str("version = 1\n\n[paths]\n");
+    out.push_str(&format!("bundle = {:?}\n", bundle.to_string_lossy()));
+    out.push_str("\n[daemon]\nshutdown_grace_ms = 3000\n");
+    out.push_str("\n[session]\nbinderfs = true\n");
+    for t in tasks {
+        out.push_str("\n[[tasks]]\n");
+        out.push_str(&format!("id = {:?}\n", t.id));
+        out.push_str(&format!("program = {:?}\n", t.program));
+        out.push_str(&format!(
+            "args = [{}]\n",
+            t.args
+                .iter()
+                .map(|a| format!("{:?}", a))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+        let profile = match t.profile {
+            Profile::App => "app",
+            Profile::System => "system",
+        };
+        out.push_str(&format!("profile = {:?}\n", profile));
+        if let Some(u) = t.uid {
+            out.push_str(&format!("uid = {u}\n"));
+        }
+        if let Some(g) = t.gid {
+            out.push_str(&format!("gid = {g}\n"));
+        }
+        let restart = match t.restart {
+            RestartPolicy::Never => "never",
+            RestartPolicy::OnFailure => "on_failure",
+            RestartPolicy::Always => "always",
+        };
+        out.push_str(&format!("restart = {:?}\n", restart));
+    }
+    out
+}

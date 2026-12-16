@@ -1,0 +1,267 @@
+//! Production session sandbox for the Android runtime domain.
+//!
+//! The sandbox implements one shared Android session: a session user namespace
+//! with subordinate UID/GID mappings, a private mount namespace with a read-only
+//! Android runtime bundle, one binderfs instance, a private PID namespace and a
+//! supervisor (PID 1) that spawns system services and apps on request from the
+//! host daemon. Per-app mount namespaces add Landlock and seccomp confinement.
+//!
+//! Phase 1 experiment-only shims (permissive libselinux, Binder no-secctx,
+//! libprocessgroup no-op, minimal init/property service) are intentionally not
+//! part of this crate.
+
+pub mod session;
+
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IdMapEntry {
+    pub inside: u32,
+    pub outside: u32,
+    pub count: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BundleDirs {
+    pub system: PathBuf,
+    pub system_ext: PathBuf,
+    pub product: PathBuf,
+    pub vendor: PathBuf,
+    pub apex: PathBuf,
+    pub linkerconfig: PathBuf,
+    pub property_info: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SandboxSpec {
+    pub bundle: BundleDirs,
+    /// Host directory containing persistent Android /data for this session.
+    pub data_dir: PathBuf,
+    /// Host scratch directory for per-session rootfs staging.
+    pub run_dir: PathBuf,
+    pub uid_map: Vec<IdMapEntry>,
+    pub gid_map: Vec<IdMapEntry>,
+    #[serde(default = "default_true")]
+    pub binderfs: bool,
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskProfile {
+    /// Android system service: full runtime bundle view, no app Landlock/seccomp.
+    System,
+    /// Android app process: per-app mount namespace, app data, Landlock, seccomp.
+    App,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TaskSpec {
+    pub id: String,
+    /// Guest-absolute path inside the runtime bundle.
+    pub program: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+    pub profile: TaskProfile,
+    #[serde(default)]
+    pub uid: Option<u32>,
+    #[serde(default)]
+    pub gid: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "cmd", rename_all = "snake_case")]
+pub enum SessionCommand {
+    Ping,
+    Spawn { task: TaskSpec },
+    Kill { id: String },
+    Status,
+    Shutdown { grace_ms: u64 },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TaskRuntimeStatus {
+    pub id: String,
+    pub running: bool,
+    pub pid: Option<i32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "event", rename_all = "snake_case")]
+pub enum SessionEvent {
+    Ready {
+        landlock_abi: i64,
+        uid_map: Vec<IdMapEntry>,
+        gid_map: Vec<IdMapEntry>,
+    },
+    Pong,
+    Spawned {
+        id: String,
+        pid: i32,
+    },
+    Exited {
+        id: String,
+        code: Option<i32>,
+        signal: Option<i32>,
+    },
+    Status {
+        tasks: Vec<TaskRuntimeStatus>,
+    },
+    ShutdownComplete,
+    Error {
+        message: String,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SandboxErrorPayload {
+    pub message: String,
+}
+
+impl SandboxSpec {
+    /// Canonicalize host paths and validate the session description before
+    /// entering any namespace. Called by the sandbox host-side parent.
+    pub fn normalize(mut self) -> Result<Self, String> {
+        fn abs(p: &PathBuf, what: &str) -> Result<PathBuf, String> {
+            std::fs::canonicalize(p)
+                .map_err(|e| format!("cannot resolve {what} {}: {e}", p.display()))
+        }
+        self.bundle.system = abs(&self.bundle.system, "bundle system")?;
+        self.bundle.system_ext = abs(&self.bundle.system_ext, "bundle system_ext")?;
+        self.bundle.product = abs(&self.bundle.product, "bundle product")?;
+        self.bundle.vendor = abs(&self.bundle.vendor, "bundle vendor")?;
+        self.bundle.apex = abs(&self.bundle.apex, "bundle apex")?;
+        self.bundle.linkerconfig = abs(&self.bundle.linkerconfig, "bundle linkerconfig")?;
+        if let Some(p) = &self.bundle.property_info {
+            self.bundle.property_info = Some(abs(p, "bundle property_info")?);
+        }
+        std::fs::create_dir_all(&self.data_dir)
+            .map_err(|e| format!("create data dir {}: {e}", self.data_dir.display()))?;
+        self.data_dir = abs(&self.data_dir, "data_dir")?;
+        std::fs::create_dir_all(&self.run_dir)
+            .map_err(|e| format!("create run dir {}: {e}", self.run_dir.display()))?;
+        self.run_dir = abs(&self.run_dir, "run_dir")?;
+        validate_id_map(&self.uid_map, "uid_map")?;
+        validate_id_map(&self.gid_map, "gid_map")?;
+        Ok(self)
+    }
+}
+
+fn validate_id_map(m: &[IdMapEntry], what: &str) -> Result<(), String> {
+    if m.is_empty() {
+        return Err(format!("{what} is empty"));
+    }
+    for e in m {
+        if e.count == 0
+            || e.inside.checked_add(e.count).is_none()
+            || e.outside.checked_add(e.count).is_none()
+        {
+            return Err(format!("{what} contains an invalid range"));
+        }
+    }
+    // Keep ranges sorted and non-overlapping on both sides.
+    let mut by_in = m.to_vec();
+    by_in.sort_by_key(|e| e.inside);
+    for pair in by_in.windows(2) {
+        if pair[0].inside + pair[0].count > pair[1].inside {
+            return Err(format!("{what} has overlapping inside ranges"));
+        }
+    }
+    let mut by_out = m.to_vec();
+    by_out.sort_by_key(|e| e.outside);
+    for pair in by_out.windows(2) {
+        if pair[0].outside + pair[0].count > pair[1].outside {
+            return Err(format!("{what} has overlapping outside ranges"));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(inside: u32, outside: u32, count: u32) -> IdMapEntry {
+        IdMapEntry {
+            inside,
+            outside,
+            count,
+        }
+    }
+
+    #[test]
+    fn id_map_accepts_standard_multi_uid_layout() {
+        let map = vec![entry(0, 1000, 1), entry(1, 100000, 65535)];
+        assert!(validate_id_map(&map, "uid_map").is_ok());
+    }
+
+    #[test]
+    fn id_map_rejects_zero_count_and_overflow() {
+        assert!(validate_id_map(&[entry(0, 1000, 0)], "uid_map").is_err());
+        assert!(validate_id_map(&[entry(1, 100000, u32::MAX)], "uid_map").is_err());
+        assert!(validate_id_map(&[], "uid_map").is_err());
+    }
+
+    #[test]
+    fn id_map_rejects_overlap_inside_and_outside() {
+        let inside_overlap = vec![entry(0, 1000, 1), entry(1, 100000, 5)];
+        assert!(validate_id_map(&inside_overlap, "uid_map").is_ok());
+        let bad_inside = vec![entry(0, 1000, 10), entry(5, 100000, 5)];
+        assert!(validate_id_map(&bad_inside, "uid_map").is_err());
+        let bad_outside = vec![entry(0, 1000, 10), entry(1, 1005, 5)];
+        assert!(validate_id_map(&bad_outside, "uid_map").is_err());
+    }
+
+    #[test]
+    fn session_protocol_round_trips() {
+        let cmd = SessionCommand::Spawn {
+            task: TaskSpec {
+                id: "app".into(),
+                program: "/system/bin/sh".into(),
+                args: vec!["-c".into(), "true".into()],
+                env: BTreeMap::new(),
+                profile: TaskProfile::App,
+                uid: Some(10000),
+                gid: Some(10000),
+            },
+        };
+        let json = serde_json::to_string(&cmd).unwrap();
+        let decoded: SessionCommand = serde_json::from_str(&json).unwrap();
+        match decoded {
+            SessionCommand::Spawn { task } => {
+                assert_eq!(task.id, "app");
+                assert_eq!(task.profile, TaskProfile::App);
+                assert_eq!(task.uid, Some(10000));
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn ready_event_reports_landlock_abi() {
+        let ev = SessionEvent::Ready {
+            landlock_abi: 6,
+            uid_map: vec![entry(0, 1000, 1)],
+            gid_map: vec![entry(0, 1000, 1)],
+        };
+        let json = serde_json::to_string(&ev).unwrap();
+        assert!(json.contains("\"event\":\"ready\""));
+        let decoded: SessionEvent = serde_json::from_str(&json).unwrap();
+        assert!(matches!(
+            decoded,
+            SessionEvent::Ready {
+                landlock_abi: 6,
+                ..
+            }
+        ));
+    }
+}

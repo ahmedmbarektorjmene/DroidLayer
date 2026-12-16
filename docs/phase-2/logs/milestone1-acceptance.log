@@ -1,0 +1,36 @@
+# Phase 2 Milestone 1 acceptance log
+# date_utc=2026-12-16T15:10:24Z
+# host=Linux 7.3.8-1-cachyos-bore-lto x86_64 GNU/Linux
+# rustc=rustc 1.99.0 (b940084d7 2026-09-28)
+# command=scripts/phase2/run-milestone1.sh
+
+== Phase 2 Milestone 1 runtime acceptance ==
+root: /home/torchi/Projects/Android-Linux
+-- CLI init / doctor --
+[PASS] user_namespace     unprivileged user namespace creation works
+[PASS] subordinate_ids    uid map 0->1 plus 1..65535 -> 100000..; gid map 1..65535 -> 100000..
+[PASS] newuidmap          found at /usr/bin/newuidmap
+[PASS] newgidmap          found at /usr/bin/newgidmap
+[PASS] landlock           ABI 11 (IOCTL_DEV gated)
+[PASS] seccomp            available actions: kill_process kill_thread trap errno user_notif trace log allow
+[PASS] binderfs           binder filesystem available (mounted per session inside user namespace)
+[PASS] wayland            socket /run/user/1000/wayland-1 present
+[WARN] x11                DISPLAY is set; the runtime does not use or support X11/XWayland
+[PASS] bundle             Android 17 payload CE2A.260420.051.A3 (official-android-17-sdk-system-image-dev-stage)
+[PASS] runtime_paths      data=/home/torchi/Projects/Android-Linux/.phase2-work/m1-e2e/data logs=/home/torchi/Projects/Android-Linux/.phase2-work/m1-e2e/logs run=/home/torchi/Projects/Android-Linux/.phase2-work/m1-e2e/run
+[WARN] graphics           host DRM nodes present; Android SurfaceFlinger/composer integration is pending blocker B1
+doctor: OK
+-- run 1: boot session, write persistent app data, single-instance lock, graceful shutdown --
+daemon: pid=81183 clean_shutdown=false config=/home/torchi/Projects/Android-Linux/.phase2-work/m1-e2e/config.toml
+session: state=running pid=Some(81187) restarts=0 binderfs=true landlock_abi=Some(11)
+task persist-write: state=exited profile=app uid=Some(10000) gid=Some(10000) pid=None restarts=0 last_exit=Some(ExitReport { code: Some(0), signal: None })
+-- run 2: persistence, cross-UID denial, Landlock denial, binderfs, restart policy, clean shutdown --
+daemon: pid=81224 clean_shutdown=false config=/home/torchi/Projects/Android-Linux/.phase2-work/m1-e2e/config.toml
+session: state=running pid=Some(81227) restarts=0 binderfs=true landlock_abi=Some(11)
+task persist-check: state=exited profile=app uid=Some(10000) gid=Some(10000) pid=None restarts=0 last_exit=Some(ExitReport { code: Some(0), signal: None })
+task cross-uid: state=exited profile=app uid=Some(10001) gid=Some(10001) pid=None restarts=0 last_exit=Some(ExitReport { code: Some(0), signal: None })
+task landlock-probe: state=exited profile=app uid=Some(10000) gid=Some(10000) pid=None restarts=0 last_exit=Some(ExitReport { code: Some(0), signal: None })
+task binder-check: state=exited profile=app uid=Some(10000) gid=Some(10000) pid=None restarts=0 last_exit=Some(ExitReport { code: Some(0), signal: None })
+task tmpfs-check: state=exited profile=app uid=Some(10000) gid=Some(10000) pid=None restarts=0 last_exit=Some(ExitReport { code: Some(0), signal: None })
+task restart-probe: state=restarting profile=app uid=Some(10002) gid=Some(10002) pid=None restarts=1 last_exit=Some(ExitReport { code: Some(3), signal: None })
+PASS: Milestone 1 acceptance (session sandbox, multi-UID isolation, Landlock, persistent /data, binderfs, restart policy, control plane, graceful shutdown)

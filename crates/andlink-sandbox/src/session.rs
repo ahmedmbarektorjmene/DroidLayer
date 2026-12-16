@@ -1,0 +1,1486 @@
+//! Session namespace setup and in-namespace supervisor (PID 1).
+
+use crate::{
+    IdMapEntry, SandboxSpec, SessionCommand, SessionEvent, TaskProfile, TaskRuntimeStatus, TaskSpec,
+};
+use std::collections::{BTreeMap, HashMap};
+use std::ffi::{CStr, CString};
+use std::fs::{self, File};
+use std::io::{Read, Write};
+use std::os::fd::RawFd;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+const CLONE_NEWUSER: libc::c_int = 0x10000000;
+const CLONE_NEWNS: libc::c_int = 0x00020000;
+const CLONE_NEWPID: libc::c_int = 0x20000000;
+
+const BINDERFS_MAX_NAME: usize = 255;
+const BINDER_CTL_ADD: libc::c_ulong = 0xc108_6201;
+
+#[repr(C)]
+struct BinderfsDevice {
+    name: [u8; BINDERFS_MAX_NAME + 1],
+    major: u32,
+    minor: u32,
+}
+
+static STOP_SIGNAL: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn on_stop_signal(_sig: libc::c_int) {
+    STOP_SIGNAL.store(true, Ordering::Relaxed);
+}
+
+fn install_stop_handlers() {
+    unsafe {
+        let mut sa: libc::sigaction = std::mem::zeroed();
+        sa.sa_sigaction = on_stop_signal as *const () as usize;
+        sa.sa_flags = 0;
+        libc::sigemptyset(&mut sa.sa_mask);
+        libc::sigaction(libc::SIGTERM, &sa, std::ptr::null_mut());
+        libc::sigaction(libc::SIGINT, &sa, std::ptr::null_mut());
+        libc::signal(libc::SIGPIPE, libc::SIG_IGN);
+    }
+}
+
+fn cpath(p: &Path) -> Result<CString, String> {
+    CString::new(p.as_os_str().as_bytes()).map_err(|_| format!("NUL in path {}", p.display()))
+}
+
+fn do_mount(
+    src: Option<&Path>,
+    target: &Path,
+    fstype: Option<&str>,
+    flags: libc::c_ulong,
+    data: Option<&str>,
+) -> Result<(), String> {
+    let cs = src.map(cpath).transpose()?;
+    let ct = cpath(target)?;
+    let cf = fstype.map(|s| CString::new(s).unwrap());
+    let cd = data.map(|s| CString::new(s).unwrap());
+    let r = unsafe {
+        libc::mount(
+            cs.as_ref().map_or(std::ptr::null(), |c| c.as_ptr()),
+            ct.as_ptr(),
+            cf.as_ref().map_or(std::ptr::null(), |c| c.as_ptr()),
+            flags,
+            cd.as_ref()
+                .map_or(std::ptr::null(), |c| c.as_ptr() as *const libc::c_void),
+        )
+    };
+    if r != 0 {
+        return Err(format!(
+            "mount {:?} -> {} type {:?} flags {:#x}: {}",
+            src,
+            target.display(),
+            fstype,
+            flags,
+            std::io::Error::last_os_error()
+        ));
+    }
+    Ok(())
+}
+
+fn rootfs_target(rootfs: &Path, guest_abs: &str) -> Result<PathBuf, String> {
+    let rel = guest_abs.trim_start_matches('/');
+    if rel.split('/').any(|c| c == "..") {
+        return Err(format!("guest path escapes root: {guest_abs}"));
+    }
+    Ok(rootfs.join(rel))
+}
+
+fn ensure_target(rootfs: &Path, guest_abs: &str, is_file: bool) -> Result<PathBuf, String> {
+    let t = rootfs_target(rootfs, guest_abs)?;
+    if is_file {
+        if let Some(parent) = t.parent() {
+            fs::create_dir_all(parent).map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
+        }
+        if !t.exists() {
+            File::create(&t).map_err(|e| format!("create {}: {e}", t.display()))?;
+        }
+    } else {
+        fs::create_dir_all(&t).map_err(|e| format!("mkdir {}: {e}", t.display()))?;
+    }
+    Ok(t)
+}
+
+fn bind_mount(rootfs: &Path, src: &Path, guest_abs: &str, ro: bool) -> Result<(), String> {
+    let md = fs::metadata(src).map_err(|e| format!("stat {}: {e}", src.display()))?;
+    let dst = ensure_target(rootfs, guest_abs, md.is_file())?;
+    do_mount(Some(src), &dst, None, libc::MS_BIND | libc::MS_REC, None)?;
+    if ro {
+        do_mount(
+            None,
+            &dst,
+            None,
+            libc::MS_BIND | libc::MS_REMOUNT | libc::MS_RDONLY,
+            None,
+        )?;
+    }
+    Ok(())
+}
+
+fn bind_device(rootfs: &Path, src: &str, guest_abs: &str, mode: u32) -> Result<(), String> {
+    let dst = ensure_target(rootfs, guest_abs, true)?;
+    do_mount(Some(Path::new(src)), &dst, None, libc::MS_BIND, None)?;
+    let c = cpath(&dst)?;
+    unsafe {
+        libc::chmod(c.as_ptr(), mode);
+    }
+    Ok(())
+}
+
+fn binderfs_add_device(bdir: &Path, name: &str, rootfs: &Path) -> Result<(), String> {
+    let node = bdir.join(name);
+    if node.exists() {
+        return Ok(());
+    }
+    let ctl = bdir.join("binder-control");
+    let c = cpath(&ctl)?;
+    let fd = unsafe { libc::open(c.as_ptr(), libc::O_RDWR | libc::O_CLOEXEC) };
+    if fd < 0 {
+        return Err(format!(
+            "open {}: {}",
+            ctl.display(),
+            std::io::Error::last_os_error()
+        ));
+    }
+    let mut dev = BinderfsDevice {
+        name: [0u8; BINDERFS_MAX_NAME + 1],
+        major: 0,
+        minor: 0,
+    };
+    let nb = name.as_bytes();
+    if nb.len() > BINDERFS_MAX_NAME {
+        unsafe { libc::close(fd) };
+        return Err(format!("binderfs device name too long: {name}"));
+    }
+    dev.name[..nb.len()].copy_from_slice(nb);
+    let rc = unsafe { libc::ioctl(fd, BINDER_CTL_ADD as _, &mut dev as *mut BinderfsDevice) };
+    let err = std::io::Error::last_os_error();
+    unsafe { libc::close(fd) };
+    if rc != 0 && err.raw_os_error() != Some(libc::EEXIST) {
+        return Err(format!("BINDER_CTL_ADD({name}) failed: {err}"));
+    }
+    if !rootfs.join("dev/binderfs").join(name).exists() {
+        return Err(format!(
+            "binderfs node {} not visible after BINDER_CTL_ADD",
+            name
+        ));
+    }
+    Ok(())
+}
+
+fn setup_mounts(spec: &SandboxSpec, rootfs: &Path, props: Option<&Path>) -> Result<(), String> {
+    for d in [
+        "system",
+        "system_ext",
+        "product",
+        "vendor",
+        "apex",
+        "linkerconfig",
+        "data",
+        "dev",
+        "proc",
+        "tmp",
+        "sys",
+        "mnt",
+        "storage",
+        "sdcard",
+        "etc",
+        "root",
+    ] {
+        fs::create_dir_all(rootfs.join(d)).map_err(|e| format!("mkdir {d}: {e}"))?;
+    }
+    bind_mount(rootfs, &spec.bundle.system, "/system", true)?;
+    bind_mount(rootfs, &spec.bundle.system_ext, "/system_ext", true)?;
+    bind_mount(rootfs, &spec.bundle.product, "/product", true)?;
+    bind_mount(rootfs, &spec.bundle.vendor, "/vendor", true)?;
+    bind_mount(rootfs, &spec.bundle.apex, "/apex", true)?;
+    bind_mount(rootfs, &spec.bundle.linkerconfig, "/linkerconfig", true)?;
+
+    // Persistent Android /data. Per-app subdirectories are provisioned and
+    // chowned by the in-namespace supervisor before each app is started.
+    bind_mount(rootfs, &spec.data_dir, "/data", false)?;
+
+    let tmp = ensure_target(rootfs, "/tmp", false)?;
+    do_mount(
+        Some(Path::new("tmpfs")),
+        &tmp,
+        Some("tmpfs"),
+        0,
+        Some("mode=1777"),
+    )?;
+
+    // Minimal /dev allowlist in a fresh tmpfs.
+    let dev = ensure_target(rootfs, "/dev", false)?;
+    do_mount(
+        Some(Path::new("tmpfs")),
+        &dev,
+        Some("tmpfs"),
+        0,
+        Some("mode=0755"),
+    )?;
+    for (name, mode) in [
+        ("/dev/null", 0o666),
+        ("/dev/zero", 0o666),
+        ("/dev/full", 0o666),
+        ("/dev/random", 0o666),
+        ("/dev/urandom", 0o666),
+    ] {
+        bind_device(rootfs, name, name, mode)?;
+    }
+    fs::create_dir_all(rootfs.join("dev/socket")).map_err(|e| format!("mkdir dev/socket: {e}"))?;
+
+    if spec.binderfs {
+        let bdir = ensure_target(rootfs, "/dev/binderfs", false)?;
+        do_mount(Some(Path::new("binder")), &bdir, Some("binder"), 0, None)
+            .map_err(|e| format!("binderfs mount failed: {e}"))?;
+        for name in ["binder", "hwbinder", "vndbinder"] {
+            binderfs_add_device(&bdir, name, rootfs)?;
+        }
+        for (src, dst, mode) in [
+            ("/dev/binderfs/binder", "/dev/binder", 0o666),
+            ("/dev/binderfs/hwbinder", "/dev/hwbinder", 0o666),
+            ("/dev/binderfs/vndbinder", "/dev/vndbinder", 0o666),
+        ] {
+            let src_path = rootfs_target(rootfs, src)?;
+            if !src_path.exists() {
+                return Err(format!(
+                    "binderfs device missing after BINDER_CTL_ADD: {src}"
+                ));
+            }
+            let src_str = src_path.to_string_lossy().into_owned();
+            bind_device(rootfs, &src_str, dst, mode)?;
+        }
+    }
+
+    let prop_dir = ensure_target(rootfs, "/dev/__properties__", false)?;
+    if let Some(stage) = props {
+        do_mount(Some(stage), &prop_dir, None, libc::MS_BIND, None)?;
+    } else {
+        let _ = fs::set_permissions(&prop_dir, fs::Permissions::from_mode(0o755));
+    }
+    Ok(())
+}
+
+fn pivot_into(rootfs: &Path) -> Result<(), String> {
+    do_mount(
+        Some(rootfs),
+        rootfs,
+        None,
+        libc::MS_BIND | libc::MS_REC,
+        None,
+    )?;
+    let cr = cpath(rootfs)?;
+    if unsafe { libc::chdir(cr.as_ptr()) } != 0 {
+        return Err(format!("chdir rootfs: {}", std::io::Error::last_os_error()));
+    }
+    let old = rootfs.join(".oldroot");
+    let cold = cpath(&old)?;
+    unsafe { libc::mkdir(cold.as_ptr(), 0o700) };
+    let dot = CString::new(".").unwrap();
+    let r = unsafe { libc::syscall(libc::SYS_pivot_root, dot.as_ptr(), cold.as_ptr()) };
+    if r != 0 {
+        return Err(format!("pivot_root: {}", std::io::Error::last_os_error()));
+    }
+    let slash = CString::new("/").unwrap();
+    unsafe {
+        libc::chdir(slash.as_ptr());
+    }
+    Ok(())
+}
+
+fn set_pdeathsig() {
+    unsafe {
+        libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL, 0, 0, 0);
+    }
+}
+
+fn write_file(path: &str, data: &str) -> Result<(), String> {
+    let mut f = fs::OpenOptions::new()
+        .write(true)
+        .open(path)
+        .map_err(|e| format!("open {path}: {e}"))?;
+    f.write_all(data.as_bytes())
+        .map_err(|e| format!("write {path}: {e}"))?;
+    Ok(())
+}
+
+fn map_is_single_self(m: &[IdMapEntry], host: u32) -> bool {
+    m.len() == 1 && m[0].inside == 0 && m[0].outside == host && m[0].count == 1
+}
+
+fn run_helper(prog: &str, args: &[String]) -> Result<(), String> {
+    let out = Command::new(prog)
+        .args(args)
+        .output()
+        .map_err(|e| format!("exec {prog}: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "{prog} failed: status={} stderr={}",
+            out.status,
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    Ok(())
+}
+
+fn install_maps(
+    pid: i32,
+    spec: &SandboxSpec,
+    single_uid: bool,
+    single_gid: bool,
+) -> Result<(), String> {
+    let base = format!("/proc/{pid}");
+    if single_gid {
+        let _ = write_file(&format!("{base}/setgroups"), "deny");
+    }
+    if single_uid {
+        let (i, o, c) = (
+            spec.uid_map[0].inside,
+            spec.uid_map[0].outside,
+            spec.uid_map[0].count,
+        );
+        write_file(&format!("{base}/uid_map"), &format!("{i} {o} {c}\n"))?;
+    } else {
+        let mut args = vec![pid.to_string()];
+        for e in &spec.uid_map {
+            args.push(e.inside.to_string());
+            args.push(e.outside.to_string());
+            args.push(e.count.to_string());
+        }
+        run_helper("newuidmap", &args)?;
+    }
+    if single_gid {
+        let (i, o, c) = (
+            spec.gid_map[0].inside,
+            spec.gid_map[0].outside,
+            spec.gid_map[0].count,
+        );
+        write_file(&format!("{base}/gid_map"), &format!("{i} {o} {c}\n"))?;
+    } else {
+        let mut args = vec![pid.to_string()];
+        for e in &spec.gid_map {
+            args.push(e.inside.to_string());
+            args.push(e.outside.to_string());
+            args.push(e.count.to_string());
+        }
+        run_helper("newgidmap", &args)?;
+    }
+    Ok(())
+}
+
+fn exit_code_from_status(status: i32) -> i32 {
+    if libc::WIFEXITED(status) {
+        libc::WEXITSTATUS(status)
+    } else if libc::WIFSIGNALED(status) {
+        128 + libc::WTERMSIG(status)
+    } else {
+        1
+    }
+}
+
+struct StageDirs {
+    rootfs: PathBuf,
+    props: Option<PathBuf>,
+}
+
+impl Drop for StageDirs {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.rootfs);
+        if let Some(p) = &self.props {
+            let _ = fs::remove_dir_all(p);
+        }
+    }
+}
+
+/// Top-level session launcher. Returns the process exit code for the session.
+pub fn run_session(spec: SandboxSpec, control_fd: RawFd) -> i32 {
+    let spec = match spec.normalize() {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("andlink-sandbox: {e}");
+            return 125;
+        }
+    };
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let rootfs = spec
+        .run_dir
+        .join(format!("rootfs-{}-{nonce}", std::process::id()));
+    if let Err(e) = fs::create_dir_all(&rootfs) {
+        eprintln!("andlink-sandbox: create rootfs {}: {e}", rootfs.display());
+        return 125;
+    }
+    let props = match spec.bundle.property_info.as_ref() {
+        Some(src) => {
+            let dir = spec
+                .run_dir
+                .join(format!("props-{}-{nonce}", std::process::id()));
+            let res = (|| -> Result<PathBuf, String> {
+                fs::create_dir_all(&dir).map_err(|e| format!("create props dir: {e}"))?;
+                fs::set_permissions(&dir, fs::Permissions::from_mode(0o755))
+                    .map_err(|e| format!("chmod props dir: {e}"))?;
+                let dst = dir.join("property_info");
+                fs::copy(src, &dst).map_err(|e| format!("copy property_info: {e}"))?;
+                fs::set_permissions(&dst, fs::Permissions::from_mode(0o644))
+                    .map_err(|e| format!("chmod property_info: {e}"))?;
+                Ok(dir)
+            })();
+            match res {
+                Ok(d) => Some(d),
+                Err(e) => {
+                    eprintln!("andlink-sandbox: {e}");
+                    let _ = fs::remove_dir_all(&rootfs);
+                    return 125;
+                }
+            }
+        }
+        None => None,
+    };
+    let stage = StageDirs { rootfs, props };
+    let host_uid = unsafe { libc::getuid() };
+    let host_gid = unsafe { libc::getgid() };
+    let single_uid = map_is_single_self(&spec.uid_map, host_uid);
+    let single_gid = map_is_single_self(&spec.gid_map, host_gid);
+
+    let mut p2c = [0i32; 2];
+    let mut c2p = [0i32; 2];
+    if unsafe { libc::pipe(p2c.as_mut_ptr()) } != 0 || unsafe { libc::pipe(c2p.as_mut_ptr()) } != 0
+    {
+        eprintln!("andlink-sandbox: pipe: {}", std::io::Error::last_os_error());
+        return 125;
+    }
+    let pid = unsafe { libc::fork() };
+    if pid < 0 {
+        eprintln!("andlink-sandbox: fork: {}", std::io::Error::last_os_error());
+        return 125;
+    }
+    if pid == 0 {
+        unsafe {
+            libc::close(p2c[1]);
+            libc::close(c2p[0]);
+        }
+        set_pdeathsig();
+        let fail = |msg: String| -> ! {
+            eprintln!("andlink-sandbox: {msg}");
+            std::process::exit(125);
+        };
+        if unsafe { libc::unshare(CLONE_NEWUSER) } != 0 {
+            fail(format!(
+                "unshare(CLONE_NEWUSER): {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+        let msg = b"R";
+        if unsafe { libc::write(c2p[1], msg.as_ptr() as *const _, 1) } != 1 {
+            fail("signal parent after userns".into());
+        }
+        let mut ack = 0u8;
+        let r = unsafe { libc::read(p2c[0], &mut ack as *mut _ as *mut _, 1) };
+        if r != 1 || ack != b'G' {
+            fail("parent failed to install uid/gid maps".into());
+        }
+        unsafe {
+            libc::close(c2p[1]);
+            libc::close(p2c[0]);
+        }
+        if unsafe { libc::unshare(CLONE_NEWNS) } != 0 {
+            fail(format!(
+                "unshare(CLONE_NEWNS): {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+        if let Err(e) = do_mount(
+            None,
+            Path::new("/"),
+            None,
+            libc::MS_REC | libc::MS_PRIVATE,
+            None,
+        ) {
+            fail(format!("make mounts private: {e}"));
+        }
+        if let Err(e) = setup_mounts(&spec, &stage.rootfs, stage.props.as_deref()) {
+            fail(e);
+        }
+        if let Err(e) = pivot_into(&stage.rootfs) {
+            fail(e);
+        }
+        if unsafe { libc::unshare(CLONE_NEWPID) } != 0 {
+            fail(format!(
+                "unshare(CLONE_NEWPID): {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+        let gpid = unsafe { libc::fork() };
+        if gpid < 0 {
+            fail(format!("fork guest: {}", std::io::Error::last_os_error()));
+        }
+        if gpid == 0 {
+            set_pdeathsig();
+            let fail_b = |msg: String| -> ! {
+                eprintln!("andlink-sandbox: {msg}");
+                std::process::exit(125);
+            };
+            let proc_mnt = Path::new("/proc");
+            if let Err(e) = do_mount(
+                Some(Path::new("proc")),
+                proc_mnt,
+                Some("proc"),
+                libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC,
+                None,
+            ) {
+                fail_b(format!("mount procfs: {e}"));
+            }
+            let c_old = CString::new("/.oldroot").unwrap();
+            if unsafe { libc::umount2(c_old.as_ptr(), libc::MNT_DETACH) } != 0 {
+                fail_b(format!(
+                    "detach old root: {}",
+                    std::io::Error::last_os_error()
+                ));
+            }
+            let _ = fs::remove_dir("/.oldroot");
+            match run_supervisor(spec, control_fd) {
+                Ok(()) => std::process::exit(0),
+                Err(e) => {
+                    eprintln!("andlink-sandbox: supervisor error: {e}");
+                    std::process::exit(1);
+                }
+            }
+        }
+        unsafe {
+            libc::close(control_fd);
+        }
+        let mut status = 0i32;
+        loop {
+            let r = unsafe { libc::waitpid(gpid, &mut status, 0) };
+            if r == gpid {
+                break;
+            }
+            if r < 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {
+                continue;
+            }
+            fail(format!(
+                "waitpid guest: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+        std::process::exit(exit_code_from_status(status));
+    }
+
+    unsafe {
+        libc::close(p2c[0]);
+        libc::close(c2p[1]);
+    }
+    let mut ready = 0u8;
+    let r = unsafe { libc::read(c2p[0], &mut ready as *mut _ as *mut _, 1) };
+    let map_result = if r != 1 {
+        Err("child did not report userns ready".to_string())
+    } else {
+        install_maps(pid, &spec, single_uid, single_gid)
+    };
+    if let Err(e) = map_result {
+        eprintln!("andlink-sandbox: {e}");
+        unsafe {
+            libc::kill(pid, libc::SIGKILL);
+            libc::waitpid(pid, std::ptr::null_mut(), 0);
+        }
+        return 125;
+    }
+    let ack = b"G";
+    if unsafe { libc::write(p2c[1], ack.as_ptr() as *const _, 1) } != 1 {
+        eprintln!("andlink-sandbox: failed to ack child");
+        return 125;
+    }
+    unsafe {
+        libc::close(p2c[1]);
+        libc::close(c2p[0]);
+        libc::close(control_fd);
+    }
+    let mut status = 0i32;
+    loop {
+        let r = unsafe { libc::waitpid(pid, &mut status, 0) };
+        if r == pid {
+            break;
+        }
+        if r < 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {
+            continue;
+        }
+        eprintln!(
+            "andlink-sandbox: waitpid: {}",
+            std::io::Error::last_os_error()
+        );
+        return 125;
+    }
+    drop(stage);
+    exit_code_from_status(status)
+}
+
+fn query_landlock_abi() -> i64 {
+    const SYS_LANDLOCK_CREATE_RULESET: libc::c_long = 444;
+    const LANDLOCK_CREATE_RULESET_VERSION: u32 = 1;
+    unsafe {
+        libc::syscall(
+            SYS_LANDLOCK_CREATE_RULESET,
+            std::ptr::null::<u8>(),
+            0usize,
+            LANDLOCK_CREATE_RULESET_VERSION,
+        ) as i64
+    }
+}
+
+fn base_env() -> BTreeMap<String, String> {
+    let mut env = BTreeMap::new();
+    for (k, v) in [
+        (
+            "PATH",
+            "/system/bin:/system_ext/bin:/product/bin:/vendor/bin:/apex/com.android.runtime/bin:/apex/com.android.art/bin",
+        ),
+        ("ANDROID_ROOT", "/system"),
+        ("ANDROID_DATA", "/data"),
+        ("ANDROID_STORAGE", "/storage"),
+        ("EXTERNAL_STORAGE", "/sdcard"),
+        ("ANDROID_ART_ROOT", "/apex/com.android.art"),
+        ("ANDROID_I18N_ROOT", "/apex/com.android.i18n"),
+        ("ANDROID_TZDATA_ROOT", "/apex/com.android.tzdata"),
+        ("HOME", "/data"),
+        ("TMPDIR", "/tmp"),
+    ] {
+        env.insert(k.to_string(), v.to_string());
+    }
+    env
+}
+
+fn send_event(fd: RawFd, event: &SessionEvent) -> Result<(), String> {
+    let mut line = serde_json::to_vec(event).map_err(|e| format!("serialize event: {e}"))?;
+    line.push(b'\n');
+    let mut off = 0usize;
+    while off < line.len() {
+        let n = unsafe {
+            libc::send(
+                fd,
+                line[off..].as_ptr() as *const libc::c_void,
+                line.len() - off,
+                0,
+            )
+        };
+        if n > 0 {
+            off += n as usize;
+        } else {
+            let e = std::io::Error::last_os_error();
+            if e.raw_os_error() == Some(libc::EINTR) {
+                continue;
+            }
+            if e.raw_os_error() == Some(libc::EAGAIN) || e.raw_os_error() == Some(libc::EWOULDBLOCK)
+            {
+                let mut pfd = libc::pollfd {
+                    fd,
+                    events: libc::POLLOUT,
+                    revents: 0,
+                };
+                unsafe { libc::poll(&mut pfd, 1, 100) };
+                continue;
+            }
+            return Err(format!("send event: {e}"));
+        }
+    }
+    Ok(())
+}
+
+fn recv_available(fd: RawFd, buf: &mut Vec<u8>) -> Result<bool, String> {
+    let mut chunk = [0u8; 4096];
+    loop {
+        let n = unsafe {
+            libc::recv(
+                fd,
+                chunk.as_mut_ptr() as *mut libc::c_void,
+                chunk.len(),
+                libc::MSG_DONTWAIT,
+            )
+        };
+        if n > 0 {
+            buf.extend_from_slice(&chunk[..n as usize]);
+        } else if n == 0 {
+            return Ok(false);
+        } else {
+            let e = std::io::Error::last_os_error();
+            if e.raw_os_error() == Some(libc::EINTR) {
+                continue;
+            }
+            if e.raw_os_error() == Some(libc::EAGAIN) || e.raw_os_error() == Some(libc::EWOULDBLOCK)
+            {
+                return Ok(true);
+            }
+            return Err(format!("recv command: {e}"));
+        }
+    }
+}
+
+struct TaskEntry {
+    spec: TaskSpec,
+    pid: Option<i32>,
+    running: bool,
+}
+
+fn prepare_app_data(uid: u32, gid: u32) -> Result<(), String> {
+    fs::create_dir_all("/data/user").map_err(|e| format!("create /data/user: {e}"))?;
+    let _ = fs::set_permissions("/data/user", fs::Permissions::from_mode(0o755));
+    let app_data = PathBuf::from(format!("/data/user/{uid}"));
+    fs::create_dir_all(&app_data).map_err(|e| format!("create {}: {e}", app_data.display()))?;
+    let c = cpath(&app_data)?;
+    if unsafe { libc::chown(c.as_ptr(), uid, gid) } != 0 {
+        return Err(format!(
+            "chown {} to {uid}:{gid}: {}",
+            app_data.display(),
+            std::io::Error::last_os_error()
+        ));
+    }
+    Ok(())
+}
+
+fn uid_in_map(map: &[IdMapEntry], id: u32) -> bool {
+    map.iter()
+        .any(|e| id >= e.inside && id < e.inside.saturating_add(e.count))
+}
+
+fn drop_credentials(uid: u32, gid: u32) -> Result<(), String> {
+    unsafe {
+        if libc::setgroups(0, std::ptr::null()) != 0 {
+            return Err(format!("setgroups(0): {}", std::io::Error::last_os_error()));
+        }
+        if libc::setresgid(gid, gid, gid) != 0 {
+            return Err(format!(
+                "setresgid({gid}): {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+        if libc::setresuid(uid, uid, uid) != 0 {
+            return Err(format!(
+                "setresuid({uid}): {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+    }
+    #[repr(C)]
+    struct CapHeader {
+        version: u32,
+        pid: i32,
+    }
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct CapData {
+        effective: u32,
+        permitted: u32,
+        inheritable: u32,
+    }
+    let hdr = CapHeader {
+        version: 0x20080522,
+        pid: 0,
+    };
+    let data = [CapData {
+        effective: 0,
+        permitted: 0,
+        inheritable: 0,
+    }; 2];
+    unsafe {
+        if libc::syscall(libc::SYS_capset, &hdr as *const _, data.as_ptr()) != 0 {
+            return Err(format!(
+                "capset(empty): {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+        if libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0) != 0 {
+            return Err(format!(
+                "PR_SET_DUMPABLE: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+    }
+    Ok(())
+}
+
+const SYS_LANDLOCK_CREATE_RULESET: libc::c_long = 444;
+const SYS_LANDLOCK_ADD_RULE: libc::c_long = 445;
+const SYS_LANDLOCK_RESTRICT_SELF: libc::c_long = 446;
+const LANDLOCK_RULE_PATH_BENEATH: u32 = 1;
+
+const LL_EXECUTE: u64 = 1 << 0;
+const LL_WRITE_FILE: u64 = 1 << 1;
+const LL_READ_FILE: u64 = 1 << 2;
+const LL_READ_DIR: u64 = 1 << 3;
+const LL_REMOVE_DIR: u64 = 1 << 4;
+const LL_REMOVE_FILE: u64 = 1 << 5;
+const LL_MAKE_CHAR: u64 = 1 << 6;
+const LL_MAKE_DIR: u64 = 1 << 7;
+const LL_MAKE_REG: u64 = 1 << 8;
+const LL_MAKE_SOCK: u64 = 1 << 9;
+const LL_MAKE_FIFO: u64 = 1 << 10;
+const LL_MAKE_BLOCK: u64 = 1 << 11;
+const LL_MAKE_SYM: u64 = 1 << 12;
+const LL_REFER: u64 = 1 << 13;
+const LL_TRUNCATE: u64 = 1 << 14;
+const LL_IOCTL_DEV: u64 = 1 << 15;
+
+#[repr(C)]
+struct LandlockRulesetAttr {
+    handled_access_fs: u64,
+}
+
+#[repr(C)]
+struct LandlockPathBeneathAttr {
+    allowed_access: u64,
+    parent_fd: i32,
+}
+
+fn ll_add_rule(ruleset: i32, path: &Path, access: u64) -> Result<(), String> {
+    let c = cpath(path)?;
+    let fd = unsafe { libc::open(c.as_ptr(), libc::O_PATH | libc::O_CLOEXEC) };
+    if fd < 0 {
+        return Err(format!(
+            "landlock open {}: {}",
+            path.display(),
+            std::io::Error::last_os_error()
+        ));
+    }
+    let attr = LandlockPathBeneathAttr {
+        allowed_access: access,
+        parent_fd: fd,
+    };
+    let rc = unsafe {
+        libc::syscall(
+            SYS_LANDLOCK_ADD_RULE,
+            ruleset,
+            LANDLOCK_RULE_PATH_BENEATH,
+            &attr as *const _,
+            0,
+        )
+    };
+    let err = std::io::Error::last_os_error();
+    unsafe { libc::close(fd) };
+    if rc != 0 {
+        return Err(format!(
+            "landlock add rule {} access={access:#x}: {err}",
+            path.display()
+        ));
+    }
+    Ok(())
+}
+
+fn apply_landlock_app(uid: u32) -> Result<(), String> {
+    let abi = unsafe {
+        libc::syscall(
+            SYS_LANDLOCK_CREATE_RULESET,
+            std::ptr::null::<u8>(),
+            0usize,
+            1u32,
+        )
+    };
+    if abi < 0 {
+        return Err(format!(
+            "landlock unavailable: {}",
+            std::io::Error::last_os_error()
+        ));
+    }
+    let abi = abi as i64;
+    let mut handled = LL_EXECUTE
+        | LL_WRITE_FILE
+        | LL_READ_FILE
+        | LL_READ_DIR
+        | LL_REMOVE_DIR
+        | LL_REMOVE_FILE
+        | LL_MAKE_CHAR
+        | LL_MAKE_DIR
+        | LL_MAKE_REG
+        | LL_MAKE_SOCK
+        | LL_MAKE_FIFO
+        | LL_MAKE_BLOCK
+        | LL_MAKE_SYM
+        | LL_REFER
+        | LL_TRUNCATE;
+    if abi >= 6 {
+        handled |= LL_IOCTL_DEV;
+    }
+    let attr = LandlockRulesetAttr {
+        handled_access_fs: handled,
+    };
+    let ruleset = unsafe {
+        libc::syscall(
+            SYS_LANDLOCK_CREATE_RULESET,
+            &attr as *const LandlockRulesetAttr,
+            std::mem::size_of::<LandlockRulesetAttr>(),
+            0,
+        )
+    };
+    if ruleset < 0 {
+        return Err(format!(
+            "landlock_create_ruleset: {}",
+            std::io::Error::last_os_error()
+        ));
+    }
+    let ruleset = ruleset as i32;
+    let ro_dir = LL_READ_FILE | LL_READ_DIR | LL_EXECUTE;
+    for p in [
+        "/system",
+        "/system_ext",
+        "/product",
+        "/vendor",
+        "/apex",
+        "/linkerconfig",
+    ] {
+        if Path::new(p).exists() {
+            ll_add_rule(ruleset, Path::new(p), ro_dir)?;
+        }
+    }
+    if Path::new("/dev/__properties__").exists() {
+        ll_add_rule(
+            ruleset,
+            Path::new("/dev/__properties__"),
+            LL_READ_FILE | LL_READ_DIR,
+        )?;
+    }
+    if Path::new("/proc").exists() {
+        ll_add_rule(ruleset, Path::new("/proc"), LL_READ_FILE | LL_READ_DIR)?;
+    }
+    let app_data = PathBuf::from(format!("/data/user/{uid}"));
+    let rw_dir = ro_dir
+        | LL_WRITE_FILE
+        | LL_REMOVE_DIR
+        | LL_REMOVE_FILE
+        | LL_MAKE_DIR
+        | LL_MAKE_REG
+        | LL_MAKE_SOCK
+        | LL_MAKE_FIFO
+        | LL_MAKE_SYM
+        | LL_TRUNCATE
+        | LL_REFER;
+    ll_add_rule(ruleset, &app_data, rw_dir)?;
+    if Path::new("/tmp").exists() {
+        ll_add_rule(ruleset, Path::new("/tmp"), rw_dir)?;
+    }
+    let mut dev_file = LL_READ_FILE | LL_WRITE_FILE;
+    if abi >= 6 {
+        dev_file |= LL_IOCTL_DEV;
+    }
+    for p in [
+        "/dev/null",
+        "/dev/zero",
+        "/dev/full",
+        "/dev/random",
+        "/dev/urandom",
+        "/dev/binder",
+    ] {
+        if Path::new(p).exists() {
+            ll_add_rule(ruleset, Path::new(p), dev_file)?;
+        }
+    }
+    if Path::new("/dev/binderfs").exists() {
+        let mut access = LL_READ_FILE | LL_READ_DIR;
+        if abi >= 6 {
+            access |= LL_IOCTL_DEV;
+        }
+        ll_add_rule(ruleset, Path::new("/dev/binderfs"), access)?;
+    }
+    let rc = unsafe { libc::syscall(SYS_LANDLOCK_RESTRICT_SELF, ruleset, 0) };
+    let err = std::io::Error::last_os_error();
+    unsafe { libc::close(ruleset) };
+    if rc != 0 {
+        return Err(format!("landlock_restrict_self: {err}"));
+    }
+    Ok(())
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct SockFilter {
+    code: u16,
+    jt: u8,
+    jf: u8,
+    k: u32,
+}
+
+#[repr(C)]
+struct SockFprog {
+    len: u16,
+    filter: *const SockFilter,
+}
+
+const BPF_LD_W_ABS: u16 = 0x20;
+const BPF_JMP_JEQ_K: u16 = 0x15;
+const BPF_RET_K: u16 = 0x06;
+const SECCOMP_RET_ALLOW: u32 = 0x7fff0000;
+const SECCOMP_RET_ERRNO_EPERM: u32 = 0x00050000 | 1;
+const SECCOMP_RET_KILL_PROCESS: u32 = 0x80000000;
+
+fn apply_seccomp_app() -> Result<(), String> {
+    // Baseline app denylist (Milestone 1). Hardening to a tested allowlist is
+    // tracked in docs/phase-2/blockers.md (B11) and must not be treated as a
+    // complete sandbox policy.
+    let denied: &[i64] = &[
+        libc::SYS_ptrace,
+        libc::SYS_mount,
+        libc::SYS_umount2,
+        libc::SYS_pivot_root,
+        libc::SYS_chroot,
+        libc::SYS_setns,
+        libc::SYS_unshare,
+        libc::SYS_bpf,
+        libc::SYS_perf_event_open,
+        libc::SYS_keyctl,
+        libc::SYS_add_key,
+        libc::SYS_request_key,
+        libc::SYS_kexec_load,
+        libc::SYS_reboot,
+        libc::SYS_swapon,
+        libc::SYS_swapoff,
+        libc::SYS_init_module,
+        libc::SYS_finit_module,
+        libc::SYS_delete_module,
+        libc::SYS_open_by_handle_at,
+        libc::SYS_name_to_handle_at,
+        libc::SYS_userfaultfd,
+        libc::SYS_process_vm_readv,
+        libc::SYS_process_vm_writev,
+        libc::SYS_personality,
+    ];
+    let mut f = Vec::new();
+    f.push(SockFilter {
+        code: BPF_LD_W_ABS,
+        jt: 0,
+        jf: 0,
+        k: 4,
+    });
+    f.push(SockFilter {
+        code: BPF_JMP_JEQ_K,
+        jt: 1,
+        jf: 0,
+        k: 0xc000003e,
+    });
+    f.push(SockFilter {
+        code: BPF_RET_K,
+        jt: 0,
+        jf: 0,
+        k: SECCOMP_RET_KILL_PROCESS,
+    });
+    f.push(SockFilter {
+        code: BPF_LD_W_ABS,
+        jt: 0,
+        jf: 0,
+        k: 0,
+    });
+    for &nr in denied {
+        f.push(SockFilter {
+            code: BPF_JMP_JEQ_K,
+            jt: 0,
+            jf: 1,
+            k: nr as u32,
+        });
+        f.push(SockFilter {
+            code: BPF_RET_K,
+            jt: 0,
+            jf: 0,
+            k: SECCOMP_RET_ERRNO_EPERM,
+        });
+    }
+    f.push(SockFilter {
+        code: BPF_RET_K,
+        jt: 0,
+        jf: 0,
+        k: SECCOMP_RET_ALLOW,
+    });
+    let prog = SockFprog {
+        len: f.len() as u16,
+        filter: f.as_ptr(),
+    };
+    let rc = unsafe {
+        libc::prctl(
+            libc::PR_SET_SECCOMP,
+            libc::SECCOMP_MODE_FILTER,
+            &prog as *const SockFprog,
+            0,
+            0,
+        )
+    };
+    if rc != 0 {
+        return Err(format!(
+            "PR_SET_SECCOMP: {}",
+            std::io::Error::last_os_error()
+        ));
+    }
+    Ok(())
+}
+
+fn spawn_task(
+    task: &TaskSpec,
+    tasks: &mut HashMap<String, TaskEntry>,
+    spec: &SandboxSpec,
+    base: &BTreeMap<String, String>,
+    ctrl_fd: RawFd,
+) -> Result<(), String> {
+    if task.id.is_empty()
+        || task
+            .id
+            .chars()
+            .any(|c| !(c.is_ascii_alphanumeric() || c == '.' || c == '_' || c == '-'))
+    {
+        return Err(format!("invalid task id: {}", task.id));
+    }
+    if tasks.get(&task.id).map(|t| t.running).unwrap_or(false) {
+        return Err(format!("task {} is already running", task.id));
+    }
+    if !task.program.starts_with('/') || task.program.contains('\0') {
+        return Err(format!(
+            "task {} program must be a guest absolute path",
+            task.id
+        ));
+    }
+    let uid = task.uid;
+    let gid = task.gid;
+    match task.profile {
+        TaskProfile::App => {
+            let u = uid.ok_or_else(|| format!("app task {} requires uid", task.id))?;
+            let g = gid.ok_or_else(|| format!("app task {} requires gid", task.id))?;
+            if u == 0 || g == 0 {
+                return Err(format!("app task {} must not run as uid/gid 0", task.id));
+            }
+            if !uid_in_map(&spec.uid_map, u) || !uid_in_map(&spec.gid_map, g) {
+                return Err(format!(
+                    "app task {} uid/gid {}:{} not in session id maps",
+                    task.id, u, g
+                ));
+            }
+            prepare_app_data(u, g)?;
+        }
+        TaskProfile::System => {
+            if uid.is_some() != gid.is_some() {
+                return Err(format!(
+                    "system task {} must specify both uid and gid or neither",
+                    task.id
+                ));
+            }
+            if let (Some(u), Some(g)) = (uid, gid) {
+                if !uid_in_map(&spec.uid_map, u) || !uid_in_map(&spec.gid_map, g) {
+                    return Err(format!(
+                        "system task {} uid/gid {}:{} not in session id maps",
+                        task.id, u, g
+                    ));
+                }
+            }
+        }
+    }
+
+    let c_prog = CString::new(task.program.as_str()).map_err(|_| "program contains NUL")?;
+    let mut argv_c: Vec<CString> = Vec::with_capacity(task.args.len() + 1);
+    argv_c.push(c_prog.clone());
+    for a in &task.args {
+        argv_c.push(CString::new(a.as_str()).map_err(|_| "argument contains NUL")?);
+    }
+    let mut argv_ptrs: Vec<*const libc::c_char> = argv_c.iter().map(|s| s.as_ptr()).collect();
+    argv_ptrs.push(std::ptr::null());
+
+    let mut env = base.clone();
+    for (k, v) in &spec.env {
+        env.insert(k.clone(), v.clone());
+    }
+    for (k, v) in &task.env {
+        env.insert(k.clone(), v.clone());
+    }
+    let mut env_c: Vec<CString> = Vec::with_capacity(env.len());
+    for (k, v) in &env {
+        env_c.push(CString::new(format!("{k}={v}")).map_err(|_| "environment contains NUL")?);
+    }
+    let mut env_ptrs: Vec<*const libc::c_char> = env_c.iter().map(|s| s.as_ptr()).collect();
+    env_ptrs.push(std::ptr::null());
+
+    let profile = task.profile;
+    let pid = unsafe { libc::fork() };
+    if pid < 0 {
+        return Err(format!(
+            "fork task {}: {}",
+            task.id,
+            std::io::Error::last_os_error()
+        ));
+    }
+    if pid == 0 {
+        set_pdeathsig();
+        let fail_child = |msg: &str| -> ! {
+            eprintln!("andlink-sandbox: task {}: {msg}", task.id);
+            unsafe { libc::_exit(125) };
+        };
+        if profile == TaskProfile::App {
+            if unsafe { libc::unshare(CLONE_NEWNS) } != 0 {
+                fail_child("unshare(CLONE_NEWNS) failed");
+            }
+            let tmp = Path::new("/tmp");
+            if let Err(e) = do_mount(
+                Some(Path::new("tmpfs")),
+                tmp,
+                Some("tmpfs"),
+                libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC,
+                Some("mode=1777"),
+            ) {
+                fail_child(&format!("private /tmp mount failed: {e}"));
+            }
+            if unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) } != 0 {
+                fail_child("PR_SET_NO_NEW_PRIVS failed");
+            }
+            let u = uid.unwrap();
+            let g = gid.unwrap();
+            if let Err(e) = apply_landlock_app(u) {
+                fail_child(&format!("landlock failed: {e}"));
+            }
+            if let Err(e) = drop_credentials(u, g) {
+                fail_child(&format!("drop credentials failed: {e}"));
+            }
+            if let Err(e) = apply_seccomp_app() {
+                fail_child(&format!("seccomp failed: {e}"));
+            }
+        } else if let (Some(u), Some(g)) = (uid, gid) {
+            if let Err(e) = drop_credentials(u, g) {
+                fail_child(&format!("drop credentials failed: {e}"));
+            }
+        }
+        unsafe {
+            libc::execve(c_prog.as_ptr(), argv_ptrs.as_ptr(), env_ptrs.as_ptr());
+        }
+        let err = std::io::Error::last_os_error();
+        eprintln!("andlink-sandbox: task {} exec failed: {err}", task.id);
+        unsafe { libc::_exit(127) };
+    }
+    tasks.insert(
+        task.id.clone(),
+        TaskEntry {
+            spec: task.clone(),
+            pid: Some(pid),
+            running: true,
+        },
+    );
+    send_event(
+        ctrl_fd,
+        &SessionEvent::Spawned {
+            id: task.id.clone(),
+            pid,
+        },
+    )?;
+    Ok(())
+}
+
+fn wait_status_parts(status: i32) -> (Option<i32>, Option<i32>) {
+    if libc::WIFEXITED(status) {
+        (Some(libc::WEXITSTATUS(status)), None)
+    } else if libc::WIFSIGNALED(status) {
+        (None, Some(libc::WTERMSIG(status)))
+    } else {
+        (None, None)
+    }
+}
+
+fn run_supervisor(spec: SandboxSpec, control_fd: RawFd) -> Result<(), String> {
+    if control_fd < 0 {
+        return Err("invalid control fd".into());
+    }
+    let flags = unsafe { libc::fcntl(control_fd, libc::F_GETFD) };
+    if flags >= 0 {
+        unsafe { libc::fcntl(control_fd, libc::F_SETFD, flags | libc::FD_CLOEXEC) };
+    }
+    install_stop_handlers();
+    let abi = query_landlock_abi();
+    send_event(
+        control_fd,
+        &SessionEvent::Ready {
+            landlock_abi: abi,
+            uid_map: spec.uid_map.clone(),
+            gid_map: spec.gid_map.clone(),
+        },
+    )?;
+    let base = base_env();
+    let mut tasks: HashMap<String, TaskEntry> = HashMap::new();
+    let mut read_buf: Vec<u8> = Vec::new();
+    let mut shutting = false;
+    let mut shutdown_deadline: Option<Instant> = None;
+    let mut killed = false;
+
+    loop {
+        if !shutting && STOP_SIGNAL.load(Ordering::Relaxed) {
+            shutting = true;
+            shutdown_deadline = Some(Instant::now() + Duration::from_millis(2000));
+            for t in tasks.values() {
+                if let Some(pid) = t.pid {
+                    unsafe { libc::kill(pid, libc::SIGTERM) };
+                }
+            }
+        }
+        // Reap exited children.
+        loop {
+            let mut status = 0i32;
+            let r = unsafe { libc::waitpid(-1, &mut status, libc::WNOHANG) };
+            if r > 0 {
+                let (code, signal) = wait_status_parts(status);
+                let mut exited_id: Option<String> = None;
+                for (id, t) in tasks.iter_mut() {
+                    if t.running && t.pid == Some(r) {
+                        t.running = false;
+                        t.pid = None;
+                        exited_id = Some(id.clone());
+                        break;
+                    }
+                }
+                if let Some(id) = exited_id {
+                    send_event(control_fd, &SessionEvent::Exited { id, code, signal })?;
+                }
+            } else if r == 0 {
+                break;
+            } else {
+                let e = std::io::Error::last_os_error();
+                if e.raw_os_error() == Some(libc::EINTR) {
+                    continue;
+                }
+                if e.raw_os_error() == Some(libc::ECHILD) {
+                    break;
+                }
+                return Err(format!("waitpid: {e}"));
+            }
+        }
+        // Drive shutdown.
+        if shutting {
+            let running: Vec<i32> = tasks
+                .values()
+                .filter(|t| t.running)
+                .filter_map(|t| t.pid)
+                .collect();
+            if running.is_empty() {
+                send_event(control_fd, &SessionEvent::ShutdownComplete)?;
+                return Ok(());
+            }
+            if let Some(dl) = shutdown_deadline {
+                if Instant::now() >= dl && !killed {
+                    killed = true;
+                    for pid in running {
+                        unsafe { libc::kill(pid, libc::SIGKILL) };
+                    }
+                }
+            }
+        }
+        // Poll control socket briefly so exits are reported promptly.
+        let mut pfd = libc::pollfd {
+            fd: control_fd,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let timeout = if shutting { 25 } else { 100 };
+        let pr = unsafe { libc::poll(&mut pfd, 1, timeout) };
+        if pr > 0 && (pfd.revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR)) != 0 {
+            let alive = match recv_available(control_fd, &mut read_buf) {
+                Ok(v) => v,
+                Err(e) => return Err(e),
+            };
+            if !alive {
+                if !shutting {
+                    shutting = true;
+                    shutdown_deadline = Some(Instant::now() + Duration::from_millis(1000));
+                    for t in tasks.values() {
+                        if let Some(pid) = t.pid {
+                            unsafe { libc::kill(pid, libc::SIGTERM) };
+                        }
+                    }
+                }
+            }
+            loop {
+                let Some(pos) = read_buf.iter().position(|&b| b == b'\n') else {
+                    break;
+                };
+                let line: Vec<u8> = read_buf.drain(..=pos).collect();
+                let line = &line[..line.len() - 1];
+                if line.is_empty() {
+                    continue;
+                }
+                let cmd: SessionCommand = match serde_json::from_slice(line) {
+                    Ok(c) => c,
+                    Err(e) => {
+                        send_event(
+                            control_fd,
+                            &SessionEvent::Error {
+                                message: format!("bad command: {e}"),
+                            },
+                        )?;
+                        continue;
+                    }
+                };
+                match cmd {
+                    SessionCommand::Ping => send_event(control_fd, &SessionEvent::Pong)?,
+                    SessionCommand::Status => {
+                        let list = tasks
+                            .values()
+                            .map(|t| TaskRuntimeStatus {
+                                id: t.spec.id.clone(),
+                                running: t.running,
+                                pid: t.pid,
+                            })
+                            .collect();
+                        send_event(control_fd, &SessionEvent::Status { tasks: list })?;
+                    }
+                    SessionCommand::Spawn { task } => {
+                        if shutting {
+                            send_event(
+                                control_fd,
+                                &SessionEvent::Error {
+                                    message: "session is shutting down".into(),
+                                },
+                            )?;
+                        } else if let Err(e) =
+                            spawn_task(&task, &mut tasks, &spec, &base, control_fd)
+                        {
+                            send_event(control_fd, &SessionEvent::Error { message: e })?;
+                        }
+                    }
+                    SessionCommand::Kill { id } => {
+                        if let Some(t) = tasks.get_mut(&id) {
+                            if t.running {
+                                if let Some(pid) = t.pid {
+                                    unsafe { libc::kill(pid, libc::SIGTERM) };
+                                }
+                            } else {
+                                send_event(
+                                    control_fd,
+                                    &SessionEvent::Error {
+                                        message: format!("task {id} is not running"),
+                                    },
+                                )?;
+                            }
+                        } else {
+                            send_event(
+                                control_fd,
+                                &SessionEvent::Error {
+                                    message: format!("unknown task {id}"),
+                                },
+                            )?;
+                        }
+                    }
+                    SessionCommand::Shutdown { grace_ms } => {
+                        if !shutting {
+                            shutting = true;
+                            killed = false;
+                            shutdown_deadline =
+                                Some(Instant::now() + Duration::from_millis(grace_ms.max(50)));
+                            for t in tasks.values() {
+                                if let Some(pid) = t.pid {
+                                    unsafe { libc::kill(pid, libc::SIGTERM) };
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Silence unused-import warnings for traits kept for future protocol work.
+#[allow(dead_code)]
+fn _assert_io(_: &dyn Read, _: &dyn Write, _: &CStr) {}

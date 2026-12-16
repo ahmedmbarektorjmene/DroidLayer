@@ -1,0 +1,19 @@
+# Pinned Android 17 upstream baseline for Android-Linux.
+# Read android/README.md before adding forks or patch series.
+schema = 1
+android_major = 17
+source_tag = "android-17.0.0_r2"
+manifest_url = "https://android.googlesource.com/platform/manifest"
+manifest_commit = "4d72de2fe043005a7b716283d562c4211bd9f02c"
+
+# Development verification payload used until the pinned-source build server
+# produces runtime bundles. This is an official prebuilt SDK system image, not
+# a build from the pinned source tag above (blocker B8).
+[baseline_payload]
+kind = "official-android-sdk-system-image"
+package = "system-images;android-37.0;default;x86_64"
+revision = 6
+build = "CE2A.260420.051.A3"
+abi = "x86_64"
+archive_url = "https://dl.google.com/android/repository/sys-img/android/x86_64-37.0_r06.zip"
+archive_sha1 = "8842a57a6b146423debb46c1496a9c0986aa1b9e"
