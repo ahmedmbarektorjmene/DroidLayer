@@ -10,7 +10,7 @@ shims, and no pass claims from experiment-only harnesses.
 |---|---|---|---|
 | L1 Host unit tests | Config validation, path resolution, bundle contract, subuid parsing/map composition, control protocol serialization, sandbox map validation/protocol, APK AXML/preflight, property service parser/protocol/ACL | `cargo test --workspace --offline` | **27 passed** (15 runtime, 12 sandbox) |
 | L2 Host runtime acceptance | Real daemon/CLI/sandbox lifecycle and security negative tests against genuine Android 17 binaries | `scripts/phase2/run-milestone1.sh` | **PASS** (Milestone 1) |
-| L3 Android service bootstrap tests | Real property service/init, service managers, apexd, zygote, system_server, HALs; no shims in maps | `docs/phase-2/experiments/property-probe/run.sh`, `scripts/phase2/run-b2-binder-probe.sh` + planned M2 | Property service component **PASS**; genuine `servicemanager` + Binder probe **PASS**; `hwservicemanager`/full bootstrap not implemented (B2/B3/B4 lifecycle) |
+| L3 Android service bootstrap tests | Real property service/init, service managers, apexd, zygote, system_server, HALs; no shims in maps | `docs/phase-2/experiments/property-probe/run.sh`, `scripts/phase2/run-b2-binder-probe.sh`, `scripts/phase2/run-b3-hwservicemanager-probe.sh` + planned M2 | Property service component **PASS**; genuine `servicemanager` + Binder probe **PASS**; genuine `hwservicemanager` + HIDL probe **PASS**; full bootstrap not implemented (init lifecycle/B2/B3 residual policy) |
 | L4 Graphics/virtual display tests | SurfaceFlinger/DisplayManager bring-up, frame buffer correctness, stress | Planned M3 | Blocked B1 |
 | L5 APK/app lifecycle tests | Host APK preflight; real PackageManager install, launch under sandbox, data persist, crash/restart, JIT/AOT | `scripts/phase2/run-apk-preflight-tests.sh` + planned M4/M5 | Preflight **PASS**; PackageManager install/app launch not implemented (blocked) |
 | L6 Wayland/input/audio/network tests | xdg_toplevel presentation, frame commit/release, keyboard/pointer injection, brokers | Planned M6 | Not yet implemented |
@@ -135,6 +135,58 @@ Not covered / dev-only limitations:
 - binaries link against dev payload `/system/lib64` with SDK aidl/NDK and
   unpublished local fork (B8);
 - no init style ordering: clients poll/wait for service manager readiness.
+
+## 2e. B2/B3 hwservicemanager and HIDL probe tests (L3 partial)
+
+Commands (build + probe; probe invokes build script with `--stage`):
+
+    scripts/phase2/build-hwservicemanager.sh --stage
+    scripts/phase2/run-b3-hwservicemanager-probe.sh 2>&1 | tee docs/phase-2/logs/b3-hwservicemanager-probe.log
+
+Formal log: `docs/phase-2/logs/b3-hwservicemanager-probe.log`
+(`B3_HWSERVICEMANAGER_PROBE=PASS`); build log:
+`docs/phase-2/logs/hwservicemanager-build.log`.
+Source: `docs/phase-2/experiments/b3-hwservicemanager-probe/{hidl_probe.cpp,interface/1.0/IEcho.hal}`.
+
+What the build verifies:
+- shallow fetch of pinned `android-17.0.0_r2` commits (40-hex verified) for
+  `system/hwservicemanager` and pinned helper sources listed in
+  `android/upstream.lock.toml`;
+- `git apply --check` and exact patched tree hash
+  `e856b63d79ab9980c9fb5045e8ae72664e8277b9`, patch/diff SHA-256
+  `f91d8f0d19c318a78d95e179ae3fa07e3dbddbc875ac3fcf8b1b483d819470ba`;
+- host `hidl-gen` built from pinned `system/tools/hidl` (dev-only host
+  toolchain), HIDL headers for `android.hidl.{base,manager,token}` and
+  `andlink.test@1.0::IEcho` generated, NDK r30 compile, dev payload link
+  (B8 caveat), SHA-256 provenance in
+  `.phase2-work/build-hwservicemanager/{provenance.txt,SHA256SUMS}`.
+
+What the probe verifies through production `andlinkd` + genuine patched
+`hwservicemanager` (no LD_PRELOAD):
+- genuine hwservicemanager starts, writes `hwservicemanager.disabled=false`
+  and `hwservicemanager.ready=true` via explicit property ACLs, logs the
+  non-SELinux UID policy fallback and stays alive;
+- HIDL manager `manager@1.2/defaultServiceManager1_2` resolves; custom
+  `andlink.test@1.0::IEcho/default` registers, is discoverable/found/listed;
+  VINTF `getTransport` returns `HWBINDER`;
+- PING/echo/FD-passing HIDL transactions with kernel-attested caller UID/PID
+  attribution; preexisting and new service notifications plus unregister;
+  `ITokenManager` create/get/unregister; death notification (~3 s); 8
+  threads x 25 = 200 concurrent transactions with zero failures;
+- non-system UID 10000/10001 tasks (system profile, so `/dev/hwbinder` is
+  reachable) are denied HIDL `add`/`list` while lookup/transactions are
+  allowed and a forged app service is not registered;
+- app-profile task (uid 10000) cannot open `/dev/hwbinder` (Landlock denial).
+
+Not covered / dev-only limitations:
+- SELinux labels/domains absent; UID fallback is coarse and not SELinux
+  equivalent; no per-service/per-caller policy yet (B11);
+- Binder secctx-requesting nodes/services remain unsupported on this kernel's
+  Rust Binder;
+- binaries link against dev payload `/system/lib64`, use SDK NDK r30 and a
+  host-built `hidl-gen` with unpublished local fork (B8);
+- no init-style service ordering: tasks wait for hwservicemanager/readiness
+  via probe behavior/properties.
 
 ## 3. Milestone 1 end-to-end acceptance (L2)
 
@@ -302,10 +354,12 @@ test names; each must produce reproducible logs/evidence):
 - **B4 production property service component: PASS** with genuine
   getprop/setprop and hwservicemanager write; full init/service lifecycle,
   APEX readiness and SELinux domain semantics remain open.
-- **B2/B3 genuine servicemanager component: PASS** with real libbinder probe
-  (registration/discovery/transactions/FD/UID-PID attribution/death/concurrency/
-  app denial) through production `andlinkd`; `hwservicemanager`/HIDL, SELinux
-  domains and finer Binder ACLs remain open, so B2/B3 are PARTIAL.
+- **B2/B3 genuine servicemanager + hwservicemanager components: PASS** with
+  real libbinder and libhidlbase/libhwbinder probes (registration/discovery/
+  transactions/FD/UID-PID attribution/death/service notifications/concurrency/
+  UID denial/app device denial) through production `andlinkd`; SELinux
+  domains, secctx-requesting Binder services and finer per-service Binder/HIDL
+  ACLs remain open, so B2/B3 are PARTIAL.
 - **Phase 2 complete / Android apps run as native Wayland windows: NOT YET.**
   Blockers B1-B5, B7-B13 remain open/partial as documented in
   [blockers.md](blockers.md); M2-M8 are not implemented.

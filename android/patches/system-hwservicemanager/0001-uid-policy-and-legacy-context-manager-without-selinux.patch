@@ -1,0 +1,281 @@
+diff --git a/AccessControl.cpp b/AccessControl.cpp
+index c8366ca..a0f11c9 100644
+--- a/AccessControl.cpp
++++ b/AccessControl.cpp
+@@ -17,8 +17,11 @@
+ #define LOG_TAG "hwservicemanager"
+ 
+ #include <android-base/logging.h>
++#include <cutils/android_filesystem_config.h>
+ #include <hidl-util/FQName.h>
+ #include <log/log.h>
++#include <selinux/selinux.h>
++#include <string.h>
+ 
+ #include "AccessControl.h"
+ 
+@@ -36,7 +39,29 @@ struct audit_data {
+ 
+ using android::FQName;
+ 
++// UID policy used only when the host kernel has no SELinux LSM or labels.
++// Caller identity is attested by the kernel Binder driver (sender_euid via
++// IPCThreadState::getCallingUid), not by any client-supplied value.
++// - HIDL service registration ("add") and enumeration ("list") are restricted
++//   to session service UIDs (root inside the session user namespace and
++//   AID_SYSTEM).
++// - Service lookup ("find") is allowed for all UIDs so system and app
++//   processes can resolve HIDL services.
++static bool uidAllowedForHwServiceManager(uid_t uid, const char* perm) {
++    if (uid == 0 || uid == AID_SYSTEM) {
++        return true;
++    }
++    return strcmp(perm, kPermissionGet) == 0;
++}
++
+ AccessControl::AccessControl() {
++    if (!is_selinux_enabled()) {
++        LOG(WARNING) << "SELinux unavailable; using UID-based hwservice manager access policy";
++        mSelinuxEnabled = false;
++        return;
++    }
++    mSelinuxEnabled = true;
++
+     mSeHandle = selinux_android_hw_service_context_handle();
+     LOG_ALWAYS_FATAL_IF(mSeHandle == nullptr, "Failed to acquire SELinux handle.");
+ 
+@@ -61,6 +86,16 @@ bool AccessControl::canAdd(const std::string& fqName, const CallingContext& call
+     }
+     const std::string checkName = fqIface.package() + "::" + fqIface.name();
+ 
++    if (!mSelinuxEnabled) {
++        bool allowed = uidAllowedForHwServiceManager(callingContext.uid, kPermissionAdd);
++        if (!allowed) {
++            LOG(WARNING) << "UID policy denied " << kPermissionAdd << " on " << checkName
++                         << " for pid " << callingContext.pid << " uid "
++                         << callingContext.uid;
++        }
++        return allowed;
++    }
++
+     return checkPermission(callingContext, kPermissionAdd, checkName.c_str());
+ }
+ 
+@@ -72,24 +107,46 @@ bool AccessControl::canGet(const std::string& fqName, const CallingContext& call
+     }
+     const std::string checkName = fqIface.package() + "::" + fqIface.name();
+ 
++    if (!mSelinuxEnabled) {
++        bool allowed = uidAllowedForHwServiceManager(callingContext.uid, kPermissionGet);
++        if (!allowed) {
++            LOG(WARNING) << "UID policy denied " << kPermissionGet << " on " << checkName
++                         << " for pid " << callingContext.pid << " uid "
++                         << callingContext.uid;
++        }
++        return allowed;
++    }
++
+     return checkPermission(callingContext, kPermissionGet, checkName.c_str());
+ }
+ 
+ bool AccessControl::canList(const CallingContext& callingContext) {
++    if (!mSelinuxEnabled) {
++        bool allowed = uidAllowedForHwServiceManager(callingContext.uid, kPermissionList);
++        if (!allowed) {
++            LOG(WARNING) << "UID policy denied " << kPermissionList << " for pid "
++                         << callingContext.pid << " uid " << callingContext.uid;
++        }
++        return allowed;
++    }
+     return checkPermission(callingContext, mSeContext, kPermissionList, nullptr);
+ }
+ 
+-AccessControl::CallingContext AccessControl::getCallingContext(pid_t sourcePid) {
++AccessControl::CallingContext AccessControl::getCallingContext(pid_t sourcePid, uid_t sourceUid) {
++    if (!is_selinux_enabled()) {
++        return { false, "", sourcePid, sourceUid };
++    }
++
+     char *sourceContext = nullptr;
+ 
+     if (getpidcon(sourcePid, &sourceContext) < 0) {
+         ALOGE("SELinux: failed to retrieve process context for pid %d", sourcePid);
+-        return { false, "", sourcePid };
++        return { false, "", sourcePid, sourceUid };
+     }
+ 
+     std::string context = sourceContext;
+     freecon(sourceContext);
+-    return { true, context, sourcePid };
++    return { true, context, sourcePid, sourceUid };
+ }
+ 
+ bool AccessControl::checkPermission(const CallingContext& source, const char *targetContext, const char *perm, const char *interface) {
+diff --git a/AccessControl.h b/AccessControl.h
+index 6462d28..46cc23e 100644
+--- a/AccessControl.h
++++ b/AccessControl.h
+@@ -17,6 +17,7 @@
+ #pragma once
+ 
+ #include <string>
++#include <sys/types.h>
+ 
+ #include <selinux/android.h>
+ #include <selinux/avc.h>
+@@ -31,8 +32,9 @@ public:
+         bool sidPresent;
+         std::string sid;
+         pid_t pid;
++        uid_t uid;
+     };
+-    static CallingContext getCallingContext(pid_t sourcePid);
++    static CallingContext getCallingContext(pid_t sourcePid, uid_t sourceUid);
+ 
+     bool canAdd(const std::string& fqName, const CallingContext& callingContext);
+     bool canGet(const std::string& fqName, const CallingContext& callingContext);
+@@ -45,9 +47,12 @@ private:
+ 
+     static int auditCallback(void *data, security_class_t cls, char *buf, size_t len);
+ 
+-    char*                  mSeContext;
+-    struct selabel_handle* mSeHandle;
++    char*                  mSeContext = nullptr;
++    struct selabel_handle* mSeHandle = nullptr;
+     union selinux_callback mSeCallbacks;
++    // True only when the kernel provides SELinux labels. When false, access
++    // control falls back to the Binder-attested caller UID policy.
++    bool                   mSelinuxEnabled = false;
+ };
+ 
+ } // namespace android
+diff --git a/ServiceManager.cpp b/ServiceManager.cpp
+index 73582d2..19139cd 100644
+--- a/ServiceManager.cpp
++++ b/ServiceManager.cpp
+@@ -23,6 +23,8 @@
+ #include <android-base/properties.h>
+ #include <hwbinder/IPCThreadState.h>
+ #include <hidl/HidlSupport.h>
++#include <selinux/selinux.h>
++#include <unistd.h>
+ #include <hidl/HidlTransportSupport.h>
+ #include <regex>
+ #include <sstream>
+@@ -41,8 +43,14 @@ AccessControl::CallingContext getBinderCallingContext() {
+ 
+     pid_t pid = self->getCallingPid();
+     const char* sid = self->getCallingSid();
++    uid_t uid = self->getCallingUid();
+ 
+     if (sid == nullptr) {
++        if (!is_selinux_enabled()) {
++            // Kernels without an active SELinux LSM cannot deliver a security
++            // context; fall back to the Binder-attested caller UID policy.
++            return AccessControl::getCallingContext(pid, uid);
++        }
+         if (pid != getpid()) {
+             android_errorWriteLog(0x534e4554, "121035042");
+         }
+@@ -50,9 +58,9 @@ AccessControl::CallingContext getBinderCallingContext() {
+         CHECK_EQ(nullptr, self->getServingStackPointer())
+                 << "Pid " << pid << " missing service context.";
+ 
+-        return AccessControl::getCallingContext(pid);
++        return AccessControl::getCallingContext(pid, uid);
+     } else {
+-        return { true, sid, pid };
++        return { true, sid, pid, uid };
+     }
+ }
+ 
+diff --git a/service.cpp b/service.cpp
+index 833efe3..0a7023d 100644
+--- a/service.cpp
++++ b/service.cpp
+@@ -29,6 +29,10 @@
+ #include <hidl/ServiceManagement.h>
+ #include <hidl/Status.h>
+ #include <hwbinder/IPCThreadState.h>
++#include <dirent.h>
++#include <linux/android/binder.h>
++#include <selinux/selinux.h>
++#include <sys/ioctl.h>
+ #include <hwbinder/ProcessState.h>
+ #include <utils/Errors.h>
+ #include <utils/Looper.h>
+@@ -64,6 +68,38 @@ using android::hidl::token::V1_0::implementation::TokenManager;
+ 
+ static std::string serviceName = "default";
+ 
++// Find the binder driver file descriptor already opened and mmapped by
++// libhwbinder's ProcessState. On kernels without SELinux we must register with
++// the legacy BINDER_SET_CONTEXT_MGR ioctl on that descriptor before
++// setupTransportPolling()/setupPolling() can run (the latter waits for the
++// hwservicemanager.ready property when hwservicemanager is installed).
++static int findHwBinderFd() {
++    DIR* dir = opendir("/proc/self/fd");
++    if (dir == nullptr) {
++        return -1;
++    }
++    int found = -1;
++    while (struct dirent* entry = readdir(dir)) {
++        if (entry->d_name[0] == '.') {
++            continue;
++        }
++        char linkPath[64];
++        snprintf(linkPath, sizeof(linkPath), "/proc/self/fd/%s", entry->d_name);
++        char target[256];
++        ssize_t len = readlink(linkPath, target, sizeof(target) - 1);
++        if (len <= 0) {
++            continue;
++        }
++        target[len] = '\0';
++        if (strcmp(target, "/dev/hwbinder") == 0) {
++            found = atoi(entry->d_name);
++            break;
++        }
++    }
++    closedir(dir);
++    return found;
++}
++
+ class HwBinderCallback : public LooperCallback {
+ public:
+     static sp<HwBinderCallback> setupTo(const sp<Looper>& looper) {
+@@ -166,7 +202,9 @@ int main() {
+     }
+ 
+     sp<ServiceManager> manager = new ServiceManager();
+-    setRequestingSid(manager, true);
++    if (is_selinux_enabled()) {
++        setRequestingSid(manager, true);
++    }
+ 
+     if (!manager->add(serviceName, manager).withDefault(false)) {
+         ALOGE("Failed to register hwservicemanager with itself.");
+@@ -190,7 +228,23 @@ int main() {
+     sp<BHwBinder> service = static_cast<BHwBinder*>(binder.get()); // local binder object
+     IPCThreadState::self()->setTheContextObject(service);
+     // Then tell the kernel
+-    ProcessState::self()->becomeContextManager();
++    if (is_selinux_enabled()) {
++        ProcessState::self()->becomeContextManager();
++    } else {
++        // Kernels without an active SELinux LSM cannot produce a security
++        // context; a context-manager node created with
++        // FLAT_BINDER_FLAG_TXN_SECURITY_CTX (BINDER_SET_CONTEXT_MGR_EXT)
++        // rejects every transaction with BR_FAILED_REPLY. Use the legacy ioctl
++        // on the ProcessState driver fd, which creates a node that does not
++        // request a security context. Access control falls back to the
++        // Binder-attested UID policy in AccessControl.cpp.
++        int binderFd = findHwBinderFd();
++        LOG_ALWAYS_FATAL_IF(binderFd < 0, "Could not locate /dev/hwbinder fd");
++        int unused = 0;
++        if (ioctl(binderFd, BINDER_SET_CONTEXT_MGR, &unused) != 0) {
++            LOG_ALWAYS_FATAL("Could not become context manager: %s", strerror(errno));
++        }
++    }
+ 
+     if (int rc = property_set("hwservicemanager.ready", "true"); rc != 0) {
+         ALOGE("Failed to set \"hwservicemanager.ready\" (error %d). "\

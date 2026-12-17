@@ -3,11 +3,12 @@
 Date: 2026-12-17. **Framework services are NOT yet fully bootstrapped through
 the production runtime.** The production property service component (B4) is
 implemented in the Rust session supervisor and verified with genuine Android 17
-`getprop`/`setprop` binaries. The genuine AOSP 17 `servicemanager` component
-(B2/B3) is now adapted from pinned source, built locally and verified with real
-Binder registration/discovery/transactions/FD/death/concurrency/policy probes
-through production `andlinkd`; `hwservicemanager`, full init/service
-ordering, APEX readiness and higher-level framework services remain open.
+`getprop`/`setprop` binaries. The genuine AOSP 17 `servicemanager` and `hwservicemanager` components
+(B2/B3) are now adapted from pinned source, built locally and verified with real
+Binder/HIDL registration, discovery, transactions, FD passing, death and service
+notifications, concurrency and UID-policy probes through production
+`andlinkd`; full init/service ordering, APEX readiness, finer ACLs and
+higher-level framework services remain open.
 
 ## Production property service (B4 component implemented)
 
@@ -66,9 +67,9 @@ Residual B4 gaps:
   `property_service_for_system` socket.
 - No APEX activation/readiness properties (B10) and no service readiness/state
   reporting beyond task start/exit events.
-- No SELinux labels/domains; the non-SELinux `servicemanager` path is
-  implemented (below), but genuine `hwservicemanager` adaptation is still
-  pending.
+- No SELinux labels/domains; the non-SELinux `servicemanager` and
+  `hwservicemanager` paths are implemented (below), but they remain coarse
+  UID policies, not SELinux domain enforcement.
 
 ## Production bootstrap probes (no shims)
 
@@ -215,14 +216,109 @@ session with per-task UIDs. Verified:
   not registered, while app service lookup (`find`) and transactions are
   allowed.
 
+### Minimal pinned-source fork: `system/hwservicemanager`
+
+Lock: `android/upstream.lock.toml` (`upstream_commit`
+`dd53fa353f1c66f5e5b091e40bb2dc2fb6827635`, tag `android-17.0.0_r2`).
+One ordered patch under `android/patches/system-hwservicemanager/`:
+
+1. `0001-uid-policy-and-legacy-context-manager-without-selinux.patch` — only
+   when `is_selinux_enabled() == 0`, access control falls back to a
+   Binder-attested UID policy: caller UID comes from
+   `IPCThreadState::getCallingUid()`; HIDL service registration (`add`) and
+   enumeration (`list`) are restricted to session system UIDs `0` and
+   `AID_SYSTEM` (1000), while lookup (`get`) is allowed for all UIDs so apps
+   can resolve HIDL services. Denials log the caller PID and UID. A missing
+   Binder security context is not treated as a fatal SELinux lookup; the
+   upstream SELinux `selabel`/`getpidcon` path is retained unchanged when
+   SELinux is available. To register on Rust Binder, which lacks an LSM
+   security-context provider, the non-SELinux path skips
+   `setRequestingSid(manager, true)` and becomes context manager with the
+   legacy `BINDER_SET_CONTEXT_MGR` ioctl on libhwbinder `ProcessState`'s
+   existing `/dev/hwbinder` fd (located through `/proc/self/fd`) before
+   `setupTransportPolling()`/`setupPolling()`. This ordering is required
+   because `ProcessState::setThreadPoolConfiguration()` calls
+   `isHwbinderSupportedBlocking()`, which waits for
+   `hwservicemanager.ready=true`, and because a node flagged
+   `FLAT_BINDER_FLAG_TXN_SECURITY_CTX` (`BINDER_SET_CONTEXT_MGR_EXT`)
+   cannot serve transactions on this kernel. With SELinux enabled, upstream
+   `becomeContextManager()`/`setRequestingSid(true)` behavior is unchanged.
+
+This is likewise a documented non-SELinux divergence, not SELinux
+equivalence; the policy is coarse and has no per-service/per-caller
+authorization yet (B11).
+
+### Reproducible local hwservicemanager build and provenance (dev-only toolchain, B8)
+
+Script: `scripts/phase2/build-hwservicemanager.sh [--stage]`; build log:
+`docs/phase-2/logs/hwservicemanager-build.log`.
+
+- Fetches locked upstream commits (shallow fetch, verifies 40-hex commit) for
+  `system/hwservicemanager` plus pinned helper sources
+  `system/libhidl`, `system/libhwbinder`, `system/libfmq`,
+  `system/libbase`, `system/libvintf`, `system/core`, `system/logging`,
+  `external/selinux`, `system/tools/aidl`, `system/tools/hidl` and
+  `external/fmtlib` (listed in `[helper_sources]` of the lock file).
+- Applies the patch, checks the resulting Git tree hash is exactly
+  `e856b63d79ab9980c9fb5045e8ae72664e8277b9`, and records patch-series and
+  patched-diff SHA-256
+  `f91d8f0d19c318a78d95e179ae3fa07e3dbddbc875ac3fcf8b1b483d819470ba`.
+- Builds the pinned `system/tools/hidl` `hidl-gen` for the host with host
+  clang++, bison 3.8.2, flex 2.7.20, OpenSSL and jsoncpp headers (dev-only,
+  not a pinned AOSP host toolchain), then generates HIDL C++ headers for
+  `android.hidl.{base@1.0,manager@1.0/1.1/1.2,token@1.0}` and the B3 test
+  interface `andlink.test@1.0::IEcho` plus its `EchoAll.cpp` transport
+  source.
+- Compiles hwservicemanager and the HIDL probe with NDK r30 clang++ against
+  a generated payload-ABI libc++ config site (`_LIBCPP_ABI_NAMESPACE __1`)
+  and links against the dev payload `system/lib64` libraries (dev-only; B8).
+- Produces `hwservicemanager` (SHA-256
+  `ac40b6da33ccdf710835852bbfb49122ab97d62b6012fd68a8577567656c2954`)
+  and `hidl_probe` (SHA-256
+  `f6366c92ff81ee22de963c0c54ad8dacd90e3148afeb1e8261b4e72e3a7282aa`),
+  writes `provenance.txt`/`SHA256SUMS`, and stages into the hardlink overlay
+  bundle (`system_ext/bin/hwservicemanager`, `system/bin/hidl_probe`) after
+  unlinking destinations first.
+
+### B3 HIDL/hwservicemanager behavioral probe (all checks PASS)
+
+Script: `scripts/phase2/run-b3-hwservicemanager-probe.sh`; log:
+`docs/phase-2/logs/b3-hwservicemanager-probe.log`
+(`B3_HWSERVICEMANAGER_PROBE=PASS`). Through production `andlinkd` with the
+genuine patched hwservicemanager task (property ACLs
+`hwservicemanager.disabled`, `hwservicemanager.ready`) and genuine
+libhidlbase/libhwbinder probe tasks:
+
+- hwservicemanager starts, sets `hwservicemanager.disabled=false` and
+  `hwservicemanager.ready=true` through the property service, and stays alive;
+- `android.hidl.manager@1.2::IServiceManager/defaultServiceManager1_2`
+  resolves; a custom HIDL service `andlink.test@1.0::IEcho/default`
+  registers and is discovered/found/listed by clients, including via the
+  manager list; VINTF `getTransport` for the manager/IEcho returns
+  `HWBINDER`;
+- HIDL PING, echo and FD passing transactions succeed with kernel-attested
+  caller UID/PID attribution;
+- service notifications fire for preexisting and newly registered services and
+  unregister succeeds; `ITokenManager/default` create/get/unregister works;
+- death notification arrives when a service exits (~3 s); concurrency probe
+  runs 200 transactions across 8 threads with zero failures;
+- authorization: non-system UIDs 10000/10001 (in system profile so they can
+  open `/dev/hwbinder`) are denied `list`/`add` while service lookup and
+  transactions are allowed, and a forged app service is not registered;
+- confinement: an app-profile task (uid 10000) cannot open `/dev/hwbinder`
+  (app Landlock allowlist intentionally leaves it out).
+
 Residual B2/B3 gaps:
-- genuine `hwservicemanager` is not adapted/built/tested yet (`hwbinder`
-  HIDL service registration and B3 closure still pending);
-- SELinux domains/contexts are absent; the fallback UID policy is coarse and
-  does not enforce per-service/per-caller Android SELinux permissions;
+- SELinux domains/contexts are absent; the fallback UID policies in
+  servicemanager/hwservicemanager are coarse and do not enforce
+  per-service/per-caller Android SELinux permissions;
+- secctx-requesting Binder nodes/services still fail on this kernel's Rust
+  Binder and need a documented policy before framework services that call
+  `setRequestingSid` run;
 - service manager task ordering/readiness is still test-script driven rather
   than AOSP init-style;
-- build uses dev-payload libraries/toolchain (B8).
+- builds use dev-payload libraries/toolchain and locally built host
+  `hidl-gen` (B8), and the pinned patch series remain unpublished local forks.
 
 ## Property service verification probe
 
@@ -253,15 +349,13 @@ validation, read-only behavior, control/name errors, and boot prop seeding.
 
 ### B2/B3 remaining - hwservicemanager, HIDL/Binder policy
 
-Genuine `servicemanager` now runs through production `andlinkd` via the
-pinned `frameworks/native` patch series and the B2/B3 behavioral probe passes
-(above). Remaining: adapt/build/test genuine `hwservicemanager` from the
-pinned `android-17.0.0_r2` source (`system/hwservicemanager`, HIDL
-`manager@1.2`/`token@1.0` generated headers, SELinux/context-manager
-fallback on `/dev/hwbinder`), then exercise HIDL service registration and
-lookup through production `andlinkd`. After that, tighten per-service/caller
-authorization beyond the coarse UID policy (B11), document SELinux divergence,
-and wire boot ordering/readiness. No Phase 1 `LD_PRELOAD` shim is used.
+Genuine `servicemanager` and `hwservicemanager` now run through production
+`andlinkd` via the pinned patch series and the B2/B3 behavioral probes pass
+(above). Remaining: tighten per-service/caller authorization beyond the coarse
+UID policy (B11), document and test how secctx-requesting Binder services are
+handled before framework boot, wire init-style boot ordering/readiness, and
+proceed to higher-level framework services. No Phase 1 `LD_PRELOAD` shim is
+used.
 
 ### B4 remaining - init/service lifecycle and APEX readiness
 

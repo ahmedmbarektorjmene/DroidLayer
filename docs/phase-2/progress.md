@@ -261,3 +261,51 @@ init-style service ordering/readiness and APEX activation remain open; no
 graphics allocator/composer HAL; no SurfaceFlinger/DisplayManager; no
 PackageManager/installd install; no app launch; no Wayland window. B1 critical;
 B2/B3/B4(init lifecycle)/B5/B7/B8/B9/B10/B11/B12/B13 remain open/partial.
+
+## 2026-12-17 - Genuine hwservicemanager bootstrap and HIDL probe (B2/B3 hwservicemanager component, partial)
+
+### Implemented and verified
+
+- **Pinned `system/hwservicemanager` fork (local, dev-only):**
+  `android/patches/system-hwservicemanager/0001-uid-policy-and-legacy-context-manager-without-selinux.patch`
+  adds a Binder-attested UID policy when `is_selinux_enabled()==0`
+  (add/list restricted to UIDs 0/1000, get allowed for all, SELinux path
+  unchanged), skips `setRequestingSid` and becomes context manager with the
+  legacy `BINDER_SET_CONTEXT_MGR` ioctl on libhwbinder `ProcessState`'s
+  existing `/dev/hwbinder` fd before polling. Verified patched Git tree
+  `e856b63d79ab9980c9fb5045e8ae72664e8277b9`; patch-series and patched-diff
+  SHA-256 `f91d8f0d19c318a78d95e179ae3fa07e3dbddbc875ac3fcf8b1b483d819470ba`.
+  `android/upstream.lock.toml` records the upstream commit
+  `dd53fa353f1c66f5e5b091e40bb2dc2fb6827635` and pinned helper sources
+  (`system/libhidl`, `system/libhwbinder`, `system/libfmq`,
+  `system/tools/hidl`, etc.); remote fork publication remains B8.
+- **Build automation:** `scripts/phase2/build-hwservicemanager.sh [--stage]`
+  shallow-fetches the locked commits, applies/verifies the patch, builds the
+  pinned host `hidl-gen` with host clang++/bison/flex/OpenSSL/jsoncpp
+  (dev-only), generates HIDL headers and the test interface `EchoAll.cpp`,
+  compiles genuine hwservicemanager + `hidl_probe` with NDK r30 against dev
+  payload libs (dev-only, B8) and payload-ABI libc++ config, writes
+  provenance/SHA256SUMS and stages into the overlay after unlinking targets.
+  Log `docs/phase-2/logs/hwservicemanager-build.log`; binary SHA-256
+  `hwservicemanager` `ac40b6da33ccdf710835852bbfb49122ab97d62b6012fd68a8577567656c2954`,
+  `hidl_probe` `f6366c92ff81ee22de963c0c54ad8dacd90e3148afeb1e8261b4e72e3a7282aa`.
+- **B3 behavioral probe:** `scripts/phase2/run-b3-hwservicemanager-probe.sh`,
+  log `docs/phase-2/logs/b3-hwservicemanager-probe.log`
+  (`B3_HWSERVICEMANAGER_PROBE=PASS`). Through production `andlinkd` verified
+  hwservicemanager property writes/readiness, HIDL service registration,
+  discovery/list/find, VINTF `getTransport=HWBINDER`, PING/echo/FD passing
+  with UID/PID attribution, preexisting/new service notifications +
+  unregister, `ITokenManager`, death notification (~3 s), 8-thread/200
+  concurrent transactions with zero failures, non-system UID 10000/10001
+  add/list denial with find/transaction allowed and forged service rejected,
+  and app-profile `/dev/hwbinder` Landlock denial.
+
+### Still not achieved
+
+SELinux domains/contexts absent; UID policy is coarse with no per-service/
+per-caller enforcement; secctx-requesting Binder services still fail on Rust
+Binder and need a documented policy; init-style ordering/readiness and APEX
+activation remain open; no allocator/composer HAL; no
+SurfaceFlinger/DisplayManager frames; no PackageManager/installd install; no
+app launch; no Wayland window. B1 critical; B2/B3/B4(init lifecycle)/B5/B7/B8/
+B9/B10/B11/B12/B13 remain open/partial.

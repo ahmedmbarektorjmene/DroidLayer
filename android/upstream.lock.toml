@@ -46,3 +46,34 @@ patches = [
   "android/patches/frameworks-native/0002-uid-access-policy-without-selinux.patch",
   "android/patches/frameworks-native/0003-legacy-context-manager-without-selinux.patch",
 ]
+
+[[projects]]
+name = "system/hwservicemanager"
+used_for = "B2/B3 genuine hwservicemanager (HIDL service manager, hwbinder)"
+upstream = "https://android.googlesource.com/platform/system/hwservicemanager"
+upstream_tag = "android-17.0.0_r2"
+upstream_commit = "dd53fa353f1c66f5e5b091e40bb2dc2fb6827635"
+fork = "unpublished-local-patch-series"
+fork_revision = "unpublished-local-patch-series"
+fork_status = "local-patch-series-verified-no-remote"
+patched_tree = "e856b63d79ab9980c9fb5045e8ae72664e8277b9"
+patch_series_sha256 = "f91d8f0d19c318a78d95e179ae3fa07e3dbddbc875ac3fcf8b1b483d819470ba"
+patched_diff_sha256 = "f91d8f0d19c318a78d95e179ae3fa07e3dbddbc875ac3fcf8b1b483d819470ba"
+patches = [
+  "android/patches/system-hwservicemanager/0001-uid-policy-and-legacy-context-manager-without-selinux.patch",
+]
+
+# Shared pinned AOSP helper sources fetched by the local dev-only build scripts
+# (headers/HIDL tooling/generated interfaces; not forks).
+[helper_sources]
+system_libhidl = "afeedd81b419943e757c968c15bc59fecff1a194"
+system_libhwbinder = "efe7821c363fe05c2e0861c21978bd540434e7a0"
+system_libfmq = "1df8055c25292d0826b822e2e8863bc376c4e807"
+system_tools_hidl = "3fc7bf1d73f4e875a2e5e4925360bd6393fa2d9a"
+system_libbase = "fb6ac5c11eca32643491c8132575f33418d7f545"
+system_libvintf = "4bb656a28cd971ec7577415d5b473624f9443075"
+system_core = "f27a8b52f9bf2b6c185c244ea0d7373df6ecfd8a"
+system_logging = "c9c510f8657ae7a57295409d3c24301122c4105b"
+external_selinux = "f43d51bda8d1d2e81b20af3d7cf0feb768d57d9f"
+system_tools_aidl = "d5c6d4c121711e94883f4823673c0b3d291653cf"
+external_fmtlib = "5dee8ff258e6e40937ac6d2d09be79c55472fe66"

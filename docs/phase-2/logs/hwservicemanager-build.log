@@ -1,0 +1,330 @@
+== fetching pinned android-17.0.0_r2 sources ==
+== applying system-hwservicemanager patch series ==
+Note: switching to 'dd53fa353f1c66f5e5b091e40bb2dc2fb6827635'.
+
+You are in 'detached HEAD' state. You can look around, make experimental
+changes and commit them, and you can discard any commits you make in this
+state without impacting any branches by switching back to a branch.
+
+If you want to create a new branch to retain commits you create, you may
+do so (now or later) by using -c with the switch command. Example:
+
+  git switch -c <new-branch-name>
+
+Or undo this operation with:
+
+  git switch -
+
+Turn off this advice by setting config variable advice.detachedHead to false
+
+apply 0001-uid-policy-and-legacy-context-manager-without-selinux.patch
+patched_tree: e856b63d79ab9980c9fb5045e8ae72664e8277b9
+== building host hidl-gen from pinned system/tools/hidl ==
+/home/torchi/Projects/Android-Linux/.phase2-work/aosp-cache/system-tools-hidl/ConstantExpression.cpp:277:41: warning: expression result unused [-Wunused-value]
+  277 |     SWITCH_KIND(mValueKind, CASE_UNARY, SHOULD_NOT_REACH(); return;)
+      |     ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^~~~~~~~~~~~~~~~~~~~~~~~~~~~
+/home/torchi/Projects/Android-Linux/.phase2-work/aosp-cache/system-tools-hidl/ConstantExpression.cpp:42:28: note: expanded from macro 'SHOULD_NOT_REACH'
+   42 | #define SHOULD_NOT_REACH() CHECK(false) << __LINE__ << ": should not reach here: "
+      |                            ^
+/home/torchi/Projects/Android-Linux/.phase2-work/aosp-cache/system-libbase/include/android-base/logging.h:280:52: note: expanded from macro 'CHECK'
+  280 |   LIKELY((x)) || ABORT_AFTER_LOG_FATAL_EXPR(false) ||                                            \
+      |                                                    ^
+/home/torchi/Projects/Android-Linux/.phase2-work/aosp-cache/system-tools-hidl/ConstantExpression.cpp:56:22: note: expanded from macro 'SWITCH_KIND'
+   56 |             default: __def__                        /* NOLINT */    \
+      |                      ^~~~~~~
+/home/torchi/Projects/Android-Linux/.phase2-work/aosp-cache/system-tools-hidl/ConstantExpression.cpp:303:51: warning: expression result unused [-Wunused-value]
+  303 |         SWITCH_KIND(promoted, CASE_BINARY_COMMON, SHOULD_NOT_REACH(); return;)
+      |         ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^~~~~~~~~~~~~~~~~~~~~~~~~~~~
+/home/torchi/Projects/Android-Linux/.phase2-work/aosp-cache/system-tools-hidl/ConstantExpression.cpp:42:28: note: expanded from macro 'SHOULD_NOT_REACH'
+   42 | #define SHOULD_NOT_REACH() CHECK(false) << __LINE__ << ": should not reach here: "
+      |                            ^
+/home/torchi/Projects/Android-Linux/.phase2-work/aosp-cache/system-libbase/include/android-base/logging.h:280:52: note: expanded from macro 'CHECK'
+  280 |   LIKELY((x)) || ABORT_AFTER_LOG_FATAL_EXPR(false) ||                                            \
+      |                                                    ^
+/home/torchi/Projects/Android-Linux/.phase2-work/aosp-cache/system-tools-hidl/ConstantExpression.cpp:56:22: note: expanded from macro 'SWITCH_KIND'
+   56 |             default: __def__                        /* NOLINT */    \
+      |                      ^~~~~~~
+/home/torchi/Projects/Android-Linux/.phase2-work/aosp-cache/system-tools-hidl/ConstantExpression.cpp:323:45: warning: expression result unused [-Wunused-value]
+  323 |         SWITCH_KIND(mValueKind, CASE_SHIFT, SHOULD_NOT_REACH(); return;)
+      |         ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^~~~~~~~~~~~~~~~~~~~~~~~~~~~
+/home/torchi/Projects/Android-Linux/.phase2-work/aosp-cache/system-tools-hidl/ConstantExpression.cpp:42:28: note: expanded from macro 'SHOULD_NOT_REACH'
+   42 | #define SHOULD_NOT_REACH() CHECK(false) << __LINE__ << ": should not reach here: "
+      |                            ^
+/home/torchi/Projects/Android-Linux/.phase2-work/aosp-cache/system-libbase/include/android-base/logging.h:280:52: note: expanded from macro 'CHECK'
+  280 |   LIKELY((x)) || ABORT_AFTER_LOG_FATAL_EXPR(false) ||                                            \
+      |                                                    ^
+/home/torchi/Projects/Android-Linux/.phase2-work/aosp-cache/system-tools-hidl/ConstantExpression.cpp:56:22: note: expanded from macro 'SWITCH_KIND'
+   56 |             default: __def__                        /* NOLINT */    \
+      |                      ^~~~~~~
+/home/torchi/Projects/Android-Linux/.phase2-work/aosp-cache/system-tools-hidl/ConstantExpression.cpp:352:43: warning: expression result unused [-Wunused-value]
+  352 |     SWITCH_KIND(mValueKind, CASE_TERNARY, SHOULD_NOT_REACH(); return;)
+      |     ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^~~~~~~~~~~~~~~~~~~~~~~~~~~~
+/home/torchi/Projects/Android-Linux/.phase2-work/aosp-cache/system-tools-hidl/ConstantExpression.cpp:42:28: note: expanded from macro 'SHOULD_NOT_REACH'
+   42 | #define SHOULD_NOT_REACH() CHECK(false) << __LINE__ << ": should not reach here: "
+      |                            ^
+/home/torchi/Projects/Android-Linux/.phase2-work/aosp-cache/system-libbase/include/android-base/logging.h:280:52: note: expanded from macro 'CHECK'
+  280 |   LIKELY((x)) || ABORT_AFTER_LOG_FATAL_EXPR(false) ||                                            \
+      |                                                    ^
+/home/torchi/Projects/Android-Linux/.phase2-work/aosp-cache/system-tools-hidl/ConstantExpression.cpp:56:22: note: expanded from macro 'SWITCH_KIND'
+   56 |             default: __def__                        /* NOLINT */    \
+      |                      ^~~~~~~
+/home/torchi/Projects/Android-Linux/.phase2-work/aosp-cache/system-tools-hidl/ConstantExpression.cpp:490:37: warning: expression result unused [-Wunused-value]
+  490 |     SWITCH_KIND(castKind, CASE_STR, SHOULD_NOT_REACH(); return ""; );
+      |     ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+/home/torchi/Projects/Android-Linux/.phase2-work/aosp-cache/system-tools-hidl/ConstantExpression.cpp:42:28: note: expanded from macro 'SHOULD_NOT_REACH'
+   42 | #define SHOULD_NOT_REACH() CHECK(false) << __LINE__ << ": should not reach here: "
+      |                            ^
+/home/torchi/Projects/Android-Linux/.phase2-work/aosp-cache/system-libbase/include/android-base/logging.h:280:52: note: expanded from macro 'CHECK'
+  280 |   LIKELY((x)) || ABORT_AFTER_LOG_FATAL_EXPR(false) ||                                            \
+      |                                                    ^
+/home/torchi/Projects/Android-Linux/.phase2-work/aosp-cache/system-tools-hidl/ConstantExpression.cpp:56:22: note: expanded from macro 'SWITCH_KIND'
+   56 |             default: __def__                        /* NOLINT */    \
+      |                      ^~~~~~~
+/home/torchi/Projects/Android-Linux/.phase2-work/aosp-cache/system-tools-hidl/ConstantExpression.cpp:499:42: warning: expression result unused [-Wunused-value]
+  499 |     SWITCH_KIND(mValueKind, CASE_CAST_T, SHOULD_NOT_REACH(); return 0; );
+      |     ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+/home/torchi/Projects/Android-Linux/.phase2-work/aosp-cache/system-tools-hidl/ConstantExpression.cpp:42:28: note: expanded from macro 'SHOULD_NOT_REACH'
+   42 | #define SHOULD_NOT_REACH() CHECK(false) << __LINE__ << ": should not reach here: "
+      |                            ^
+/home/torchi/Projects/Android-Linux/.phase2-work/aosp-cache/system-libbase/include/android-base/logging.h:280:52: note: expanded from macro 'CHECK'
+  280 |   LIKELY((x)) || ABORT_AFTER_LOG_FATAL_EXPR(false) ||                                            \
+      |                                                    ^
+/home/torchi/Projects/Android-Linux/.phase2-work/aosp-cache/system-tools-hidl/ConstantExpression.cpp:56:22: note: expanded from macro 'SWITCH_KIND'
+   56 |             default: __def__                        /* NOLINT */    \
+      |                      ^~~~~~~
+/home/torchi/Projects/Android-Linux/.phase2-work/aosp-cache/system-tools-hidl/ConstantExpression.cpp:499:42: warning: expression result unused [-Wunused-value]
+  499 |     SWITCH_KIND(mValueKind, CASE_CAST_T, SHOULD_NOT_REACH(); return 0; );
+      |     ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+/home/torchi/Projects/Android-Linux/.phase2-work/aosp-cache/system-tools-hidl/ConstantExpression.cpp:42:28: note: expanded from macro 'SHOULD_NOT_REACH'
+   42 | #define SHOULD_NOT_REACH() CHECK(false) << __LINE__ << ": should not reach here: "
+      |                            ^
+/home/torchi/Projects/Android-Linux/.phase2-work/aosp-cache/system-libbase/include/android-base/logging.h:280:52: note: expanded from macro 'CHECK'
+  280 |   LIKELY((x)) || ABORT_AFTER_LOG_FATAL_EXPR(false) ||                                            \
+      |                                                    ^
+/home/torchi/Projects/Android-Linux/.phase2-work/aosp-cache/system-tools-hidl/ConstantExpression.cpp:56:22: note: expanded from macro 'SWITCH_KIND'
+   56 |             default: __def__                        /* NOLINT */    \
+      |                      ^~~~~~~
+/home/torchi/Projects/Android-Linux/.phase2-work/aosp-cache/system-tools-hidl/ConstantExpression.cpp:311:34: note: in instantiation of function template specialization 'android::ConstantExpression::cast<long>' requested here
+  311 |         int64_t numBits = mRval->cast<int64_t>();
+      |                                  ^
+/home/torchi/Projects/Android-Linux/.phase2-work/aosp-cache/system-tools-hidl/ConstantExpression.cpp:499:42: warning: expression result unused [-Wunused-value]
+  499 |     SWITCH_KIND(mValueKind, CASE_CAST_T, SHOULD_NOT_REACH(); return 0; );
+      |     ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+/home/torchi/Projects/Android-Linux/.phase2-work/aosp-cache/system-tools-hidl/ConstantExpression.cpp:42:28: note: expanded from macro 'SHOULD_NOT_REACH'
+   42 | #define SHOULD_NOT_REACH() CHECK(false) << __LINE__ << ": should not reach here: "
+      |                            ^
+/home/torchi/Projects/Android-Linux/.phase2-work/aosp-cache/system-libbase/include/android-base/logging.h:280:52: note: expanded from macro 'CHECK'
+  280 |   LIKELY((x)) || ABORT_AFTER_LOG_FATAL_EXPR(false) ||                                            \
+      |                                                    ^
+/home/torchi/Projects/Android-Linux/.phase2-work/aosp-cache/system-tools-hidl/ConstantExpression.cpp:56:22: note: expanded from macro 'SWITCH_KIND'
+   56 |             default: __def__                        /* NOLINT */    \
+      |                      ^~~~~~~
+/home/torchi/Projects/Android-Linux/.phase2-work/aosp-cache/system-tools-hidl/ConstantExpression.cpp:467:29: note: in instantiation of function template specialization 'android::ConstantExpression::cast<bool>' requested here
+  467 |             literal = this->cast<bool>() ? "true" : "false";
+      |                             ^
+/home/torchi/Projects/Android-Linux/.phase2-work/aosp-cache/system-tools-hidl/ConstantExpression.cpp:499:42: warning: expression result unused [-Wunused-value]
+  499 |     SWITCH_KIND(mValueKind, CASE_CAST_T, SHOULD_NOT_REACH(); return 0; );
+      |     ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+/home/torchi/Projects/Android-Linux/.phase2-work/aosp-cache/system-tools-hidl/ConstantExpression.cpp:42:28: note: expanded from macro 'SHOULD_NOT_REACH'
+   42 | #define SHOULD_NOT_REACH() CHECK(false) << __LINE__ << ": should not reach here: "
+      |                            ^
+/home/torchi/Projects/Android-Linux/.phase2-work/aosp-cache/system-libbase/include/android-base/logging.h:280:52: note: expanded from macro 'CHECK'
+  280 |   LIKELY((x)) || ABORT_AFTER_LOG_FATAL_EXPR(false) ||                                            \
+      |                                                    ^
+/home/torchi/Projects/Android-Linux/.phase2-work/aosp-cache/system-tools-hidl/ConstantExpression.cpp:56:22: note: expanded from macro 'SWITCH_KIND'
+   56 |             default: __def__                        /* NOLINT */    \
+      |                      ^~~~~~~
+/home/torchi/Projects/Android-Linux/.phase2-work/aosp-cache/system-tools-hidl/ConstantExpression.cpp:490:27: note: in instantiation of function template specialization 'android::ConstantExpression::cast<unsigned char>' requested here
+  490 |     SWITCH_KIND(castKind, CASE_STR, SHOULD_NOT_REACH(); return ""; );
+      |                           ^
+/home/torchi/Projects/Android-Linux/.phase2-work/aosp-cache/system-tools-hidl/ConstantExpression.cpp:48:29: note: expanded from macro 'SWITCH_KIND'
+   48 |             case SK(UINT8): __action__(uint8_t)                     \
+      |                             ^
+/home/torchi/Projects/Android-Linux/.phase2-work/aosp-cache/system-tools-hidl/ConstantExpression.cpp:488:56: note: expanded from macro 'CASE_STR'
+  488 | #define CASE_STR(__type__) return std::to_string(this->cast<__type__>());
+      |                                                        ^
+/home/torchi/Projects/Android-Linux/.phase2-work/aosp-cache/system-tools-hidl/ConstantExpression.cpp:499:42: warning: expression result unused [-Wunused-value]
+  499 |     SWITCH_KIND(mValueKind, CASE_CAST_T, SHOULD_NOT_REACH(); return 0; );
+      |     ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+/home/torchi/Projects/Android-Linux/.phase2-work/aosp-cache/system-tools-hidl/ConstantExpression.cpp:42:28: note: expanded from macro 'SHOULD_NOT_REACH'
+   42 | #define SHOULD_NOT_REACH() CHECK(false) << __LINE__ << ": should not reach here: "
+      |                            ^
+/home/torchi/Projects/Android-Linux/.phase2-work/aosp-cache/system-libbase/include/android-base/logging.h:280:52: note: expanded from macro 'CHECK'
+  280 |   LIKELY((x)) || ABORT_AFTER_LOG_FATAL_EXPR(false) ||                                            \
+      |                                                    ^
+/home/torchi/Projects/Android-Linux/.phase2-work/aosp-cache/system-tools-hidl/ConstantExpression.cpp:56:22: note: expanded from macro 'SWITCH_KIND'
+   56 |             default: __def__                        /* NOLINT */    \
+      |                      ^~~~~~~
+/home/torchi/Projects/Android-Linux/.phase2-work/aosp-cache/system-tools-hidl/ConstantExpression.cpp:490:27: note: in instantiation of function template specialization 'android::ConstantExpression::cast<signed char>' requested here
+  490 |     SWITCH_KIND(castKind, CASE_STR, SHOULD_NOT_REACH(); return ""; );
+      |                           ^
+/home/torchi/Projects/Android-Linux/.phase2-work/aosp-cache/system-tools-hidl/ConstantExpression.cpp:49:28: note: expanded from macro 'SWITCH_KIND'
+   49 |             case SK(INT8): __action__(int8_t)                       \
+      |                            ^
+/home/torchi/Projects/Android-Linux/.phase2-work/aosp-cache/system-tools-hidl/ConstantExpression.cpp:488:56: note: expanded from macro 'CASE_STR'
+  488 | #define CASE_STR(__type__) return std::to_string(this->cast<__type__>());
+      |                                                        ^
+/home/torchi/Projects/Android-Linux/.phase2-work/aosp-cache/system-tools-hidl/ConstantExpression.cpp:499:42: warning: expression result unused [-Wunused-value]
+  499 |     SWITCH_KIND(mValueKind, CASE_CAST_T, SHOULD_NOT_REACH(); return 0; );
+      |     ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+/home/torchi/Projects/Android-Linux/.phase2-work/aosp-cache/system-tools-hidl/ConstantExpression.cpp:42:28: note: expanded from macro 'SHOULD_NOT_REACH'
+   42 | #define SHOULD_NOT_REACH() CHECK(false) << __LINE__ << ": should not reach here: "
+      |                            ^
+/home/torchi/Projects/Android-Linux/.phase2-work/aosp-cache/system-libbase/include/android-base/logging.h:280:52: note: expanded from macro 'CHECK'
+  280 |   LIKELY((x)) || ABORT_AFTER_LOG_FATAL_EXPR(false) ||                                            \
+      |                                                    ^
+/home/torchi/Projects/Android-Linux/.phase2-work/aosp-cache/system-tools-hidl/ConstantExpression.cpp:56:22: note: expanded from macro 'SWITCH_KIND'
+   56 |             default: __def__                        /* NOLINT */    \
+      |                      ^~~~~~~
+/home/torchi/Projects/Android-Linux/.phase2-work/aosp-cache/system-tools-hidl/ConstantExpression.cpp:490:27: note: in instantiation of function template specialization 'android::ConstantExpression::cast<unsigned short>' requested here
+  490 |     SWITCH_KIND(castKind, CASE_STR, SHOULD_NOT_REACH(); return ""; );
+      |                           ^
+/home/torchi/Projects/Android-Linux/.phase2-work/aosp-cache/system-tools-hidl/ConstantExpression.cpp:50:30: note: expanded from macro 'SWITCH_KIND'
+   50 |             case SK(UINT16): __action__(uint16_t)                   \
+      |                              ^
+/home/torchi/Projects/Android-Linux/.phase2-work/aosp-cache/system-tools-hidl/ConstantExpression.cpp:488:56: note: expanded from macro 'CASE_STR'
+  488 | #define CASE_STR(__type__) return std::to_string(this->cast<__type__>());
+      |                                                        ^
+/home/torchi/Projects/Android-Linux/.phase2-work/aosp-cache/system-tools-hidl/ConstantExpression.cpp:499:42: warning: expression result unused [-Wunused-value]
+  499 |     SWITCH_KIND(mValueKind, CASE_CAST_T, SHOULD_NOT_REACH(); return 0; );
+      |     ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+/home/torchi/Projects/Android-Linux/.phase2-work/aosp-cache/system-tools-hidl/ConstantExpression.cpp:42:28: note: expanded from macro 'SHOULD_NOT_REACH'
+   42 | #define SHOULD_NOT_REACH() CHECK(false) << __LINE__ << ": should not reach here: "
+      |                            ^
+/home/torchi/Projects/Android-Linux/.phase2-work/aosp-cache/system-libbase/include/android-base/logging.h:280:52: note: expanded from macro 'CHECK'
+  280 |   LIKELY((x)) || ABORT_AFTER_LOG_FATAL_EXPR(false) ||                                            \
+      |                                                    ^
+/home/torchi/Projects/Android-Linux/.phase2-work/aosp-cache/system-tools-hidl/ConstantExpression.cpp:56:22: note: expanded from macro 'SWITCH_KIND'
+   56 |             default: __def__                        /* NOLINT */    \
+      |                      ^~~~~~~
+/home/torchi/Projects/Android-Linux/.phase2-work/aosp-cache/system-tools-hidl/ConstantExpression.cpp:490:27: note: in instantiation of function template specialization 'android::ConstantExpression::cast<short>' requested here
+  490 |     SWITCH_KIND(castKind, CASE_STR, SHOULD_NOT_REACH(); return ""; );
+      |                           ^
+/home/torchi/Projects/Android-Linux/.phase2-work/aosp-cache/system-tools-hidl/ConstantExpression.cpp:51:29: note: expanded from macro 'SWITCH_KIND'
+   51 |             case SK(INT16): __action__(int16_t)                     \
+      |                             ^
+/home/torchi/Projects/Android-Linux/.phase2-work/aosp-cache/system-tools-hidl/ConstantExpression.cpp:488:56: note: expanded from macro 'CASE_STR'
+  488 | #define CASE_STR(__type__) return std::to_string(this->cast<__type__>());
+      |                                                        ^
+/home/torchi/Projects/Android-Linux/.phase2-work/aosp-cache/system-tools-hidl/ConstantExpression.cpp:499:42: warning: expression result unused [-Wunused-value]
+  499 |     SWITCH_KIND(mValueKind, CASE_CAST_T, SHOULD_NOT_REACH(); return 0; );
+      |     ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+/home/torchi/Projects/Android-Linux/.phase2-work/aosp-cache/system-tools-hidl/ConstantExpression.cpp:42:28: note: expanded from macro 'SHOULD_NOT_REACH'
+   42 | #define SHOULD_NOT_REACH() CHECK(false) << __LINE__ << ": should not reach here: "
+      |                            ^
+/home/torchi/Projects/Android-Linux/.phase2-work/aosp-cache/system-libbase/include/android-base/logging.h:280:52: note: expanded from macro 'CHECK'
+  280 |   LIKELY((x)) || ABORT_AFTER_LOG_FATAL_EXPR(false) ||                                            \
+      |                                                    ^
+/home/torchi/Projects/Android-Linux/.phase2-work/aosp-cache/system-tools-hidl/ConstantExpression.cpp:56:22: note: expanded from macro 'SWITCH_KIND'
+   56 |             default: __def__                        /* NOLINT */    \
+      |                      ^~~~~~~
+/home/torchi/Projects/Android-Linux/.phase2-work/aosp-cache/system-tools-hidl/ConstantExpression.cpp:490:27: note: in instantiation of function template specialization 'android::ConstantExpression::cast<unsigned int>' requested here
+  490 |     SWITCH_KIND(castKind, CASE_STR, SHOULD_NOT_REACH(); return ""; );
+      |                           ^
+/home/torchi/Projects/Android-Linux/.phase2-work/aosp-cache/system-tools-hidl/ConstantExpression.cpp:52:30: note: expanded from macro 'SWITCH_KIND'
+   52 |             case SK(UINT32): __action__(uint32_t)                   \
+      |                              ^
+/home/torchi/Projects/Android-Linux/.phase2-work/aosp-cache/system-tools-hidl/ConstantExpression.cpp:488:56: note: expanded from macro 'CASE_STR'
+  488 | #define CASE_STR(__type__) return std::to_string(this->cast<__type__>());
+      |                                                        ^
+/home/torchi/Projects/Android-Linux/.phase2-work/aosp-cache/system-tools-hidl/ConstantExpression.cpp:499:42: warning: expression result unused [-Wunused-value]
+  499 |     SWITCH_KIND(mValueKind, CASE_CAST_T, SHOULD_NOT_REACH(); return 0; );
+      |     ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+/home/torchi/Projects/Android-Linux/.phase2-work/aosp-cache/system-tools-hidl/ConstantExpression.cpp:42:28: note: expanded from macro 'SHOULD_NOT_REACH'
+   42 | #define SHOULD_NOT_REACH() CHECK(false) << __LINE__ << ": should not reach here: "
+      |                            ^
+/home/torchi/Projects/Android-Linux/.phase2-work/aosp-cache/system-libbase/include/android-base/logging.h:280:52: note: expanded from macro 'CHECK'
+  280 |   LIKELY((x)) || ABORT_AFTER_LOG_FATAL_EXPR(false) ||                                            \
+      |                                                    ^
+/home/torchi/Projects/Android-Linux/.phase2-work/aosp-cache/system-tools-hidl/ConstantExpression.cpp:56:22: note: expanded from macro 'SWITCH_KIND'
+   56 |             default: __def__                        /* NOLINT */    \
+      |                      ^~~~~~~
+/home/torchi/Projects/Android-Linux/.phase2-work/aosp-cache/system-tools-hidl/ConstantExpression.cpp:490:27: note: in instantiation of function template specialization 'android::ConstantExpression::cast<int>' requested here
+  490 |     SWITCH_KIND(castKind, CASE_STR, SHOULD_NOT_REACH(); return ""; );
+      |                           ^
+/home/torchi/Projects/Android-Linux/.phase2-work/aosp-cache/system-tools-hidl/ConstantExpression.cpp:53:29: note: expanded from macro 'SWITCH_KIND'
+   53 |             case SK(INT32): __action__(int32_t)                     \
+      |                             ^
+/home/torchi/Projects/Android-Linux/.phase2-work/aosp-cache/system-tools-hidl/ConstantExpression.cpp:488:56: note: expanded from macro 'CASE_STR'
+  488 | #define CASE_STR(__type__) return std::to_string(this->cast<__type__>());
+      |                                                        ^
+/home/torchi/Projects/Android-Linux/.phase2-work/aosp-cache/system-tools-hidl/ConstantExpression.cpp:499:42: warning: expression result unused [-Wunused-value]
+  499 |     SWITCH_KIND(mValueKind, CASE_CAST_T, SHOULD_NOT_REACH(); return 0; );
+      |     ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+/home/torchi/Projects/Android-Linux/.phase2-work/aosp-cache/system-tools-hidl/ConstantExpression.cpp:42:28: note: expanded from macro 'SHOULD_NOT_REACH'
+   42 | #define SHOULD_NOT_REACH() CHECK(false) << __LINE__ << ": should not reach here: "
+      |                            ^
+/home/torchi/Projects/Android-Linux/.phase2-work/aosp-cache/system-libbase/include/android-base/logging.h:280:52: note: expanded from macro 'CHECK'
+  280 |   LIKELY((x)) || ABORT_AFTER_LOG_FATAL_EXPR(false) ||                                            \
+      |                                                    ^
+/home/torchi/Projects/Android-Linux/.phase2-work/aosp-cache/system-tools-hidl/ConstantExpression.cpp:56:22: note: expanded from macro 'SWITCH_KIND'
+   56 |             default: __def__                        /* NOLINT */    \
+      |                      ^~~~~~~
+/home/torchi/Projects/Android-Linux/.phase2-work/aosp-cache/system-tools-hidl/ConstantExpression.cpp:490:27: note: in instantiation of function template specialization 'android::ConstantExpression::cast<unsigned long>' requested here
+  490 |     SWITCH_KIND(castKind, CASE_STR, SHOULD_NOT_REACH(); return ""; );
+      |                           ^
+/home/torchi/Projects/Android-Linux/.phase2-work/aosp-cache/system-tools-hidl/ConstantExpression.cpp:54:30: note: expanded from macro 'SWITCH_KIND'
+   54 |             case SK(UINT64): __action__(uint64_t)                   \
+      |                              ^
+/home/torchi/Projects/Android-Linux/.phase2-work/aosp-cache/system-tools-hidl/ConstantExpression.cpp:488:56: note: expanded from macro 'CASE_STR'
+  488 | #define CASE_STR(__type__) return std::to_string(this->cast<__type__>());
+      |                                                        ^
+15 warnings generated.
+/home/torchi/Projects/Android-Linux/.phase2-work/aosp-cache/system-libbase/logging.cpp:220:7: warning: array designators are a C99 extension [-Wc99-designator]
+  220 |       [android::base::VERBOSE] = 7,              // KERN_DEBUG (there is no verbose kernel log
+      |       ^~~~~~~~~~~~~~~~~~~~~~~~
+1 warning generated.
+/home/torchi/Projects/Android-Linux/.phase2-work/aosp-cache/system-logging/liblog/logger_name.cpp:25:3: warning: array designators are a C99 extension [-Wc99-designator]
+   25 |   [LOG_ID_MAIN] = "main",
+      |   ^~~~~~~~~~~~~
+1 warning generated.
+== generating HIDL headers for hwservicemanager ==
+== generating HIDL headers/sources for the B3 probe ==
+== preparing payload-ABI libc++ config site ==
+== compiling hwservicemanager ==
+In file included from /home/torchi/Projects/Android-Linux/.phase2-work/build-hwservicemanager/src/system-hwservicemanager/ServiceManager.cpp:19:
+/home/torchi/Projects/Android-Linux/.phase2-work/build-hwservicemanager/src/system-hwservicemanager/ServiceManager.h:50:23: warning: 'getTransport' overrides a member function but is not marked 'override' [-Winconsistent-missing-override]
+   50 |     Return<Transport> getTransport(const hidl_string& fqName,
+      |                       ^
+/home/torchi/Projects/Android-Linux/.phase2-work/build-hwservicemanager/hidl/android/hidl/manager/1.2/IServiceManager.h:81:101: note: overridden virtual function is here
+   81 |     virtual ::android::hardware::Return<::android::hidl::manager::V1_0::IServiceManager::Transport> getTransport(const ::android::hardware::hidl_string& fqName, const ::android::hardware::hidl_string& name) override = 0;
+      |                                                                                                     ^
+In file included from /home/torchi/Projects/Android-Linux/.phase2-work/build-hwservicemanager/src/system-hwservicemanager/ServiceManager.cpp:19:
+/home/torchi/Projects/Android-Linux/.phase2-work/build-hwservicemanager/src/system-hwservicemanager/ServiceManager.h:88:18: warning: 'serviceDied' overrides a member function but is not marked 'override' [-Winconsistent-missing-override]
+   88 |     virtual void serviceDied(uint64_t cookie, const wp<IBase>& who);
+      |                  ^
+/home/torchi/Projects/Android-Linux/.phase2-work/aosp-cache/system-libhidl/base/include/hidl/HidlSupport.h:76:18: note: overridden virtual function is here
+   76 |     virtual void serviceDied(uint64_t cookie,
+      |                  ^
+2 warnings generated.
+In file included from /home/torchi/Projects/Android-Linux/.phase2-work/build-hwservicemanager/src/system-hwservicemanager/Vintf.cpp:24:
+In file included from /home/torchi/Projects/Android-Linux/.phase2-work/aosp-cache/system-libvintf/include/vintf/VintfObject.h:31:
+In file included from /home/torchi/Projects/Android-Linux/.phase2-work/aosp-cache/system-libvintf/include/vintf/Apex.h:19:
+/home/torchi/Projects/Android-Linux/.phase2-work/aosp-cache/system-libvintf/include/vintf/FileSystem.h:72:14: warning: 'modifiedTime' overrides a member function but is not marked 'override' [-Winconsistent-missing-override]
+   72 |     status_t modifiedTime(const std::string& path, timespec* mtime, std::string* error) const;
+      |              ^
+/home/torchi/Projects/Android-Linux/.phase2-work/aosp-cache/system-libvintf/include/vintf/FileSystem.h:51:22: note: overridden virtual function is here
+   51 |     virtual status_t modifiedTime(const std::string& path, timespec* mtime,
+      |                      ^
+1 warning generated.
+In file included from /home/torchi/Projects/Android-Linux/.phase2-work/build-hwservicemanager/src/system-hwservicemanager/service.cpp:41:
+/home/torchi/Projects/Android-Linux/.phase2-work/build-hwservicemanager/src/system-hwservicemanager/ServiceManager.h:50:23: warning: 'getTransport' overrides a member function but is not marked 'override' [-Winconsistent-missing-override]
+   50 |     Return<Transport> getTransport(const hidl_string& fqName,
+      |                       ^
+/home/torchi/Projects/Android-Linux/.phase2-work/build-hwservicemanager/hidl/android/hidl/manager/1.2/IServiceManager.h:81:101: note: overridden virtual function is here
+   81 |     virtual ::android::hardware::Return<::android::hidl::manager::V1_0::IServiceManager::Transport> getTransport(const ::android::hardware::hidl_string& fqName, const ::android::hardware::hidl_string& name) override = 0;
+      |                                                                                                     ^
+In file included from /home/torchi/Projects/Android-Linux/.phase2-work/build-hwservicemanager/src/system-hwservicemanager/service.cpp:41:
+/home/torchi/Projects/Android-Linux/.phase2-work/build-hwservicemanager/src/system-hwservicemanager/ServiceManager.h:88:18: warning: 'serviceDied' overrides a member function but is not marked 'override' [-Winconsistent-missing-override]
+   88 |     virtual void serviceDied(uint64_t cookie, const wp<IBase>& who);
+      |                  ^
+/home/torchi/Projects/Android-Linux/.phase2-work/aosp-cache/system-libhidl/base/include/hidl/HidlSupport.h:76:18: note: overridden virtual function is here
+   76 |     virtual void serviceDied(uint64_t cookie,
+      |                  ^
+2 warnings generated.
+== compiling B3 HIDL probe ==
+== provenance ==
+ac40b6da33ccdf710835852bbfb49122ab97d62b6012fd68a8577567656c2954  hwservicemanager
+f6366c92ff81ee22de963c0c54ad8dacd90e3148afeb1e8261b4e72e3a7282aa  hidl_probe
+== staging into overlay bundle ==
+staged: /home/torchi/Projects/Android-Linux/.phase2-work/overlay-bundle/system_ext/bin/hwservicemanager and /home/torchi/Projects/Android-Linux/.phase2-work/overlay-bundle/system/bin/hidl_probe

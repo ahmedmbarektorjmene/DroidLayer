@@ -7,14 +7,19 @@ The baseline is `android-17.0.0_r2` with AOSP manifest commit
 
 Current status:
 
-- One minimal production fork is pinned and validated locally:
-  `frameworks/native` `cmds/servicemanager` for the B2/B3 non-SELinux
-  bootstrap, with three ordered patches under
-  `android/patches/frameworks-native/`. `scripts/phase2/build-servicemanager.sh`
-  fetches the locked upstream commits, applies the series, verifies the
-  resulting tree hash, builds against the dev payload libs (dev-only, B8) and
-  records patch/binary SHA-256 provenance. No remote fork URL/revision exists
-  yet because no remote is configured; that publication remains part of B8.
+- Two minimal production forks are pinned and validated locally for the B2/B3
+  non-SELinux bootstrap:
+  - `frameworks/native` `cmds/servicemanager`, with three ordered patches
+    under `android/patches/frameworks-native/`; built by
+    `scripts/phase2/build-servicemanager.sh`.
+  - `system/hwservicemanager`, with one ordered patch under
+    `android/patches/system-hwservicemanager/`; built by
+    `scripts/phase2/build-hwservicemanager.sh`.
+  Both scripts fetch the locked upstream commits, apply the series, verify the
+  resulting tree hash, build against the dev payload libs with a locally built
+  host `hidl-gen` where needed (dev-only, B8) and record patch/binary SHA-256
+  provenance. No remote fork URL/revision exists yet because no remote is
+  configured; that publication remains part of B8.
 - Milestone 1 and the B2/B3 servicemanager probe currently use the genuine
   Android 17 binaries from the official SDK system image payload (provenance
   `CE2A.260420.051.A3`) as the development baseline. This is not a
@@ -43,9 +48,12 @@ Current status:
 
 ## Lock entries
 
-`[[projects]]` entries record validated forks. The current entry for
-`frameworks/native` contains the upstream URL/commit, the ordered patch
-files, the expected patched Git tree hash and the patch-series/diff SHA-256.
+`[[projects]]` entries record validated forks. The current entries for
+`frameworks/native` and `system/hwservicemanager` contain the upstream
+URL/commit, the ordered patch files, the expected patched Git tree hash and the
+patch-series/diff SHA-256. `[helper_sources]` records pinned upstream commits
+fetched only for headers, generated HIDL interfaces or the local dev-only
+`hidl-gen` build; they are not forks.
 Because this workspace has no remote Git host, `fork` and `fork_revision`
 mark the series as unpublished; publishing it and replacing those fields with
 the fork URL and 40-hex fork commit is required when the remote build/CI
