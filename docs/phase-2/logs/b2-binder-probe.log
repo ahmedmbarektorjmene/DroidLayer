@@ -1,0 +1,255 @@
+== fetching pinned android-17.0.0_r2 sources ==
+== applying frameworks-native patch series ==
+Note: switching to '593e3052380a5890d9c5fcefcda1e7275f6a2c01'.
+
+You are in 'detached HEAD' state. You can look around, make experimental
+changes and commit them, and you can discard any commits you make in this
+state without impacting any branches by switching back to a branch.
+
+If you want to create a new branch to retain commits you create, you may
+do so (now or later) by using -c with the switch command. Example:
+
+  git switch -c <new-branch-name>
+
+Or undo this operation with:
+
+  git switch -
+
+Turn off this advice by setting config variable advice.detachedHead to false
+
+apply 0001-guard-optional-perfetto-and-vintf.patch
+apply 0002-uid-access-policy-without-selinux.patch
+apply 0003-legacy-context-manager-without-selinux.patch
+patched_tree: 3a49c5a76a6bf13308b33861fee3c061aaa035c9
+== generating AIDL C++ headers (SDK aidl, dev-only) ==
+== preparing payload-ABI libc++ config site ==
+== compiling servicemanager ==
+In file included from /home/torchi/Projects/Android-Linux/.phase2-work/build-servicemanager/src/frameworks-native/cmds/servicemanager/ServiceManager.cpp:38:
+In file included from /home/torchi/Projects/Android-Linux/.phase2-work/aosp-cache/system-libvintf/include/vintf/VintfObject.h:31:
+In file included from /home/torchi/Projects/Android-Linux/.phase2-work/aosp-cache/system-libvintf/include/vintf/Apex.h:19:
+/home/torchi/Projects/Android-Linux/.phase2-work/aosp-cache/system-libvintf/include/vintf/FileSystem.h:72:14: warning: 'modifiedTime' overrides a member function but is not marked 'override' [-Winconsistent-missing-override]
+   72 |     status_t modifiedTime(const std::string& path, timespec* mtime, std::string* error) const;
+      |              ^
+/home/torchi/Projects/Android-Linux/.phase2-work/aosp-cache/system-libvintf/include/vintf/FileSystem.h:51:22: note: overridden virtual function is here
+   51 |     virtual status_t modifiedTime(const std::string& path, timespec* mtime,
+      |                      ^
+1 warning generated.
+== compiling B2/B3 Binder probe ==
+== provenance ==
+2b90dd8ebb7dbc6d1189045c3a8ecc63a14e3234800485330904369c26ab4288  servicemanager
+3af7a865d0f6cf476d4f4d58ca0bbd851e222d51b2120022801a0be945b44265  binder_service
+2f21e5e61ff99ab0bfd8dd5ab02e7ffde196a3d73540f74d1fb29ea12eff7d55  binder_client
+== staging into overlay bundle ==
+staged: /home/torchi/Projects/Android-Linux/.phase2-work/overlay-bundle/system/bin/{servicemanager,binder_service,binder_client}
+== launching production andlinkd with genuine servicemanager ==
+== status ==
+daemon: pid=15512 clean_shutdown=false config=/home/torchi/Projects/Android-Linux/.phase2-work/b2-binder-probe/config.toml
+session: state=running pid=Some(15514) restarts=0 binderfs=true landlock_abi=Some(11)
+task servicemanager: state=running profile=system uid=None gid=None pid=Some(2) restarts=0 last_exit=None
+task echo-service: state=running profile=system uid=Some(1000) gid=Some(1000) pid=Some(3) restarts=0 last_exit=None
+task die-service: state=exited profile=system uid=Some(1000) gid=Some(1000) pid=None restarts=0 last_exit=Some(ExitReport { code: Some(0), signal: None })
+task system-client: state=exited profile=system uid=Some(1000) gid=Some(1000) pid=None restarts=0 last_exit=Some(ExitReport { code: Some(0), signal: None })
+task root-client: state=exited profile=system uid=None gid=None pid=None restarts=0 last_exit=Some(ExitReport { code: Some(0), signal: None })
+task concurrency-client: state=exited profile=system uid=Some(1000) gid=Some(1000) pid=None restarts=0 last_exit=Some(ExitReport { code: Some(0), signal: None })
+task death-client: state=exited profile=system uid=None gid=None pid=None restarts=0 last_exit=Some(ExitReport { code: Some(0), signal: None })
+task app-client: state=exited profile=app uid=Some(10000) gid=Some(10000) pid=None restarts=0 last_exit=Some(ExitReport { code: Some(0), signal: None })
+task app-auth: state=exited profile=app uid=Some(10001) gid=Some(10001) pid=None restarts=0 last_exit=Some(ExitReport { code: Some(0), signal: None })
+== session log ==
+[andlinkd 1797504635305] starting Android session via /home/torchi/Projects/Android-Linux/target/debug/andlink-sandbox
+[andlink-property] loaded 112 entries from /system/build.prop
+[andlink-property] loaded 23 entries from /system_ext/etc/build.prop
+[andlink-property] loaded 88 entries from /vendor/build.prop
+[andlink-property] loaded 75 entries from /product/etc/build.prop
+[andlink-property] applied 266/266 boot properties from build.prop files
+[andlink-property] derived ro.product.brand=Android
+[andlink-property] derived ro.product.device=emu64x
+[andlink-property] derived ro.product.manufacturer=unknown
+[andlink-property] derived ro.product.model=Android SDK built for x86_64
+[andlink-property] derived ro.product.name=sdk_phone64_x86_64
+[andlink-property] derived ro.build.product=emu64x
+[andlink-property] derived ro.build.fingerprint=Android/sdk_phone64_x86_64/emu64x:17/CE2A.260420.051.A3/16571990:userdebug/test-keys
+[andlink-property] derived ro.product.cpu.abilist=x86_64
+[andlink-property] derived ro.vendor.api_level=202604
+[andlink-property] ready: 382 contexts, 279 seeded property values (serial 279)
+12-17 10:50:35.421     2     2 I servicemanager: main.cpp:171 Starting sm instance on /dev/binder
+12-17 10:50:35.421     2     2 W servicemanager: Access.cpp:113 SELinux unavailable; using UID-based service manager access policy
+[andlink-property] task=servicemanager pid=2 uid=0 set servicemanager.ready=true (context u:object_r:servicemanager_prop:s0)
+12-17 10:50:35.422     2     2 E cutils-trace: Error opening trace file: No such file or directory (2)
+[svc] addService(andlink.test.Die) ok=1 ex=0 msg=
+[svc] DIE_READY pid=4 uid=1000 (exiting in 3000ms)
+[client] mode=client uid=0 pid=6
+[client] mode=client uid=1000 pid=5
+[client] mode=concurrency uid=1000 pid=7
+[svc] addService(andlink.test.Echo) ok=1 ex=0 msg=
+[svc] ECHO_READY pid=3 uid=1000
+[client] mode=client uid=10000 pid=9
+[client] PASS: found echo service
+12-17 10:50:35.426     2     2 W servicemanager: Access.cpp:175 UID policy denied list on service_manager for Caller(pid=9,uid=10000,sid=)
+[client] listServices ok=0 ex=-1 count=0 manager=0 echo=0
+[client] PASS: app listServices denied with EX_SECURITY
+[svc:Echo] txn=1 self_uid=1000 calling_uid=10000 calling_pid=9 token_ok=1
+[client] PING rc=0 value=42 seen_uid=10000 seen_pid=9 expected_uid=10000 expected_pid=9
+[client] PASS: PING reply and UID/PID attribution
+[svc:Echo] txn=2 self_uid=1000 calling_uid=10000 calling_pid=9 token_ok=1
+[client] ECHO rc=0 reply=echo:hello-binder seen_uid=10000
+[client] PASS: ECHO_STRING and caller UID
+[svc:Echo] txn=4 self_uid=1000 calling_uid=10000 calling_pid=9 token_ok=1
+[client] FD_ECHO rc=0 reply=fd:fd-payload-uid-10000-uid-10000 seen_uid=10000
+[client] PASS: FD passing and caller UID
+[svc:Echo] txn=3 self_uid=1000 calling_uid=10000 calling_pid=9 token_ok=1
+[client] WHO rc=0 caller_uid=10000 caller_pid=9 server_uid=1000 server_pid=3
+[client] PASS: WHO caller/server identity (service uid 1000)
+[client] CLIENT=PASS
+[client] mode=death uid=0 pid=8
+[client] PASS: linkToDeath
+[client] mode=app-auth uid=10001 pid=10
+12-17 10:50:35.471     2     2 W servicemanager: Access.cpp:175 UID policy denied list on service_manager for Caller(pid=10,uid=10001,sid=)
+[client] app listServices ok=0 ex=-1 msg=SELinux denied. count=0
+[client] PASS: app listServices denied with EX_SECURITY
+[client] app addService ok=0 ex=-1 msg=App UIDs cannot add services.
+[client] PASS: app addService denied with EX_SECURITY
+[client] PASS: app checkService(find) allowed
+[svc:Echo] txn=1 self_uid=1000 calling_uid=10001 calling_pid=10 token_ok=1
+[client] PASS: app transaction to service allowed
+[client] PASS: found echo service
+[client] listServices ok=1 ex=0 count=3 manager=1 echo=1
+[client] PASS: system listServices includes manager and echo
+[svc:Echo] txn=1 self_uid=1000 calling_uid=0 calling_pid=6 token_ok=1
+[client] PING rc=0 value=42 seen_uid=0 seen_pid=6 expected_uid=0 expected_pid=6
+[client] PASS: PING reply and UID/PID attribution
+[svc:Echo] txn=2 self_uid=1000 calling_uid=0 calling_pid=6 token_ok=1
+[client] ECHO rc=0 reply=echo:hello-binder seen_uid=0
+[client] PASS: ECHO_STRING and caller UID
+[svc:Echo] txn=4 self_uid=1000 calling_uid=0 calling_pid=6 token_ok=1
+[client] FD_ECHO rc=0 reply=fd:fd-payload-uid-0-uid-0 seen_uid=0
+[client] PASS: FD passing and caller UID
+[svc:Echo] txn=3 self_uid=1000 calling_uid=0 calling_pid=6 token_ok=1
+[client] WHO rc=0 caller_uid=0 caller_pid=6 server_uid=1000 server_pid=3
+[client] PASS: WHO caller/server identity (service uid 1000)
+[client] CLIENT=PASS
+[client] PASS: found echo service
+[client] listServices ok=1 ex=0 count=3 manager=1 echo=1
+[client] PASS: system listServices includes manager and echo
+[svc:Echo] txn=1 self_uid=1000 calling_uid=1000 calling_pid=5 token_ok=1
+[client] PING rc=0 value=42 seen_uid=1000 seen_pid=5 expected_uid=1000 expected_pid=5
+[client] PASS: PING reply and UID/PID attribution
+[svc:Echo] txn=2 self_uid=1000 calling_uid=1000 calling_pid=5 token_ok=1
+[client] ECHO rc=0 reply=echo:hello-binder seen_uid=1000
+[client] PASS: ECHO_STRING and caller UID
+[svc:Echo] txn=4 self_uid=1000 calling_uid=1000 calling_pid=5 token_ok=1
+[client] FD_ECHO rc=0 reply=fd:fd-payload-uid-1000-uid-1000 seen_uid=1000
+[client] PASS: FD passing and caller UID
+[svc:Echo] txn=3 self_uid=1000 calling_uid=1000 calling_pid=5 token_ok=1
+[client] WHO rc=0 caller_uid=1000 caller_pid=5 server_uid=1000 server_pid=3
+[client] PASS: WHO caller/server identity (service uid 1000)
+[client] CLIENT=PASS
+[svc:Echo] txn=1 self_uid=1000 calling_uid=1000 calling_pid=7 token_ok=1
+[svc:Echo] txn=1 self_uid=1000 calling_uid=1000 calling_pid=7 token_ok=1
+[svc:Echo] txn=1 self_uid=1000 calling_uid=1000 calling_pid=7 token_ok=1
+[svc:Echo] txn=1 self_uid=1000 calling_uid=1000 calling_pid=7 token_ok=1
+[svc:Echo] txn=1 self_uid=1000 calling_uid=1000 calling_pid=7 token_ok=1
+[svc:Echo] txn=1 self_uid=1000 calling_uid=1000 calling_pid=7 token_ok=1
+[svc:Echo] txn=1 self_uid=1000 calling_uid=1000 calling_pid=7 token_ok=1
+[svc:Echo] txn=1 self_uid=1000 calling_uid=1000 calling_pid=7 token_ok=1
+[svc:Echo] txn=1 self_uid=1000 calling_uid=1000 calling_pid=7 token_ok=1
+[svc:Echo] txn=1 self_uid=1000 calling_uid=1000 calling_pid=7 token_ok=1
+[svc:Echo] txn=1 self_uid=1000 calling_uid=1000 calling_pid=7 token_ok=1
+[svc:Echo] txn=1 self_uid=1000 calling_uid=1000 calling_pid=7 token_ok=1
+[svc:Echo] txn=1 self_uid=1000 calling_uid=1000 calling_pid=7 token_ok=1
+[svc:Echo] txn=1 self_uid=1000 calling_uid=1000 calling_pid=7 token_ok=1
+[svc:Echo] txn=1 self_uid=1000 calling_uid=1000 calling_pid=7 token_ok=1
+[svc:Echo] txn=1 self_uid=1000 calling_uid=1000 calling_pid=7 token_ok=1
+[svc:Echo] txn=1 self_uid=1000 calling_uid=1000 calling_pid=7 token_ok=1
+[svc:Echo] txn=1 self_uid=1000 calling_uid=1000 calling_pid=7 token_ok=1
+[svc:Echo] txn=1 self_uid=1000 calling_uid=1000 calling_pid=7 token_ok=1
+[svc:Echo] txn=1 self_uid=1000 calling_uid=1000 calling_pid=7 token_ok=1
+[svc:Echo] txn=1 self_uid=1000 calling_uid=1000 calling_pid=7 token_ok=1
+[svc:Echo] txn=1 self_uid=1000 calling_uid=1000 calling_pid=7 token_ok=1
+[svc:Echo] txn=1 self_uid=1000 calling_uid=1000 calling_pid=7 token_ok=1
+[svc:Echo] txn=1 self_uid=1000 calling_uid=1000 calling_pid=7 token_ok=1
+[svc:Echo] txn=1 self_uid=1000 calling_uid=1000 calling_pid=7 token_ok=1
+[svc:Echo] txn=1 self_uid=1000 calling_uid=1000 calling_pid=7 token_ok=1
+[svc:Echo] txn=1 self_uid=1000 calling_uid=1000 calling_pid=7 token_ok=1
+[svc:Echo] txn=1 self_uid=1000 calling_uid=1000 calling_pid=7 token_ok=1
+[svc:Echo] txn=1 self_uid=1000 calling_uid=1000 calling_pid=7 token_ok=1
+[svc:Echo] txn=1 self_uid=1000 calling_uid=1000 calling_pid=7 token_ok=1
+[svc:Echo] txn=1 self_uid=1000 calling_uid=1000 calling_pid=7 token_ok=1
+[svc:Echo] txn=1 self_uid=1000 calling_uid=1000 calling_pid=7 token_ok=1
+[svc:Echo] txn=1 self_uid=1000 calling_uid=1000 calling_pid=7 token_ok=1
+[svc:Echo] txn=1 self_uid=1000 calling_uid=1000 calling_pid=7 token_ok=1
+[svc:Echo] txn=1 self_uid=1000 calling_uid=1000 calling_pid=7 token_ok=1
+[svc:Echo] txn=1 self_uid=1000 calling_uid=1000 calling_pid=7 token_ok=1
+[svc:Echo] txn=1 self_uid=1000 calling_uid=1000 calling_pid=7 token_ok=1
+[svc:Echo] txn=1 self_uid=1000 calling_uid=1000 calling_pid=7 token_ok=1
+[svc:Echo] txn=1 self_uid=1000 calling_uid=1000 calling_pid=7 token_ok=1
+[svc:Echo] txn=1 self_uid=1000 calling_uid=1000 calling_pid=7 token_ok=1
+[svc:Echo] txn=1 self_uid=1000 calling_uid=1000 calling_pid=7 token_ok=1
+[svc:Echo] txn=1 self_uid=1000 calling_uid=1000 calling_pid=7 token_ok=1
+[svc:Echo] txn=1 self_uid=1000 calling_uid=1000 calling_pid=7 token_ok=1
+[svc:Echo] txn=1 self_uid=1000 calling_uid=1000 calling_pid=7 token_ok=1
+[svc:Echo] txn=1 self_uid=1000 calling_uid=1000 calling_pid=7 token_ok=1
+[svc:Echo] txn=1 self_uid=1000 calling_uid=1000 calling_pid=7 token_ok=1
+[svc:Echo] txn=1 self_uid=1000 calling_uid=1000 calling_pid=7 token_ok=1
+[svc:Echo] txn=1 self_uid=1000 calling_uid=1000 calling_pid=7 token_ok=1
+[svc:Echo] txn=1 self_uid=1000 calling_uid=1000 calling_pid=7 token_ok=1
+[svc:Echo] txn=1 self_uid=1000 calling_uid=1000 calling_pid=7 token_ok=1
+[svc:Echo] txn=1 self_uid=1000 calling_uid=1000 calling_pid=7 token_ok=1
+[svc:Echo] txn=1 self_uid=1000 calling_uid=1000 calling_pid=7 token_ok=1
+[svc:Echo] txn=1 self_uid=1000 calling_uid=1000 calling_pid=7 token_ok=1
+[svc:Echo] txn=1 self_uid=1000 calling_uid=1000 calling_pid=7 token_ok=1
+[svc:Echo] txn=1 self_uid=1000 calling_uid=1000 calling_pid=7 token_ok=1
+[svc:Echo] txn=1 self_uid=1000 calling_uid=1000 calling_pid=7 token_ok=1
+[svc:Echo] txn=1 self_uid=1000 calling_uid=1000 calling_pid=7 token_ok=1
+[svc:Echo] txn=1 self_uid=1000 calling_uid=1000 calling_pid=7 token_ok=1
+[svc:Echo] txn=1 self_uid=1000 calling_uid=1000 calling_pid=7 token_ok=1
+[svc:Echo] txn=1 self_uid=1000 calling_uid=1000 calling_pid=7 token_ok=1
+[svc:Echo] txn=1 self_uid=1000 calling_uid=1000 calling_pid=7 token_ok=1
+[svc:Echo] txn=1 self_uid=1000 calling_uid=1000 calling_pid=7 token_ok=1
+[svc:Echo] txn=1 self_uid=1000 calling_uid=1000 calling_pid=7 token_ok=1
+[svc:Echo] txn=1 self_uid=1000 calling_uid=1000 calling_pid=7 token_ok=1
+[svc:Echo] txn=1 self_uid=1000 calling_uid=1000 calling_pid=7 token_ok=1
+[svc:Echo] txn=1 self_uid=1000 calling_uid=1000 calling_pid=7 token_ok=1
+[svc:Echo] txn=1 self_uid=1000 calling_uid=1000 calling_pid=7 token_ok=1
+[svc:Echo] txn=1 self_uid=1000 calling_uid=1000 calling_pid=7 token_ok=1
+[svc:Echo] txn=1 self_uid=1000 calling_uid=1000 calling_pid=7 token_ok=1
+[svc:Echo] txn=1 self_uid=1000 calling_uid=1000 calling_pid=7 token_ok=1
+[svc:Echo] txn=1 self_uid=1000 calling_uid=1000 calling_pid=7 token_ok=1
+[svc:Echo] txn=1 self_uid=1000 calling_uid=1000 calling_pid=7 token_ok=1
+[svc:Echo] txn=1 self_uid=1000 calling_uid=1000 calling_pid=7 token_ok=1
+[svc:Echo] txn=1 self_uid=1000 calling_uid=1000 calling_pid=7 token_ok=1
+[svc:Echo] txn=1 self_uid=1000 calling_uid=1000 calling_pid=7 token_ok=1
+[svc:Echo] txn=1 self_uid=1000 calling_uid=1000 calling_pid=7 token_ok=1
+[svc:Echo] txn=1 self_uid=1000 calling_uid=1000 calling_pid=7 token_ok=1
+[svc:Echo] txn=1 self_uid=1000 calling_uid=1000 calling_pid=7 token_ok=1
+[svc:Echo] txn=1 self_uid=1000 calling_uid=1000 calling_pid=7 token_ok=1
+[svc:Echo] txn=1 self_uid=1000 calling_uid=1000 calling_pid=7 token_ok=1
+[svc:Echo] txn=1 self_uid=1000 calling_uid=1000 calling_pid=7 token_ok=1
+[svc:Echo] txn=1 self_uid=1000 calling_uid=1000 calling_pid=7 token_ok=1
+[svc:Echo] txn=1 self_uid=1000 calling_uid=1000 calling_pid=7 token_ok=1
+[svc:Echo] txn=1 self_uid=1000 calling_uid=1000 calling_pid=7 token_ok=1
+[svc:Echo] txn=1 self_uid=1000 calling_uid=1000 calling_pid=7 token_ok=1
+[svc:Echo] txn=1 self_uid=1000 calling_uid=1000 calling_pid=7 token_ok=1
+[svc:Echo] txn=1 self_uid=1000 calling_uid=1000 calling_pid=7 token_ok=1
+[svc:Echo] txn=1 self_uid=1000 calling_uid=1000 calling_pid=7 token_ok=1
+[svc:Echo] txn=1 self_uid=1000 calling_uid=1000 calling_pid=7 token_ok=1
+[svc:Echo] txn=1 self_uid=1000 calling_uid=1000 calling_pid=7 token_ok=1
+[svc:Echo] txn=1 self_uid=1000 calling_uid=1000 calling_pid=7 token_ok=1
+[svc:Echo] txn=1 self_uid=1000 calling_uid=1000 calling_pid=7 token_ok=1
+[svc:Echo] txn=1 self_uid=1000 calling_uid=1000 calling_pid=7 token_ok=1
+[svc:Echo] txn=1 self_uid=1000 calling_uid=1000 calling_pid=7 token_ok=1
+[svc:Echo] txn=1 self_uid=1000 calling_uid=1000 calling_pid=7 token_ok=1
+[svc:Echo] txn=1 self_uid=1000 calling_uid=1000 calling_pid=7 token_ok=1
+[svc:Echo] txn=1 self_uid=1000 calling_uid=1000 calling_pid=7 token_ok=1
+[svc:Echo] txn=1 self_uid=1000 calling_uid=1000 calling_pid=7 token_ok=1
+[svc:Echo] txn=1 self_uid=1000 calling_uid=1000 calling_pid=7 token_ok=1
+[svc:Echo] txn=1 self_uid=1000 calling_uid=1000 calling_pid=7 token_ok=1
+[client] CONCURRENCY total=200 ok=200 fail=0 threads=8
+[client] PASS: concurrent transactions and lookups
+[client] CONCURRENCY_RESULT=PASS
+[client] PASS: forged app service not registered
+[client] APP_AUTH=PASS
+[svc] DIE_EXITING pid=4
+[client] DEATH_NOTIFIED elapsed_ms=2954
+[client] PASS: death notification received
+[client] DEATH=PASS elapsed_ms=2954
+B2_B3_PROBE=PASS

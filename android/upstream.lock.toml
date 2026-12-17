@@ -17,3 +17,32 @@ build = "CE2A.260420.051.A3"
 abi = "x86_64"
 archive_url = "https://dl.google.com/android/repository/sys-img/android/x86_64-37.0_r06.zip"
 archive_sha1 = "8842a57a6b146423debb46c1496a9c0986aa1b9e"
+
+# ---------------------------------------------------------------------------
+# Forked AOSP projects (validated local patch series)
+# ---------------------------------------------------------------------------
+# Fork publication status: no remote Git repository is configured in this
+# workspace. The fork URL/fork revision cannot be published until the remote
+# build/CI infrastructure exists (blocker B8). The fork is currently defined
+# truthfully as the locked upstream commit plus the ordered patch series; the
+# build script verifies the resulting Git tree hash and patch-series SHA-256.
+# Residual divergence semantics are documented in
+# docs/phase-2/android-bootstrap.md.
+
+[[projects]]
+name = "frameworks/native"
+used_for = "B2/B3 genuine servicemanager (cmds/servicemanager)"
+upstream = "https://android.googlesource.com/platform/frameworks/native"
+upstream_tag = "android-17.0.0_r2"
+upstream_commit = "593e3052380a5890d9c5fcefcda1e7275f6a2c01"
+fork = "unpublished-local-patch-series"
+fork_revision = "unpublished-local-patch-series"
+fork_status = "local-patch-series-verified-no-remote"
+patched_tree = "3a49c5a76a6bf13308b33861fee3c061aaa035c9"
+patch_series_sha256 = "33ba335459fcbdd2647734a42adaf585c2aa52fd6f72b9f644b6be872f2652ce"
+patched_diff_sha256 = "2a629058328994ee600016e7810b8541009dbbbba6941f88d22bf6a1abb685fc"
+patches = [
+  "android/patches/frameworks-native/0001-guard-optional-perfetto-and-vintf.patch",
+  "android/patches/frameworks-native/0002-uid-access-policy-without-selinux.patch",
+  "android/patches/frameworks-native/0003-legacy-context-manager-without-selinux.patch",
+]

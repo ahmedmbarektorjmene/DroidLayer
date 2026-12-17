@@ -1,0 +1,29 @@
+daemon: pid=3111 clean_shutdown=false config=/home/torchi/Projects/Android-Linux/.phase2-work/b2-selinux-probe/config.toml
+session: state=running pid=Some(3115) restarts=0 binderfs=true landlock_abi=Some(11)
+task selinux-probe: state=exited profile=system uid=None gid=None pid=None restarts=0 last_exit=Some(ExitReport { code: Some(0), signal: None })
+--- probe output (session.log) ---
+[andlinkd 1797503504796] starting Android session via /home/torchi/Projects/Android-Linux/target/debug/andlink-sandbox
+[andlink-property] loaded 112 entries from /system/build.prop
+[andlink-property] loaded 23 entries from /system_ext/etc/build.prop
+[andlink-property] loaded 88 entries from /vendor/build.prop
+[andlink-property] loaded 75 entries from /product/etc/build.prop
+[andlink-property] applied 266/266 boot properties from build.prop files
+[andlink-property] derived ro.product.brand=Android
+[andlink-property] derived ro.product.device=emu64x
+[andlink-property] derived ro.product.manufacturer=unknown
+[andlink-property] derived ro.product.model=Android SDK built for x86_64
+[andlink-property] derived ro.product.name=sdk_phone64_x86_64
+[andlink-property] derived ro.build.product=emu64x
+[andlink-property] derived ro.build.fingerprint=Android/sdk_phone64_x86_64/emu64x:17/CE2A.260420.051.A3/16571990:userdebug/test-keys
+[andlink-property] derived ro.product.cpu.abilist=x86_64
+[andlink-property] derived ro.vendor.api_level=202604
+[andlink-property] ready: 382 contexts, 279 seeded property values (serial 279)
+selinux probe: start uid=0
+dlopen libselinux.so -> 0x2317676c6c19b69
+symbols status_open=0x7fc2f78dc900 getcon=0x7fc2f78db8f0 freecon=0x7fc2f78d5450 is_enabled=0x7fc2f78d5110 getenforce=0x7fc2f78d58b0 getpidcon=0x7fc2f78dbe60
+is_selinux_enabled -> 0 errno=0 (Success)
+selinux_status_open(1) -> -1 errno=2 (No such file or directory)
+getcon -> -1 errno=22 (Invalid argument) ctx=(null)
+getpidcon(self) -> -1 errno=22 (Invalid argument) ctx=(null)
+security_getenforce -> -1 errno=2 (No such file or directory)
+SELINUX_PROBE_DONE

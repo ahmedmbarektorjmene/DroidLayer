@@ -10,7 +10,7 @@ shims, and no pass claims from experiment-only harnesses.
 |---|---|---|---|
 | L1 Host unit tests | Config validation, path resolution, bundle contract, subuid parsing/map composition, control protocol serialization, sandbox map validation/protocol, APK AXML/preflight, property service parser/protocol/ACL | `cargo test --workspace --offline` | **27 passed** (15 runtime, 12 sandbox) |
 | L2 Host runtime acceptance | Real daemon/CLI/sandbox lifecycle and security negative tests against genuine Android 17 binaries | `scripts/phase2/run-milestone1.sh` | **PASS** (Milestone 1) |
-| L3 Android service bootstrap tests | Real property service/init, service managers, apexd, zygote, system_server, HALs; no shims in maps | `docs/phase-2/experiments/{property-probe,bootstrap-probe}/run.sh` + planned M2 | Property service component **PASS** with genuine getprop/setprop; full bootstrap not implemented (B2/B3/B4 lifecycle) |
+| L3 Android service bootstrap tests | Real property service/init, service managers, apexd, zygote, system_server, HALs; no shims in maps | `docs/phase-2/experiments/property-probe/run.sh`, `scripts/phase2/run-b2-binder-probe.sh` + planned M2 | Property service component **PASS**; genuine `servicemanager` + Binder probe **PASS**; `hwservicemanager`/full bootstrap not implemented (B2/B3/B4 lifecycle) |
 | L4 Graphics/virtual display tests | SurfaceFlinger/DisplayManager bring-up, frame buffer correctness, stress | Planned M3 | Blocked B1 |
 | L5 APK/app lifecycle tests | Host APK preflight; real PackageManager install, launch under sandbox, data persist, crash/restart, JIT/AOT | `scripts/phase2/run-apk-preflight-tests.sh` + planned M4/M5 | Preflight **PASS**; PackageManager install/app launch not implemented (blocked) |
 | L6 Wayland/input/audio/network tests | xdg_toplevel presentation, frame commit/release, keyboard/pointer injection, brokers | Planned M6 | Not yet implemented |
@@ -88,6 +88,53 @@ shows genuine `hwservicemanager` writing `hwservicemanager.disabled=false`
 through the property service; both service managers still abort on SELinux
 context handling (B2/B3 open). This is not full init/service lifecycle or
 SELinux domain enforcement.
+
+
+## 2d. B2/B3 servicemanager and Binder probe tests (L3 partial)
+
+Commands (build + probe; probe invokes the build script with `--stage`):
+
+    scripts/phase2/build-servicemanager.sh --stage
+    scripts/phase2/run-b2-binder-probe.sh 2>&1 | tee docs/phase-2/logs/b2-binder-probe.log
+
+Formal log: `docs/phase-2/logs/b2-binder-probe.log` (`B2_B3_PROBE=PASS`).
+Sources: `docs/phase-2/experiments/b2-binder-probe/{binder_probe.h,binder_service.cpp,binder_client.cpp}`.
+
+What the build verifies:
+- `git fetch --depth 1` of pinned `android-17.0.0_r2` commits from
+  `android.googlesource.com` (40-hex commit checked);
+- ordered application of `android/patches/frameworks-native/000{1,2,3}-*.patch`
+  with `git apply --check` and exact patched tree hash
+  `3a49c5a76a6bf13308b33861fee3c061aaa035c9`;
+- generated AIDL headers from pinned AIDL files with dev-only SDK build-tools
+  37 aidl; NDK r30 compile; dev payload link (B8 caveat); SHA-256 provenance
+  written to `.phase2-work/build-servicemanager/{provenance.txt,SHA256SUMS}`.
+
+What the probe verifies through production `andlinkd` + genuine
+`servicemanager` (no LD_PRELOAD):
+- service manager becomes context manager, stays alive, sets
+  `servicemanager.ready=true` via explicit property ACL and logs
+  `SELinux unavailable; using UID-based service manager access policy`;
+- real libbinder service/clients: add/list/find of `andlink.test.Echo` and
+  `andlink.test.Die`; transactions return correct result and kernel-attested
+  caller UID/PID for UIDs 0, 1000, 10000; server identity UID 1000;
+- FD passing through Binder (memfd content echoed with caller UID);
+- death recipient notified when service task exits (~3 s);
+- concurrency: 8 threads x 25 iterations = 200 interleaved transactions and
+  service-manager lookups, zero failures;
+- authorization negative tests: app UID 10000/10001 `listServices` and
+  `addService` rejected with `EX_SECURITY`, forged service absent, app
+  lookup/transaction allowed;
+- all probe tasks exit 0 (long-lived servicemanager/service tasks shut down
+  cleanly by daemon).
+
+Not covered / dev-only limitations:
+- genuine `hwservicemanager`/HIDL on `/dev/hwbinder` not tested yet;
+- SELinux labels/domains absent; UID fallback is coarse and not SELinux
+  equivalent; no per-service/per-caller policy yet (B11);
+- binaries link against dev payload `/system/lib64` with SDK aidl/NDK and
+  unpublished local fork (B8);
+- no init style ordering: clients poll/wait for service manager readiness.
 
 ## 3. Milestone 1 end-to-end acceptance (L2)
 
@@ -255,6 +302,10 @@ test names; each must produce reproducible logs/evidence):
 - **B4 production property service component: PASS** with genuine
   getprop/setprop and hwservicemanager write; full init/service lifecycle,
   APEX readiness and SELinux domain semantics remain open.
+- **B2/B3 genuine servicemanager component: PASS** with real libbinder probe
+  (registration/discovery/transactions/FD/UID-PID attribution/death/concurrency/
+  app denial) through production `andlinkd`; `hwservicemanager`/HIDL, SELinux
+  domains and finer Binder ACLs remain open, so B2/B3 are PARTIAL.
 - **Phase 2 complete / Android apps run as native Wayland windows: NOT YET.**
   Blockers B1-B5, B7-B13 remain open/partial as documented in
   [blockers.md](blockers.md); M2-M8 are not implemented.

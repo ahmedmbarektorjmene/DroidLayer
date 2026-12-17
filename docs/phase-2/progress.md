@@ -212,3 +212,52 @@ recorded in `blockers.md`.
   backtrace in `docs/phase-2/logs/b1-angle-swiftshader-wait-allocator.log`),
   confirming B2/B3 and B7 allocator closure as the next critical path. B1
   remains OPEN.
+
+## 2026-12-17 - Genuine servicemanager bootstrap with real Binder probes (B2/B3 servicemanager component, partial)
+
+### Implemented and verified
+
+- **SELinux root cause probe:** `docs/phase-2/experiments/b2-selinux-probe/`
+  log `docs/phase-2/logs/b2-selinux-probe.log` shows genuine Android 17
+  `libselinux` reports no SELinux (`is_selinux_enabled()=0`,
+  `selinux_status_open` errno 2, `getcon/getpidcon` errno 22,
+  `security_getenforce` errno 2).
+- **Pinned `frameworks/native` fork (local, dev-only):** three ordered patches
+  under `android/patches/frameworks-native/`:
+  1. optional perfetto/vintf build guards (dev payload libs),
+  2. non-SELinux Binder-attested UID access policy (add/list restricted to
+     UIDs 0/1000, find allowed for all, denials return `EX_SECURITY`; SELinux
+     path retained unchanged),
+  3. non-SELinux legacy `BINDER_SET_CONTEXT_MGR` ioctl path + stderr logging
+     fallback (SELinux `becomeContextManager()`/`setRequestingSid` path
+     unchanged). Verified patched Git tree
+     `3a49c5a76a6bf13308b33861fee3c061aaa035c9`;
+     `android/upstream.lock.toml` records commits, patch list, tree and
+     SHA-256 values; fork URL/revision remain unpublished (B8, no remote).
+- **Build automation:** `scripts/phase2/build-servicemanager.sh [--stage]`
+  shallow-fetches the locked upstream commits, applies/verifies the patch
+  series, generates AIDL headers (SDK build-tools 37 aidl, dev-only) and
+  compiles/links genuine `servicemanager` and the B2/B3 probe binaries with
+  NDK r30 against dev payload system libs (dev-only, B8); writes
+  `provenance.txt` + `SHA256SUMS`; stages into the hardlink overlay bundle
+  without modifying the Phase 1 payload. `scripts/phase2/prepare-overlay-bundle.sh`
+  creates the overlay bundle.
+- **B2/B3 behavioral probe:** `scripts/phase2/run-b2-binder-probe.sh`, log
+  `docs/phase-2/logs/b2-binder-probe.log` (`B2_B3_PROBE=PASS`). Through
+  production `andlinkd` with genuine `servicemanager` and genuine libbinder
+  probe tasks verified: registration, discovery/list, PING/echo/WHO
+  transactions, FD passing (memfd), kernel-attested caller UID/PID attribution
+  for UIDs 0/1000/10000, death notifications (~3 s), 8-thread/200-transaction
+  concurrency with zero failures, and app UID 10000/10001 denial for add/list
+  (`EX_SECURITY`) with lookup/transactions allowed.
+- **Tests:** `cargo test --workspace --offline` -> 27 passed (15 runtime, 12
+  sandbox); `cargo fmt --check`; `git diff --check`.
+
+### Still not achieved
+
+Genuine `hwservicemanager`/`/dev/hwbinder` HIDL bootstrap is not yet adapted
+or tested; SELinux domain semantics are absent (coarse UID fallback only);
+init-style service ordering/readiness and APEX activation remain open; no
+graphics allocator/composer HAL; no SurfaceFlinger/DisplayManager; no
+PackageManager/installd install; no app launch; no Wayland window. B1 critical;
+B2/B3/B4(init lifecycle)/B5/B7/B8/B9/B10/B11/B12/B13 remain open/partial.

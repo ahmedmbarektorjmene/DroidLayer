@@ -9,8 +9,8 @@ B1 remains the critical technical blocker for framework boot and app windows.
 | ID | Blocker | Severity | Phase 2 status | Milestone |
 |---|---|---|---|---|
 | **B1** | Host-compatible graphics stack for SurfaceFlinger/DisplayManager | **Critical** | **OPEN**; production probes reproduce EGL/ANGLE failure; no Bionic software Vulkan/GLES+allocator/composer yet | M3 (critical path) |
-| **B2** | No host SELinux; AOSP property/service secctx absent | High | **OPEN**; no shim in production crates; production model not implemented | M2/M7 |
-| **B3** | Rust kernel Binder lacks LSM secctx; AOSP aspect path | High | **OPEN**; binderfs/devices implemented, no secctx adaptation | M2/M7 |
+| **B2** | No host SELinux; AOSP property/service secctx absent | High | **PARTIAL**; property ACLs + genuine servicemanager via pinned UID-policy patch verified; hwservicemanager/SELinux policy closure remain | M2/M7 |
+| **B3** | Rust kernel Binder lacks LSM secctx; AOSP aspect path | High | **PARTIAL**; servicemanager legacy context-manager path + real Binder probes PASS; hwservicemanager/HIDL pending | M2/M7 |
 | **B4** | Real init/property service not in production | High | **PARTIAL**; production property service implemented and verified with genuine getprop/setprop and hwservicemanager write; init/service lifecycle and APEX readiness remain | M2 |
 | **B5** | cgroup v2/task_profiles BPF/PSI absence; libprocessgroup | High | **OPEN**; no processgroup shim used; no cgroup integration | M5/M7 |
 | **B6** | Persistent Android `/data` across mapped UIDs | High | **MITIGATED/CLOSED for M1 session model**; validated persistence + ownership + isolation; lifecycle/quotas open | M1 done; follow-ups M4/M7 |
@@ -51,17 +51,17 @@ B1 remains the critical technical blocker for framework boot and app windows.
   `AServiceManager_isDeclared()` waiting for the graphics allocator service
   through the service manager (host gdb backtrace). Logs:
   `docs/phase-2/logs/b1-{vulkan-probe-swiftshader,swiftshader-icd-probe,angle-swiftshader-wait-allocator}.log`.
-  B1 remains OPEN: no servicemanager/Binder (B2/B3), no allocator HAL (B7), no
-  SurfaceFlinger/DisplayManager/frame/pixel validation, SwiftShader build not
-  yet packaged under pinned patches/scripts (B8).
-- **Next step (M3):** complete B2/B3 genuine Binder service manager path and
-  real graphics allocator/composer HAL closure; then run genuine SurfaceFlinger
-  through the production runtime. Exit criteria: SurfaceFlinger registers AIDL
+  B1 remains OPEN: although genuine `servicemanager` now runs (B2/B3 partial),
+  there is no allocator/composer HAL (B7) and no
+  SurfaceFlinger/DisplayManager/frame/pixel validation, and SwiftShader build is
+  not yet packaged reproducibly (B8).
+- **Next step (M3):** finish `hwservicemanager` + real graphics allocator/composer
+  HAL closure; then run genuine SurfaceFlinger through the production runtime. Exit criteria: SurfaceFlinger registers AIDL
   service and stays alive; DisplayManagerService/system_server get past the
   previous block; frames can be produced into a virtual display buffer and
   pixel-validated; no experiment shims.
 
-### B2 - No host SELinux / missing AOSP security contexts (High, OPEN)
+### B2 - No host SELinux / missing AOSP security contexts (High, PARTIAL)
 
 - **Evidence:** Phase 1 D/C: host has no SELinux; `fsetxattr` failed with
   EPERM; experiment used permissive libselinux shim and staged property area.
@@ -77,14 +77,29 @@ B1 remains the critical technical blocker for framework boot and app windows.
   (`Failed to acquire hwservicemanager context`; servicemanager SIGABRT) with
   no SELinux filesystem present. Logs: `docs/phase-2/logs/bootstrap-probe-b4.log`,
   `docs/phase-2/logs/property-probe.log`.
-- **Next step:** define and test the production non-SELinux security model:
-  property service ACLs (implemented), service registration/caller allowlists,
-  Binder UID/PID attribution, reduced system-task privileges. Any AOSP
-  adaptation must be a small pinned-source patch, not a permissive shim;
-  negative tests must show policy enforcement. Document residual divergence
-  from Android SELinux.
+- **Phase 2 update (2026-12-17):** Bionic SELinux probe
+  (`docs/phase-2/logs/b2-selinux-probe.log`) confirms host SELinux absence
+  (`is_selinux_enabled()=0`, `selinux_status_open` errno 2, `getcon`
+  errno 22). Minimal pinned `frameworks/native` patches now let genuine
+  `servicemanager` run without any preload shim via an explicit Binder-attested
+  UID policy: only UIDs 0 and 1000 may add/list services, lookup is allowed for
+  all UIDs, and denials return `EX_SECURITY`; the SELinux path is kept intact
+  when SELinux exists. Script `scripts/phase2/run-b2-binder-probe.sh` log
+  `docs/phase-2/logs/b2-binder-probe.log` verifies add/list/find/transactions/
+  FD passing/UID-PID attribution/death notifications/concurrency and app-UID
+  denial through production `andlinkd`. Patch series, tree hash and SHA-256
+  provenance are recorded in `android/upstream.lock.toml`; details in
+  `docs/phase-2/android-bootstrap.md`.
+- **Remaining:** genuine `hwservicemanager` is not yet adapted/built/tested;
+  the UID policy is coarser than Android SELinux (no per-service/per-caller
+  label enforcement); no SELinux labels/domains exist. B2 is PARTIAL, not
+  resolved.
+- **Next step:** adapt/build genuine `hwservicemanager` from pinned source,
+  add HIDL/UID policy negative tests, then tighten service/caller authorization
+  and reduced system-task privileges (B11). Any AOSP adaptation must stay a
+  small pinned-source patch, not a permissive shim.
 
-### B3 - Rust kernel Binder lacks LSM security-context path (High, OPEN)
+### B3 - Rust kernel Binder lacks LSM security-context path (High, PARTIAL)
 
 - **Evidence:** Phase 1 C/D required `libandlink-binder-nosecctx.so` interposing
   `BINDER_SET_CONTEXT_MGR_EXT` -> `BINDER_SET_CONTEXT_MGR` and no-op
@@ -94,13 +109,29 @@ B1 remains the critical technical blocker for framework boot and app windows.
   `binder`/`hwbinder`/`vndbinder` nodes are created via `BINDER_CTL_ADD`
   and visible to app tasks. No Binder service registration/transaction test has
   been run through `andlinkd` yet, and no secctx shim is linked.
-- **Next step:** investigate current kernel Rust Binder LSM/secctx support and
-  choose the smallest legitimate production route: (a) use upstream-supported
-  secctx features if host kernel allows for our namespace, or (b) an explicit,
-  minimal, pinned AOSP `libbinder`/`libhidlbase` adaptation for absence of
-  LSM contexts with documented semantics. Verify registration, discovery,
-  transactions, FD passing, UID/PID attribution, death notification and negative
-  ACL tests through genuine service manager; no `LD_PRELOAD` production shim.
+- **Phase 2 update (2026-12-17):** diagnosed that Rust Binder lacks an active
+  LSM secctx provider: `BINDER_SET_CONTEXT_MGR_EXT` / any node with
+  `FLAT_BINDER_FLAG_TXN_SECURITY_CTX` makes transactions fail with
+  `BR_FAILED_REPLY` (`FAILED_TRANSACTION`). The pinned `frameworks/native`
+  patch 0003 uses the legacy `BINDER_SET_CONTEXT_MGR` ioctl only when SELinux
+  is unavailable (upstream SELinux `becomeContextManager()` +
+  `setRequestingSid(true)` path unchanged), and patch 0002 provides the
+  UID-policy fallback. No `LD_PRELOAD` shim or interposed symbol is used in
+  production.
+- **Verification:** `scripts/phase2/run-b2-binder-probe.sh` -> log
+  `docs/phase-2/logs/b2-binder-probe.log` passes genuine servicemanager
+  registration/discovery/transactions/FD passing/UID-PID attribution/death
+  notifications/8-thread concurrency/app-UID denial through `andlinkd`;
+  build is patch-verified with locked tree hash
+  `3a49c5a76a6bf13308b33861fee3c061aaa035c9` (dev payload libs, B8).
+- **Remaining:** `hwservicemanager` on `/dev/hwbinder` (HIDL) not yet
+  adapted/built/tested; Binder secctx behavior for any AIDL service requesting
+  a security context still fails on this kernel and needs a documented policy
+  (no silent bypass). B3 is PARTIAL, not resolved.
+- **Next step:** adapt/build genuine `hwservicemanager` and verify HIDL
+  registration/lookup/transactions; document remaining secctx-requesting Binder
+  service handling before framework services that set `setRequestingSid` are
+  booted.
 
 ### B4 - Real init/property service (High, PARTIAL)
 
@@ -201,10 +232,19 @@ B1 remains the critical technical blocker for framework boot and app windows.
   dev payload provenance; `build/toolchains.toml` records local verified Rust
   1.99.0 and SDK/NDK pins; `build/README.md` defines remote build server/cache/
   provenance contract; bundle manifest includes `provenance` and `source_tag`.
+- **Plan 2 updates (2026-12-17):** local reproducible pinned-source build
+  automation now exists for genuine `servicemanager` + Binder probe
+  (`scripts/phase2/build-servicemanager.sh`: shallow-fetch locked commits,
+  ordered patches, verified tree hash, SHA-256 provenance) and repackaging of
+  the locally built SwiftShader ICD is still pending; both link/compile against
+  dev-payload libraries/toolchains and a remote fork URL/revision is
+  unpublished (no remote configured).
 - **Next step (M8):** provision remote AOSP build server/CI, pinned source
-  checkout + minimal closure, pinned toolchain image, runtime bundle staging
+  checkout + minimal closure, pinned toolchain image, publish the minimal
+  `frameworks/native` fork with URL/40-hex revision, runtime bundle staging
   with SBOM/checksums/source notices, cache and reproducibility verification.
-  Release runtime bundles must not use the dev stage script.
+  Release runtime bundles must not use the dev stage script or SDK-payload
+  libraries.
 
 ### B9 - Boot image/ART GC mismatch (Medium, OPEN)
 
@@ -244,7 +284,10 @@ B1 remains the critical technical blocker for framework boot and app windows.
     session; hide/limit per-process proc access);
   - system profile tasks run unconfined within session view (no Landlock/seccomp/
     restricted UID yet); system services need tighter tailored policy;
-  - no Binder ACL/UID allowlist enforcement yet (depends B2/B3);
+  - Binder authorization is only the coarse servicemanager UID fallback (add/
+    list allowed for UIDs 0/1000, find allowed for all, app denial tested);
+    per-service/per-caller policy, SELinux domain separation and broader Binder
+    ACLs remain open;
   - data dirs created mode 0755 with files app-determined; cross-app isolation
     relies on Landlock currently, defense-in-depth ownership/mode policy pending;
   - no GPU/DRM device exposure policy (not added yet), no network namespace/

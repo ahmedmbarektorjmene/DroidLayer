@@ -1,0 +1,82 @@
+diff --git a/cmds/servicemanager/ServiceManager.cpp b/cmds/servicemanager/ServiceManager.cpp
+index fa2b473..872885a 100644
+--- a/cmds/servicemanager/ServiceManager.cpp
++++ b/cmds/servicemanager/ServiceManager.cpp
+@@ -28,7 +28,7 @@
+ #include <cutils/multiuser.h>
+ #include <thread>
+ 
+-#if !defined(VENDORSERVICEMANAGER) && !defined(__ANDROID_RECOVERY__)
++#if !defined(VENDORSERVICEMANAGER) && !defined(__ANDROID_RECOVERY__) && !defined(ANDLINK_NO_PERFETTO)
+ #include "android/tracing/frameworks_native_track_event.pzc.h"
+ #include "perfetto/public/te_category_macros.h"
+ #include "perfetto/public/te_macros.h"
+@@ -49,7 +49,7 @@ using ::android::internal::Stability;
+ 
+ namespace android {
+ 
+-#if defined(VENDORSERVICEMANAGER) || defined(__ANDROID_RECOVERY__)
++#if defined(VENDORSERVICEMANAGER) || defined(__ANDROID_RECOVERY__) || defined(ANDLINK_NO_PERFETTO)
+ #define SM_PERFETTO_TRACE_FUNC(...)
+ #else
+ 
+@@ -264,7 +264,15 @@ static std::optional<std::string> getVintfAccessorName(const std::string& name)
+     // validate the format of the name before calling into libvintf to improve
+     // performance for common cases that we know aren't in the VINTF manifest
+     if (!AidlName::fill(name, &aname, false)) return std::nullopt;
++#ifdef ANDLINK_NO_VINTF_AIDL_ACCESSOR
++    // The development payload's libvintf predates the VINTF AIDL accessor
++    // metadata API. No accessor mapping is used in that configuration; a
++    // pinned-source build supplies matching libvintf (blocker B8).
++    (void)aname;
++    return std::nullopt;
++#else
+     return vintf::VintfObject::GetAidlAccessorName(name);
++#endif
+ }
+ 
+ static std::optional<ConnectionInfo> getVintfConnectionInfo(const std::string& name) {
+diff --git a/cmds/servicemanager/ServiceManager.h b/cmds/servicemanager/ServiceManager.h
+index 12c8237..9b28335 100644
+--- a/cmds/servicemanager/ServiceManager.h
++++ b/cmds/servicemanager/ServiceManager.h
+@@ -20,7 +20,7 @@
+ #include <android/os/IClientCallback.h>
+ #include <android/os/IServiceCallback.h>
+ 
+-#if !defined(VENDORSERVICEMANAGER) && !defined(__ANDROID_RECOVERY__)
++#if !defined(VENDORSERVICEMANAGER) && !defined(__ANDROID_RECOVERY__) && !defined(ANDLINK_NO_PERFETTO)
+ #include "perfetto/public/te_category_macros.h"
+ #endif // !defined(VENDORSERVICEMANAGER) && !defined(__ANDROID_RECOVERY__)
+ 
+@@ -33,7 +33,7 @@ using os::IClientCallback;
+ using os::IServiceCallback;
+ using os::ServiceDebugInfo;
+ 
+-#if !defined(VENDORSERVICEMANAGER) && !defined(__ANDROID_RECOVERY__)
++#if !defined(VENDORSERVICEMANAGER) && !defined(__ANDROID_RECOVERY__) && !defined(ANDLINK_NO_PERFETTO)
+ #define PERFETTO_SM_CATEGORIES(C) C(servicemanager, "servicemanager", "Service Manager category")
+ PERFETTO_TE_CATEGORIES_DECLARE(PERFETTO_SM_CATEGORIES);
+ #endif // !defined(VENDORSERVICEMANAGER) && !defined(__ANDROID_RECOVERY__)
+diff --git a/cmds/servicemanager/main.cpp b/cmds/servicemanager/main.cpp
+index df5a8ed..810e7d8 100644
+--- a/cmds/servicemanager/main.cpp
++++ b/cmds/servicemanager/main.cpp
+@@ -26,7 +26,7 @@
+ #include "Access.h"
+ #include "ServiceManager.h"
+ 
+-#if !defined(VENDORSERVICEMANAGER) && !defined(__ANDROID_RECOVERY__)
++#if !defined(VENDORSERVICEMANAGER) && !defined(__ANDROID_RECOVERY__) && !defined(ANDLINK_NO_PERFETTO)
+ 
+ #include <perfetto/public/producer.h>
+ #include <perfetto/public/te_category_macros.h>
+@@ -152,7 +152,7 @@ int main(int argc, char** argv) {
+ 
+     const char* driver = argc == 2 ? argv[1] : "/dev/binder";
+ 
+-#if !defined(VENDORSERVICEMANAGER) && !defined(__ANDROID_RECOVERY__)
++#if !defined(VENDORSERVICEMANAGER) && !defined(__ANDROID_RECOVERY__) && !defined(ANDLINK_NO_PERFETTO)
+     android::register_perfetto_te_categories();
+ #endif // !defined(VENDORSERVICEMANAGER) && !defined(__ANDROID_RECOVERY__)
+ 

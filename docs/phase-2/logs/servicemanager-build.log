@@ -1,0 +1,43 @@
+== fetching pinned android-17.0.0_r2 sources ==
+== applying frameworks-native patch series ==
+Note: switching to '593e3052380a5890d9c5fcefcda1e7275f6a2c01'.
+
+You are in 'detached HEAD' state. You can look around, make experimental
+changes and commit them, and you can discard any commits you make in this
+state without impacting any branches by switching back to a branch.
+
+If you want to create a new branch to retain commits you create, you may
+do so (now or later) by using -c with the switch command. Example:
+
+  git switch -c <new-branch-name>
+
+Or undo this operation with:
+
+  git switch -
+
+Turn off this advice by setting config variable advice.detachedHead to false
+
+apply 0001-guard-optional-perfetto-and-vintf.patch
+apply 0002-uid-access-policy-without-selinux.patch
+apply 0003-legacy-context-manager-without-selinux.patch
+patched_tree: 3a49c5a76a6bf13308b33861fee3c061aaa035c9
+== generating AIDL C++ headers (SDK aidl, dev-only) ==
+== preparing payload-ABI libc++ config site ==
+== compiling servicemanager ==
+In file included from /home/torchi/Projects/Android-Linux/.phase2-work/build-servicemanager/src/frameworks-native/cmds/servicemanager/ServiceManager.cpp:38:
+In file included from /home/torchi/Projects/Android-Linux/.phase2-work/aosp-cache/system-libvintf/include/vintf/VintfObject.h:31:
+In file included from /home/torchi/Projects/Android-Linux/.phase2-work/aosp-cache/system-libvintf/include/vintf/Apex.h:19:
+/home/torchi/Projects/Android-Linux/.phase2-work/aosp-cache/system-libvintf/include/vintf/FileSystem.h:72:14: warning: 'modifiedTime' overrides a member function but is not marked 'override' [-Winconsistent-missing-override]
+   72 |     status_t modifiedTime(const std::string& path, timespec* mtime, std::string* error) const;
+      |              ^
+/home/torchi/Projects/Android-Linux/.phase2-work/aosp-cache/system-libvintf/include/vintf/FileSystem.h:51:22: note: overridden virtual function is here
+   51 |     virtual status_t modifiedTime(const std::string& path, timespec* mtime,
+      |                      ^
+1 warning generated.
+== compiling B2/B3 Binder probe ==
+== provenance ==
+2b90dd8ebb7dbc6d1189045c3a8ecc63a14e3234800485330904369c26ab4288  servicemanager
+3af7a865d0f6cf476d4f4d58ca0bbd851e222d51b2120022801a0be945b44265  binder_service
+2f21e5e61ff99ab0bfd8dd5ab02e7ffde196a3d73540f74d1fb29ea12eff7d55  binder_client
+== staging into overlay bundle ==
+staged: /home/torchi/Projects/Android-Linux/.phase2-work/overlay-bundle/system/bin/{servicemanager,binder_service,binder_client}

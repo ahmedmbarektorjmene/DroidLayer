@@ -1,0 +1,90 @@
+diff --git a/cmds/servicemanager/main.cpp b/cmds/servicemanager/main.cpp
+index 810e7d8..3f958e0 100644
+--- a/cmds/servicemanager/main.cpp
++++ b/cmds/servicemanager/main.cpp
+@@ -19,7 +19,11 @@
+ #include <binder/IPCThreadState.h>
+ #include <binder/ProcessState.h>
+ #include <binder/Status.h>
++#include <linux/android/binder.h>
++#include <selinux/selinux.h>
++#include <sys/ioctl.h>
+ #include <sys/timerfd.h>
++#include <unistd.h>
+ #include <utils/Looper.h>
+ #include <utils/StrongPointer.h>
+ 
+@@ -58,11 +62,15 @@ using ::android::os::IServiceManager;
+ 
+ class BinderCallback : public LooperCallback {
+ public:
+-    static sp<BinderCallback> setupTo(const sp<Looper>& looper) {
++    static sp<BinderCallback> setupTo(const sp<Looper>& looper, int binderFd = -1) {
+         sp<BinderCallback> cb = sp<BinderCallback>::make();
+         cb->mLooper = looper;
+ 
+-        IPCThreadState::self()->setupPolling(&cb->mBinderFd);
++        if (binderFd >= 0) {
++            cb->mBinderFd = binderFd;
++        } else {
++            IPCThreadState::self()->setupPolling(&cb->mBinderFd);
++        }
+         LOG_ALWAYS_FATAL_IF(cb->mBinderFd < 0, "Failed to setupPolling: %d", cb->mBinderFd);
+ 
+         int ret = looper->addFd(cb->mBinderFd, Looper::POLL_CALLBACK, Looper::EVENT_INPUT, cb,
+@@ -144,7 +152,11 @@ private:
+ };
+ 
+ int main(int argc, char** argv) {
+-    android::base::InitLogging(argv, android::base::KernelLogger);
++    if (access("/dev/kmsg", W_OK) == 0) {
++        android::base::InitLogging(argv, android::base::KernelLogger);
++    } else {
++        android::base::InitLogging(argv, android::base::StderrLogger);
++    }
+ 
+     if (argc > 2) {
+         LOG(FATAL) << "usage: " << argv[0] << " [binder driver]";
+@@ -165,19 +177,38 @@ int main(int argc, char** argv) {
+     IPCThreadState::self()->disableBackgroundScheduling(true);
+ 
+     sp<ServiceManager> manager = sp<ServiceManager>::make(std::make_unique<Access>());
+-    manager->setRequestingSid(true);
++    if (is_selinux_enabled()) {
++        manager->setRequestingSid(true);
++    }
+     if (!manager->addService("manager", manager, false /*allowIsolated*/, IServiceManager::DUMP_FLAG_PRIORITY_DEFAULT).isOk()) {
+         LOG(ERROR) << "Could not self register servicemanager";
+     }
+ 
+     IPCThreadState::self()->setTheContextObject(manager);
+-    if (!ps->becomeContextManager()) {
+-        LOG(FATAL) << "Could not become context manager";
++    int binderFd = -1;
++    if (is_selinux_enabled()) {
++        if (!ps->becomeContextManager()) {
++            LOG(FATAL) << "Could not become context manager";
++        }
++    } else {
++        // Kernels without an active SELinux LSM cannot produce a security
++        // context; a context-manager node created with
++        // FLAT_BINDER_FLAG_TXN_SECURITY_CTX rejects every transaction with
++        // BR_FAILED_REPLY. Use the legacy ioctl, which creates a node that
++        // does not request a security context. Access control falls back to
++        // the Binder-attested UID policy in Access.cpp.
++        android::status_t pollingStatus = IPCThreadState::self()->setupPolling(&binderFd);
++        LOG_ALWAYS_FATAL_IF(pollingStatus != android::OK || binderFd < 0,
++                            "Failed to setupPolling: %d", pollingStatus);
++        int unused = 0;
++        if (ioctl(binderFd, BINDER_SET_CONTEXT_MGR, &unused) != 0) {
++            LOG(FATAL) << "Could not become context manager: " << strerror(errno);
++        }
+     }
+ 
+     sp<Looper> looper = Looper::prepare(false /*allowNonCallbacks*/);
+ 
+-    sp<BinderCallback> binderCallback = BinderCallback::setupTo(looper);
++    sp<BinderCallback> binderCallback = BinderCallback::setupTo(looper, binderFd);
+     ClientCallbackCallback::setupTo(looper, manager, binderCallback);
+ 
+ #ifndef VENDORSERVICEMANAGER

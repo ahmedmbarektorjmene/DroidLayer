@@ -5,15 +5,20 @@ The baseline is `android-17.0.0_r2` with AOSP manifest commit
 `4d72de2fe043005a7b716283d562c4211bd9f02c`, recorded in
 `upstream.lock.toml`.
 
-Current Milestone 1 status:
+Current status:
 
-- No production forks or patches are pinned yet. Milestone 1 uses the genuine
+- One minimal production fork is pinned and validated locally:
+  `frameworks/native` `cmds/servicemanager` for the B2/B3 non-SELinux
+  bootstrap, with three ordered patches under
+  `android/patches/frameworks-native/`. `scripts/phase2/build-servicemanager.sh`
+  fetches the locked upstream commits, applies the series, verifies the
+  resulting tree hash, builds against the dev payload libs (dev-only, B8) and
+  records patch/binary SHA-256 provenance. No remote fork URL/revision exists
+  yet because no remote is configured; that publication remains part of B8.
+- Milestone 1 and the B2/B3 servicemanager probe currently use the genuine
   Android 17 binaries from the official SDK system image payload (provenance
-  `CE2A.260420.051.A3`) only to exercise the host runtime foundation.
-  This is a development verification baseline, not a reproducible release
-  source (blocker B8).
-- The upstream source pin is recorded for contract/reference; the host cannot
-  build AOSP, so no pinned-source artifacts exist yet.
+  `CE2A.260420.051.A3`) as the development baseline. This is not a
+  reproducible release source (blocker B8).
 
 ## Fork and patch policy
 
@@ -36,17 +41,12 @@ Current Milestone 1 status:
    work package; the lock file and patch-series layout are the contract it will
    consume. Until that tooling exists, forks must not be invented ad hoc.
 
-## Expected lock additions (not yet populated)
+## Lock entries
 
-When a blocker requires a fork, add an entry like:
-
-    [[projects]]
-    name = "frameworks/native"
-    upstream = "https://android.googlesource.com/platform/frameworks/native"
-    upstream_commit = "<locked 40-hex commit from android-17.0.0_r2>"
-    fork = "<fork URL>"
-    fork_revision = "<locked 40-hex commit>"
-    patches = ["android/patches/frameworks-native/0001-....patch"]
-
-No `[[projects]]` entries are present today because no fork has been validated
-or justified.
+`[[projects]]` entries record validated forks. The current entry for
+`frameworks/native` contains the upstream URL/commit, the ordered patch
+files, the expected patched Git tree hash and the patch-series/diff SHA-256.
+Because this workspace has no remote Git host, `fork` and `fork_revision`
+mark the series as unpublished; publishing it and replacing those fields with
+the fork URL and 40-hex fork commit is required when the remote build/CI
+infrastructure is provisioned (B8).

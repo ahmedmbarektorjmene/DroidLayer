@@ -1,10 +1,13 @@
 # Android session bootstrap status (B2/B3/B4/B5/B7/B10)
 
-Date: 2026-12-16. **Framework services are NOT yet bootstrapped through the
-production runtime.** The production property service component (B4) is now
+Date: 2026-12-17. **Framework services are NOT yet fully bootstrapped through
+the production runtime.** The production property service component (B4) is
 implemented in the Rust session supervisor and verified with genuine Android 17
-`getprop`/`setprop` binaries, but full init/service ordering, APEX readiness,
-and the SELinux/Binder security-context route (B2/B3) remain open.
+`getprop`/`setprop` binaries. The genuine AOSP 17 `servicemanager` component
+(B2/B3) is now adapted from pinned source, built locally and verified with real
+Binder registration/discovery/transactions/FD/death/concurrency/policy probes
+through production `andlinkd`; `hwservicemanager`, full init/service
+ordering, APEX readiness and higher-level framework services remain open.
 
 ## Production property service (B4 component implemented)
 
@@ -63,8 +66,9 @@ Residual B4 gaps:
   `property_service_for_system` socket.
 - No APEX activation/readiness properties (B10) and no service readiness/state
   reporting beyond task start/exit events.
-- No SELinux labels/domains; B2/B3 still block genuine `servicemanager` and
-  `hwservicemanager` startup.
+- No SELinux labels/domains; the non-SELinux `servicemanager` path is
+  implemented (below), but genuine `hwservicemanager` adaptation is still
+  pending.
 
 ## Production bootstrap probes (no shims)
 
@@ -100,6 +104,126 @@ Observed:
 This confirms property service integration works for genuine AOSP clients,
 while B2/B3 (host SELinux/Binder security context) is the next bootstrap block.
 
+## B2/B3 - genuine servicemanager bootstrap (servicemanager component implemented and verified; general B2/B3 remains PARTIAL)
+
+### Diagnosed root cause
+
+- Kernel/LSM probe (`docs/phase-2/experiments/b2-selinux-probe/`, log
+  `docs/phase-2/logs/b2-selinux-probe.log`): genuine Android 17 `libselinux`
+  in a Bionic process reports `is_selinux_enabled() -> 0`,
+  `selinux_status_open(1) -> -1 errno=2`, `getcon/getpidcon -> -1 errno=22`
+  and `security_getenforce() -> -1 errno=2`. Host has no SELinux LSM/labels.
+- Host Rust Binder (`CONFIG_ANDROID_BINDER_IPC_RUST`) has no active LSM
+  security-context provider. A context-manager node or Binder node created with
+  `FLAT_BINDER_FLAG_TXN_SECURITY_CTX` (`BINDER_SET_CONTEXT_MGR_EXT` /
+  `ProcessState::becomeContextManager()` / `setRequestingSid(true)`) makes
+  transactions fail with `BR_FAILED_REPLY` (userspace `transact` returns
+  `FAILED_TRANSACTION` / AIDL `Status::EX_TRANSACTION_FAILED`). This was
+  diagnosed by transaction probes and matches the Phase 1 note in
+  `experiments/phase1/binder/binder_nosecctx_shim.c`; no preload shim is used.
+
+### Minimal pinned-source fork: `frameworks/native`
+
+Lock: `android/upstream.lock.toml` (`upstream_commit`
+`593e3052380a5890d9c5fcefcda1e7275f6a2c01`, tag `android-17.0.0_r2`).
+Ordered patches under `android/patches/frameworks-native/`:
+
+1. `0001-guard-optional-perfetto-and-vintf.patch` — compile-time guards
+   (`ANDLINK_NO_PERFETTO`, `ANDLINK_NO_VINTF_AIDL_ACCESSOR`) so the component
+   can build against the dev payload's libraries which lack perfetto pzc
+   headers and the newer `VintfObject::GetAidlAccessorName` API. These macros
+   are not set on a pinned-source AOSP/Soong build; upstream behavior is
+   unchanged there.
+2. `0002-uid-access-policy-without-selinux.patch` — only when
+   `is_selinux_enabled() == 0`, the genuine servicemanager uses an explicit
+   Binder-attested UID policy instead of SELinux service labels:
+   caller identity comes from the kernel binder driver
+   (`IPCThreadState::getCallingUid()` / `sender_euid`), service registration
+   (`add`) and enumeration (`list`) are restricted to session system UIDs
+   `0` and `AID_SYSTEM` (1000), while lookup (`find`) is allowed for all
+   UIDs so apps can resolve framework services. Denials are logged and return
+   `EX_SECURITY`. The SELinux path is retained unchanged when SELinux is
+   available; `~Access` avoids `freecon(nullptr)`.
+3. `0003-legacy-context-manager-without-selinux.patch` — only when SELinux is
+   unavailable, skip `setRequestingSid(true)` and become the Binder context
+   manager using the legacy `BINDER_SET_CONTEXT_MGR` ioctl on the fd from
+   `IPCThreadState::setupPolling` (avoiding the security-context-requesting
+   node flag that Rust Binder cannot serve). `BinderCallback::setupTo` accepts
+   that already-polling fd. Logging falls back to `StderrLogger` when
+   `/dev/kmsg` is not writable so diagnostics are observable in the session
+   log. With SELinux enabled, the upstream `becomeContextManager()` path and
+   `setRequestingSid(true)` are used.
+
+This is a documented divergence from Android SELinux service-manager domains,
+not SELinux equivalence. It remains coarse (no per-service label policy or
+per-caller service allowlists yet; part of B11).
+
+### Reproducible local build and provenance (dev-only toolchain, B8)
+
+Script: `scripts/phase2/build-servicemanager.sh [--stage]`; build log:
+`docs/phase-2/logs/b2-binder-probe.log` (includes patch/build/stage output).
+
+- Fetches the locked upstream commits from `android.googlesource.com` (shallow
+  fetch, verifies 40-hex commit) for `frameworks/native` and the header-only
+  dependencies (`system/libbase`, `system/libvintf`, `system/core`,
+  `system/logging`, `external/selinux`, `system/tools/aidl`,
+  `system/tools/hidl`, `external/fmtlib`).
+- Applies the three patches in order and verifies the resulting Git tree hash is
+  exactly `3a49c5a76a6bf13308b33861fee3c061aaa035c9`; records patch-series
+  SHA-256 `33ba335459fcbdd2647734a42adaf585c2aa52fd6f72b9f644b6be872f2652ce`
+  and patched-diff SHA-256
+  `2a629058328994ee600016e7810b8541009dbbbba6941f88d22bf6a1abb685fc`.
+- Generates AIDL C++ headers from the pinned `frameworks/native/libs/binder/aidl`
+  sources using the Phase 1 SDK build-tools 37 `aidl` (dev-only), with the
+  generated descriptor token type mapped `android::StaticString16` ->
+  `android::String16` to match the dev payload libbinder headers.
+- Compiles with Phase 1 NDK r30 clang++ against a generated payload-ABI libc++
+  config site (`_LIBCPP_ABI_NAMESPACE __1`, not NDK `__ndk1`) and links
+  against the dev payload's `system/lib64` libraries (dev-only; not the
+  release AOSP/Soong build with matching target libraries, B8).
+- Produces `servicemanager`, `binder_service`, `binder_client` under
+  `.phase2-work/build-servicemanager/`, writes `provenance.txt` and
+  `SHA256SUMS`, and stages into the hardlink overlay bundle by unlinking
+  destinations first (never modifying the Phase 1 payload).
+- Local source pin remains unpublished (no remote Git configured); publishing a
+  remote fork URL and 40-hex fork revision is required under B8.
+
+### B2/B3 behavioral probe (all checks PASS)
+
+Script: `scripts/phase2/run-b2-binder-probe.sh`; log:
+`docs/phase-2/logs/b2-binder-probe.log`. Runs genuine `servicemanager` and
+genuine libbinder probe services/clients as production `andlinkd` tasks in one
+session with per-task UIDs. Verified:
+
+- servicemanager becomes context manager, stays running, sets
+  `servicemanager.ready=true` through the property ACL, and logs the non-SELinux
+  UID policy fallback;
+- service registration: system task (uid 1000) registers `andlink.test.Echo`
+  and `andlink.test.Die`; `listServices` returns `manager` and the service;
+- discovery: system UIDs 0 and 1000 and app UIDs 10000/10001 resolve services;
+- transactions: PING, string echo, WHO return correct caller UID/PID and server
+  UID 1000 for caller UIDs 0, 1000 and 10000;
+- FD passing: a `memfd_create` descriptor containing per-UID payload is
+  transferred through Binder, read by the server and echoed back with caller
+  UID;
+- death notifications: client links to death of `andlink.test.Die`, which exits
+  after 3 s; notification arrives (~3 s elapsed);
+- concurrency: 8 client threads perform 200 interleaved direct transactions and
+  service-manager lookups with zero failures;
+- authorization denial: app-profile tasks (uid 10000, 10001) get
+  `EX_SECURITY` for `listServices` and `addService`, a forged app service is
+  not registered, while app service lookup (`find`) and transactions are
+  allowed.
+
+Residual B2/B3 gaps:
+- genuine `hwservicemanager` is not adapted/built/tested yet (`hwbinder`
+  HIDL service registration and B3 closure still pending);
+- SELinux domains/contexts are absent; the fallback UID policy is coarse and
+  does not enforce per-service/per-caller Android SELinux permissions;
+- service manager task ordering/readiness is still test-script driven rather
+  than AOSP init-style;
+- build uses dev-payload libraries/toolchain (B8).
+
 ## Property service verification probe
 
 Script: `docs/phase-2/experiments/property-probe/run.sh`; log:
@@ -127,16 +251,17 @@ validation, read-only behavior, control/name errors, and boot prop seeding.
 
 ## Immediate implementation dependencies
 
-### B2/B3 - SELinux/Binder security context (highest remaining bootstrap blocker)
+### B2/B3 remaining - hwservicemanager, HIDL/Binder policy
 
-Host has no SELinux; AOSP servicemanager/hwservicemanager require SELinux
-context handles (`selinux_status_open`, `getcon`, service context lookup)
-and Binder security contexts. Production must not use Phase 1
-`LD_PRELOAD` shims. Next: evaluate kernel Binder LSM/secctx support with a
-Bionic probe and, if absent, produce a minimal pinned AOSP
-`libbinder`/`libhidlbase` adaptation plus explicit service/caller policy with
-negative authorization tests. The property ACL model above is a separate
-default-deny enforcement layer for property writes, not a SELinux substitute.
+Genuine `servicemanager` now runs through production `andlinkd` via the
+pinned `frameworks/native` patch series and the B2/B3 behavioral probe passes
+(above). Remaining: adapt/build/test genuine `hwservicemanager` from the
+pinned `android-17.0.0_r2` source (`system/hwservicemanager`, HIDL
+`manager@1.2`/`token@1.0` generated headers, SELinux/context-manager
+fallback on `/dev/hwbinder`), then exercise HIDL service registration and
+lookup through production `andlinkd`. After that, tighten per-service/caller
+authorization beyond the coarse UID policy (B11), document SELinux divergence,
+and wire boot ordering/readiness. No Phase 1 `LD_PRELOAD` shim is used.
 
 ### B4 remaining - init/service lifecycle and APEX readiness
 
