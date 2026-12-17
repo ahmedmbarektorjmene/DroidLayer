@@ -188,6 +188,41 @@ Not covered / dev-only limitations:
 - no init-style service ordering: tasks wait for hwservicemanager/readiness
   via probe behavior/properties.
 
+## 2f. B1 SwiftShader ICD build verification (L3 partial)
+
+Commands:
+
+    scripts/phase2/build-swiftshader.sh --stage
+    { scripts/phase2/build-swiftshader.sh --stage; echo EXIT=$?; } > docs/phase-2/logs/swiftshader-build.log 2>&1
+
+Formal log: `docs/phase-2/logs/swiftshader-build.log`.
+Patch: `android/patches/external-swiftshader/0001-cmake-android-bionic-build.patch`.
+Script: `scripts/phase2/build-swiftshader.sh`.
+
+What the build verifies:
+- shallow fetch of locked `android-17.0.0_r2` source commit
+  `f9352b434124feae657abb9bd59ff81223ece1ef` (tag object `612a16b...`) and
+  pinned helper commits (`frameworks/native`, `system/core`,
+  `hardware/libhardware`) listed in `android/upstream.lock.toml`;
+- `git apply --check` and exact patched tree
+  `a0c3de6c386f7f0401b0090354f22cb4b9fdfe20`, patch-series and patched-diff
+  SHA-256 `54862dec6ef3d7913e052d55e09bd3669370646e65b741bfdcc6e2a364c58f92`;
+- NDK r30 cross-compile of `vulkan.pastel.so`; links payload
+  `libnativewindow`/`libsync` for platform-internal symbols;
+- output SHA-256
+  `297b7c1efb2569e655f8a2cfc1e5f7924faab0044933991a902903a755ebb412`
+  reproduced identically by clean runs run3/run4; provenance in
+  `.phase2-work/build-swiftshader/{provenance.txt,SHA256SUMS}`;
+  staged into overlay system/vendor `lib64/hw/`.
+
+Not covered / dev-only limitations:
+- dev-only NDK build against dev payload libs and host cmake/ninja; unpublished
+  local patch series (B8);
+- the earlier manual artifact's byte difference is documented, not resolved;
+- this only verifies ICD packaging/ABI and existing probes; no graphics
+  allocator/mapper/composer HAL or SurfaceFlinger/DisplayManager acceptance yet
+  (B1).
+
 ## 3. Milestone 1 end-to-end acceptance (L2)
 
 ### Preconditions
@@ -360,6 +395,12 @@ test names; each must produce reproducible logs/evidence):
   UID denial/app device denial) through production `andlinkd`; SELinux
   domains, secctx-requesting Binder services and finer per-service Binder/HIDL
   ACLs remain open, so B2/B3 are PARTIAL.
+- **B1 SwiftShader ICD packaging: PASS (dev-only build/probe partial)** with
+  reproducible pinned-source `vulkan.pastel.so` (identical clean runs);
+  framework `libvulkan` selection and direct ICD creation pass. B1 remains
+  OPEN: with real service managers ANGLE aborts on emulator mapper's absent
+  `/dev/goldfish_address_space`; no host allocator/mapper/composer HAL,
+  SurfaceFlinger/DisplayManager, frames or pixel validation.
 - **Phase 2 complete / Android apps run as native Wayland windows: NOT YET.**
   Blockers B1-B5, B7-B13 remain open/partial as documented in
   [blockers.md](blockers.md); M2-M8 are not implemented.

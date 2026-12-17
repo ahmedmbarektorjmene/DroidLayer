@@ -8,7 +8,7 @@ B1 remains the critical technical blocker for framework boot and app windows.
 
 | ID | Blocker | Severity | Phase 2 status | Milestone |
 |---|---|---|---|---|
-| **B1** | Host-compatible graphics stack for SurfaceFlinger/DisplayManager | **Critical** | **OPEN**; production probes reproduce EGL/ANGLE failure; SwiftShader ICD locally built/selectable but ANGLE waits on allocator service; no allocator/composer HAL, SF/DisplayManager or frames yet | M3 (critical path) |
+| **B1** | Host-compatible graphics stack for SurfaceFlinger/DisplayManager | **Critical** | **OPEN**; production probes reproduce EGL/ANGLE failure; reproducible SwiftShader ICD built/selectable; with real servicemanager/hwservicemanager ANGLE now fails on emulator mapper's absent goldfish device; no host allocator/composer HAL, SF/DisplayManager or frames yet | M3 (critical path) |
 | **B2** | No host SELinux; AOSP property/service secctx absent | High | **PARTIAL**; property ACLs + genuine servicemanager/hwservicemanager via pinned UID-policy patches verified; SELinux domains and finer per-service policy remain | M2/M7 |
 | **B3** | Rust kernel Binder lacks LSM secctx; AOSP aspect path | High | **PARTIAL**; servicemanager legacy context-manager Binder probe and hwservicemanager legacy `/dev/hwbinder` HIDL probe PASS; secctx-requesting services remain | M2/M7 |
 | **B4** | Real init/property service not in production | High | **PARTIAL**; production property service implemented and verified with genuine getprop/setprop and hwservicemanager write; init/service lifecycle and APEX readiness remain | M2 |
@@ -41,21 +41,30 @@ B1 remains the critical technical blocker for framework boot and app windows.
   goldfish/gfxstream `vulkan.ranchu.so` is shipped. Reproducible scripts/logs:
   `docs/phase-2/experiments/b1-egl-probe/`, `docs/phase-2/logs/b1-{egl,angle}-probe.log`,
   `docs/phase-2/graphics.md`.
-- **Phase 2 SwiftShader results (2026-12-16):** locally built Bionic x86_64
-  SwiftShader ICD from pinned AOSP `external/swiftshader` commit
-  `612a16bff02042e51d6bb154dfd4107d43ed876f` with NDK r30. Direct ICD probe
-  succeeds (instance/device/queue). With production property service
-  `[session] boot_properties` setting `ro.hardware.vulkan=pastel`, genuine
-  framework `libvulkan.so` enumerates `SwiftShader Device (Subzero)`. Direct
-  ANGLE `eglInitialize` now blocks in `android::waitForAllocator()` ->
-  `AServiceManager_isDeclared()` waiting for the graphics allocator service
-  through the service manager (host gdb backtrace). Logs:
-  `docs/phase-2/logs/b1-{vulkan-probe-swiftshader,swiftshader-icd-probe,angle-swiftshader-wait-allocator}.log`.
-  B1 remains OPEN: although genuine `servicemanager` and
-  `hwservicemanager` now run (B2/B3 partial), there is no
-  allocator/composer HAL (B7) and no
-  SurfaceFlinger/DisplayManager/frame/pixel validation, and SwiftShader build is
-  not yet packaged reproducibly (B8).
+- **Phase 2 SwiftShader results (2026-12-16/17):** Bionic x86_64
+  SwiftShader ICD built from pinned AOSP `external/swiftshader`
+  (`android-17.0.0_r2` tag object
+  `612a16bff02042e51d6bb154dfd4107d43ed876f`, source commit
+  `f9352b434124feae657abb9bd59ff81223ece1ef`) with NDK r30. Packaging is now
+  reproducible: `scripts/phase2/build-swiftshader.sh [--stage]` verifies
+  patched tree `a0c3de6c386f7f0401b0090354f22cb4b9fdfe20`, patch/diff SHA-256
+  `54862dec6ef3d7913e052d55e09bd3669370646e65b741bfdcc6e2a364c58f92`,
+  and two clean runs produced byte-identical SHA-256
+  `297b7c1efb2569e655f8a2cfc1e5f7924faab0044933991a902903a755ebb412`
+  (dev-only NDK build, B8). Direct ICD probe succeeds (instance/device/queue).
+  With production property service `[session] boot_properties` setting
+  `ro.hardware.vulkan=pastel`, genuine framework `libvulkan.so` enumerates
+  `SwiftShader Device (Subzero)`. Direct ANGLE `eglInitialize` initially
+  blocked in `android::waitForAllocator()` -> `AServiceManager_isDeclared()`
+  (host gdb backtrace, log
+  `b1-angle-swiftshader-wait-allocator.log`). With genuine servicemanager +
+  hwservicemanager now running, retest resolves allocator and composer VINTF
+  names and then aborts in `GoldfishAddressSpaceHostMemoryAllocator` trying
+  to open absent `/dev/goldfish_address_space` from payload emulator mapper
+  `mapper.ranchu.so` (log `b1-angle-services-allocator.log`). Logs:
+  `docs/phase-2/logs/b1-{vulkan-probe-swiftshader,swiftshader-icd-probe,angle-swiftshader-wait-allocator,angle-services-allocator}.log`.
+  B1 remains OPEN: there is no host-compatible allocator/mapper/composer HAL
+  (B7) and no SurfaceFlinger/DisplayManager/frame/pixel validation.
 - **Next step (M3):** finish `hwservicemanager` + real graphics allocator/composer
   HAL closure; then run genuine SurfaceFlinger through the production runtime. Exit criteria: SurfaceFlinger registers AIDL
   service and stays alive; DisplayManagerService/system_server get past the
@@ -260,11 +269,12 @@ B1 remains the critical technical blocker for framework boot and app windows.
   `hwservicemanager` + HIDL probe
   (`scripts/phase2/build-hwservicemanager.sh`: shallow-fetch locked commits,
   ordered patches, verified tree hashes, locally built pinned-source host
-  `hidl-gen`, SHA-256 provenance). Both are dev-only builds linking against
-  dev-payload libraries/toolchains (and host OpenSSL/jsoncpp/bison/flex for
-  `hidl-gen`); a remote fork URL/revision is unpublished (no remote
-  configured). Repackaging of the locally built SwiftShader ICD is still
-  pending.
+  `hidl-gen`, SHA-256 provenance) and the Bionic SwiftShader Vulkan ICD
+  (`scripts/phase2/build-swiftshader.sh`: pinned `external/swiftshader`
+  source, verified patch series, two identical clean builds, SHA-256
+  provenance). These are dev-only builds linking against dev-payload
+  libraries/toolchains (and host OpenSSL/jsoncpp/bison/flex/cmake/ninja for
+  tooling); a remote fork URL/revision is unpublished (no remote configured).
 - **Next step (M8):** provision remote AOSP build server/CI, pinned source
   checkout + minimal closure, pinned toolchain image, publish the minimal
   `frameworks/native` fork with URL/40-hex revision, runtime bundle staging

@@ -62,11 +62,29 @@ boundary. A Bionic-target renderer/ICD must be built for the Android closure
 ## Phase 2 update: SwiftShader built and selected by framework libvulkan
 
 The Bionic x86_64 SwiftShader ICD (`vulkan.pastel.so`, AOSP
-`external/swiftshader` commit `612a16bff02042e51d6bb154dfd4107d43ed876f`) was
-built locally with NDK r30 and staged in the dev payload under
-`/system/lib64/hw/` and `/vendor/lib64/hw/` (packaging into a reproducible
-pinned patch/build script under `android/`/`scripts/phase2` is still pending,
-B8).
+`external/swiftshader` `android-17.0.0_r2`: annotated tag object
+`612a16bff02042e51d6bb154dfd4107d43ed876f`, peeled source commit
+`f9352b434124feae657abb9bd59ff81223ece1ef`) is built by
+`scripts/phase2/build-swiftshader.sh [--stage]` from the locked commit and the
+ordered patch `android/patches/external-swiftshader/0001-cmake-android-bionic-build.patch`.
+The script verifies the patched Git tree
+`a0c3de6c386f7f0401b0090354f22cb4b9fdfe20`, patch-series and patched-diff
+SHA-256 `54862dec6ef3d7913e052d55e09bd3669370646e65b741bfdcc6e2a364c58f92`,
+builds with NDK r30/CMake/ninja, links against the pinned payload
+`libnativewindow`/`libsync` for platform-internal symbols, and writes
+provenance/SHA-256 into `.phase2-work/build-swiftshader/`. Two clean runs
+(run3/run4) produced byte-identical output, SHA-256
+`297b7c1efb2569e655f8a2cfc1e5f7924faab0044933991a902903a755ebb412`
+(122,492,752 bytes, BuildID `e3bfedfbf0f2f04a29297f7809de682b452eb964`),
+staged in the dev overlay under `/system/lib64/hw/` and `/vendor/lib64/hw/`.
+An earlier manual build artifact (SHA-256
+`6e8b544fe88b1c0d8b782e79a49b7826cba345e165bab1cd9f98a39ac59579e8`,
+BuildID `d1896b1e4cbec7fc87a15aae1d9b7ce1f36c96d4`, 880 bytes larger) had the
+same SONAME, NEEDED libraries and required exported/versioned-undefined
+symbols; the cause of the byte difference was not fully identified and the
+script-built artifact is the reproducible one. Build log:
+`docs/phase-2/logs/swiftshader-build.log`. This is a dev-only NDK build
+(blocker B8), not the release AOSP/Soong build.
 
 Two production-runtime probes now pass/record the next gate:
 
@@ -85,11 +103,18 @@ Two production-runtime probes now pass/record the next gate:
   the graphics allocator service through the service manager. A host gdb
   backtrace confirms the main thread is in `WaitForProperty`/Binder service
   manager initialization while SwiftShader worker threads are idle. Log:
-  `docs/phase-2/logs/b1-angle-swiftshader-wait-allocator.log`.
-  This is expected: B2/B3 (genuine servicemanager/Binder) and B7 (allocator
-  HAL/service) are not bootstrapped yet. It also shows the next concrete
-  dependency chain for SF/DisplayManager graphics: servicemanager ->
-  graphics allocator HAL -> ANGLE/SF.
+  `docs/phase-2/logs/b1-angle-swiftshader-wait-allocator.log`. With the
+  production servicemanager + hwservicemanager now running, a later retest
+  gets past `waitForAllocator` (servicemanager resolves
+  `android.hardware.graphics.allocator.IAllocator/default` and
+  `android.hardware.graphics.composer3.IComposer/default` in the device VINTF
+  manifest) and then aborts in `GoldfishAddressSpaceHostMemoryAllocator`
+  trying to open the absent `/dev/goldfish_address_space` used by the payload
+  emulator mapper `mapper.ranchu.so` (log:
+  `docs/phase-2/logs/b1-angle-services-allocator.log`). This confirms the next
+  concrete dependency chain for SF/DisplayManager graphics: genuine
+  servicemanager/hwservicemanager (running) -> host-compatible graphics
+  allocator/mapper/composer HAL -> ANGLE/SF.
 
 Configured `[session] boot_properties` (validated name/value/type, trusted
 seed before tasks, control properties rejected) is the production mechanism
@@ -104,8 +129,9 @@ No fake SurfaceFlinger/DisplayManager/composer/allocator is used.
    the NDK/AOSP toolchain, and install it under the appropriate
    `/vendor/lib64/hw/vulkan.<tag>.so` / EGL driver path. ANGLE or Mesa EGL then
    gives SurfaceFlinger/RenderEngine a valid EGLConfig and GLES context.
-   SwiftShader is now built locally (see update above); reproducible patch/build
-   packaging and the remaining allocator/composer HAL are still pending (B8/B1).
+   SwiftShader is built reproducibly from the pinned patch series (see update
+   above); the host-compatible allocator/mapper/composer HAL is still pending
+   (B1/B7).
 2. **Real allocator/composer HAL for the host:** replace the emulator
    minigbm/ranchu composer dependency with a genuine Android HAL implementation
    for our runtime: AIDL `IAllocator` + gralloc4 mapper backed by memfd/shared

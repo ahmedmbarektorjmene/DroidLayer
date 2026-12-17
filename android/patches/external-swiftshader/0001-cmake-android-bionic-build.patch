@@ -1,0 +1,119 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 0ef4a68..6185ae1 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -33,7 +33,7 @@ if(CMAKE_SYSTEM_NAME MATCHES "Linux")
+     set(LINUX TRUE)
+ elseif(CMAKE_SYSTEM_NAME MATCHES "Android")
+     set(ANDROID TRUE)
+-    set(CMAKE_CXX_FLAGS "-DANDROID_NDK_BUILD")
++    set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -DANDROID_NDK_BUILD")
+ elseif(WIN32)
+ elseif(APPLE)
+ elseif(FUCHSIA)
+@@ -339,10 +339,12 @@ macro(set_shared_library_export_map TARGET DIR)
+         if(NOT SWIFTSHADER_MSAN AND NOT SWIFTSHADER_ASAN AND NOT SWIFTSHADER_TSAN AND NOT SWIFTSHADER_UBSAN)
+             set_property(TARGET ${TARGET} APPEND_STRING PROPERTY LINK_FLAGS " -Wl,-undefined,error")
+         endif()
+-    elseif(LINUX OR FUCHSIA)
++    elseif(LINUX OR FUCHSIA OR ANDROID)
+         # NOTE: The Fuchsia linker script is needed to export the vk_icdInitializeConnectToServiceCallback
+         # entry point (a private implementation detail betwen the Fuchsia Vulkan loader and the ICD).
+-        if ((FUCHSIA) AND ("${TARGET}" STREQUAL "vk_swiftshader"))
++        if(ANDROID)
++          set(LINKER_VERSION_SCRIPT "android_vk_swiftshader.lds")
++        elseif ((FUCHSIA) AND ("${TARGET}" STREQUAL "vk_swiftshader"))
+           set(LINKER_VERSION_SCRIPT "fuchsia_vk_swiftshader.lds")
+         else()
+           set(LINKER_VERSION_SCRIPT "${TARGET}.lds")
+@@ -785,6 +787,8 @@ elseif(LINUX)
+         list(APPEND OS_LIBS "${D2D}")
+         include_directories(${D2D_INCLUDE_DIR}/libdrm)
+     endif()
++elseif(ANDROID)
++    set(OS_LIBS nativewindow sync log dl)
+ elseif(FUCHSIA)
+     set(OS_LIBS zircon)
+ elseif(APPLE)
+@@ -854,10 +858,27 @@ elseif(APPLE)
+     target_compile_definitions(vk_base INTERFACE "VK_USE_PLATFORM_METAL_EXT")
+ elseif(FUCHSIA)
+     target_compile_definitions(vk_base INTERFACE "VK_USE_PLATFORM_FUCHSIA")
++elseif(ANDROID)
++    target_compile_definitions(vk_base INTERFACE "VK_USE_PLATFORM_ANDROID_KHR")
+ else()
+     message(FATAL_ERROR "Platform does not support Vulkan yet")
+ endif()
+ 
++if(ANDROID)
++    target_compile_definitions(vk_base INTERFACE
++        "_GNU_SOURCE"
++        "__STDC_LIMIT_MACROS"
++        "__STDC_CONSTANT_MACROS"
++        "__STDC_FORMAT_MACROS"
++        "SWIFTSHADER_EXTERNAL_MEMORY_ANDROID_HARDWARE_BUFFER"
++        "SWIFTSHADER_ENABLE_ASTC"
++        "SWIFTSHADER_DEVICE_MEMORY_REPORT"
++    )
++    if(SWIFTSHADER_ANDROID_PLATFORM_INCLUDES)
++        target_include_directories(vk_base INTERFACE ${SWIFTSHADER_ANDROID_PLATFORM_INCLUDES})
++    endif()
++endif()
++
+ add_subdirectory(src/System) # Add vk_system target
+ add_subdirectory(src/Pipeline) # Add vk_pipeline target
+ add_subdirectory(src/WSI) # Add vk_wsi target
+diff --git a/src/Vulkan/CMakeLists.txt b/src/Vulkan/CMakeLists.txt
+index bd05b0f..342a7eb 100644
+--- a/src/Vulkan/CMakeLists.txt
++++ b/src/Vulkan/CMakeLists.txt
+@@ -106,6 +106,12 @@ if(WIN32)
+     )
+ endif()
+ 
++if(ANDROID)
++    list(APPEND VULKAN_SRC_FILES
++        VkDeviceMemoryExternalAndroid.cpp
++    )
++endif()
++
+ if(SWIFTSHADER_ENABLE_VULKAN_DEBUGGER)
+     list(APPEND VULKAN_SRC_FILES
+         Debug/Context.cpp
+@@ -165,6 +171,14 @@ set_target_properties(vk_swiftshader PROPERTIES
+     LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+ )
+ 
++if(ANDROID)
++    set_target_properties(vk_swiftshader PROPERTIES
++        PREFIX ""
++        OUTPUT_NAME "vulkan.pastel"
++    )
++    target_link_options(vk_swiftshader PRIVATE "-Wl,-Bsymbolic")
++endif()
++
+ target_include_directories(vk_swiftshader
+     PRIVATE
+         ".."
+@@ -217,6 +231,8 @@ elseif(APPLE)
+     set(VULKAN_API_LIBRARY_NAME "libvulkan.dylib")
+ elseif(FUCHSIA)
+     set(VULKAN_API_LIBRARY_NAME "libvulkan.so")
++elseif(ANDROID)
++    set(VULKAN_API_LIBRARY_NAME "vulkan.pastel.so")
+ else()
+     message(FATAL_ERROR "Platform does not support Vulkan yet")
+ endif()
+diff --git a/third_party/llvm-subzero/CMakeLists.txt b/third_party/llvm-subzero/CMakeLists.txt
+index 15dc6c1..d47b697 100644
+--- a/third_party/llvm-subzero/CMakeLists.txt
++++ b/third_party/llvm-subzero/CMakeLists.txt
+@@ -202,6 +202,8 @@ if(WIN32)
+     set(LLVM_SUBZERO_PLATFORM_INCLUDE_DIR "build/Windows/include")
+ elseif(LINUX)
+     set(LLVM_SUBZERO_PLATFORM_INCLUDE_DIR "build/Linux/include")
++elseif(ANDROID)
++    set(LLVM_SUBZERO_PLATFORM_INCLUDE_DIR "build/Android/include")
+ elseif(APPLE)
+     set(LLVM_SUBZERO_PLATFORM_INCLUDE_DIR "build/MacOS/include")
+ endif()

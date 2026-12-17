@@ -309,3 +309,57 @@ activation remain open; no allocator/composer HAL; no
 SurfaceFlinger/DisplayManager frames; no PackageManager/installd install; no
 app launch; no Wayland window. B1 critical; B2/B3/B4(init lifecycle)/B5/B7/B8/
 B9/B10/B11/B12/B13 remain open/partial.
+
+## 2026-12-17 - Reproducible pinned-source SwiftShader ICD packaging (B1/B8 partial)
+
+### Implemented and verified
+
+- **Pinned `external/swiftshader` patch series (local, dev-only):**
+  `android/patches/external-swiftshader/0001-cmake-android-bionic-build.patch`
+  adapts the upstream CMake build for Android/Bionic x86_64 (Android platform
+  branch, `VK_USE_PLATFORM_ANDROID_KHR`, AHB external memory, ASTC/device
+  memory report defines, `libnativewindow/libsync/liblog/libdl` link libs,
+  `-Wl,-Bsymbolic`, Android version script, `vulkan.pastel.so` output,
+  Subzero Android include path). `android/upstream.lock.toml` records
+  upstream `android-17.0.0_r2` (tag object
+  `612a16bff02042e51d6bb154dfd4107d43ed876f`, source commit
+  `f9352b434124feae657abb9bd59ff81223ece1ef`), patched tree
+  `a0c3de6c386f7f0401b0090354f22cb4b9fdfe20`, patch-series and patched-diff
+  SHA-256 `54862dec6ef3d7913e052d55e09bd3669370646e65b741bfdcc6e2a364c58f92`
+  and helper source pins; remote fork publication remains B8.
+- **Build automation:** `scripts/phase2/build-swiftshader.sh [--stage]`
+  shallow-fetches locked commits, applies/verifies the patch series, generates
+  deterministic `commit.h`, configures/builds with NDK r30 + CMake + ninja
+  (Subzero reactor backend, WSI none, Android hardware buffer external memory
+  enabled), links platform-internal symbols against the genuine payload
+  `libnativewindow`/`libsync`, writes provenance/SHA256SUMS and stages the
+  ICD into the dev overlay at `/system/lib64/hw/` and `/vendor/lib64/hw/`.
+  Log: `docs/phase-2/logs/swiftshader-build.log`.
+- **Reproducibility evidence:** clean runs run3 and run4 produced byte-identical
+  `vulkan.pastel.so` SHA-256
+  `297b7c1efb2569e655f8a2cfc1e5f7924faab0044933991a902903a755ebb412`
+  (122,492,752 bytes, BuildID
+  `e3bfedfbf0f2f04a29297f7809de682b452eb964`), ELF x86-64 Android 37 NDK
+  r30, SONAME `vulkan.pastel.so`, NEEDED
+  `libnativewindow/libsync/liblog/libdl/libm/libc`, exported `HMI`,
+  `vk_icdGetInstanceProcAddr`, `vk_icdNegotiateLoaderICDInterfaceVersion`,
+  versioned undefined `AHardwareBuffer_createFromHandle@LIBNATIVEWINDOW` and
+  `sync_wait`. An earlier manual artifact (SHA-256 `6e8b544f...`, BuildID
+  `d1896b1e...`) had the same required ABI/NEEDED/flags; the byte difference
+  was not fully investigated and the script-built binary is the reproducible
+  artifact.
+- **B1 retest with production service managers:** with genuine
+  servicemanager/hwservicemanager running, direct ANGLE now passes
+  `waitForAllocator` (VINTF resolves allocator/composer names) and aborts in
+  `GoldfishAddressSpaceHostMemoryAllocator` opening absent
+  `/dev/goldfish_address_space` from payload `mapper.ranchu.so`. Log:
+  `docs/phase-2/logs/b1-angle-services-allocator.log`.
+
+### Still not achieved
+
+No host-compatible graphics allocator/mapper/composer HAL, no SurfaceFlinger
+AIDL registration, no DisplayManagerService completion, no virtual display or
+frame/pixel validation, no Wayland window. SwiftShader build is a dev-only NDK
+build against SDK payload libraries with unpublished local patch series (B8).
+B1 remains critical/open; B4(init lifecycle)/B5/B7/B8/B9/B10/B11/B12/B13 remain
+open/partial.

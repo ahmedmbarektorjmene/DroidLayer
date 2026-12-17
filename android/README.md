@@ -7,15 +7,19 @@ The baseline is `android-17.0.0_r2` with AOSP manifest commit
 
 Current status:
 
-- Two minimal production forks are pinned and validated locally for the B2/B3
-  non-SELinux bootstrap:
+- Three minimal production forks are pinned and validated locally for the
+  B2/B3 non-SELinux bootstrap and B1 SwiftShader graphics path:
   - `frameworks/native` `cmds/servicemanager`, with three ordered patches
     under `android/patches/frameworks-native/`; built by
     `scripts/phase2/build-servicemanager.sh`.
   - `system/hwservicemanager`, with one ordered patch under
     `android/patches/system-hwservicemanager/`; built by
     `scripts/phase2/build-hwservicemanager.sh`.
-  Both scripts fetch the locked upstream commits, apply the series, verify the
+  - `external/swiftshader`, with one ordered patch under
+    `android/patches/external-swiftshader/`; built by
+    `scripts/phase2/build-swiftshader.sh` (Bionic x86_64 Vulkan ICD
+    `vulkan.pastel.so`).
+  These scripts fetch the locked upstream commits, apply the series, verify the
   resulting tree hash, build against the dev payload libs with a locally built
   host `hidl-gen` where needed (dev-only, B8) and record patch/binary SHA-256
   provenance. No remote fork URL/revision exists yet because no remote is
