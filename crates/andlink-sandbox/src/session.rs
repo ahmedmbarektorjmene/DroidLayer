@@ -825,7 +825,13 @@ fn uid_in_map(map: &[IdMapEntry], id: u32) -> bool {
         .any(|e| id >= e.inside && id < e.inside.saturating_add(e.count))
 }
 
-fn drop_credentials(uid: u32, gid: u32) -> Result<(), String> {
+fn drop_credentials(uid: u32, gid: u32, capabilities: &[u32]) -> Result<(), String> {
+    if !capabilities.is_empty() && unsafe { libc::prctl(libc::PR_SET_KEEPCAPS, 1, 0, 0, 0) } != 0 {
+        return Err(format!(
+            "PR_SET_KEEPCAPS: {}",
+            std::io::Error::last_os_error()
+        ));
+    }
     unsafe {
         if libc::setgroups(0, std::ptr::null()) != 0 {
             return Err(format!("setgroups(0): {}", std::io::Error::last_os_error()));
@@ -859,15 +865,47 @@ fn drop_credentials(uid: u32, gid: u32) -> Result<(), String> {
         version: 0x20080522,
         pid: 0,
     };
-    let data = [CapData {
+    let mut data = [CapData {
         effective: 0,
         permitted: 0,
         inheritable: 0,
     }; 2];
+    for &cap in capabilities {
+        if cap >= 64 {
+            return Err(format!("capability {cap} out of range"));
+        }
+        let bit = 1u32 << (cap % 32);
+        let word = &mut data[(cap / 32) as usize];
+        word.effective |= bit;
+        word.permitted |= bit;
+        word.inheritable |= bit;
+    }
     unsafe {
         if libc::syscall(libc::SYS_capset, &hdr as *const _, data.as_ptr()) != 0 {
             return Err(format!(
-                "capset(empty): {}",
+                "capset({} capabilities): {}",
+                capabilities.len(),
+                std::io::Error::last_os_error()
+            ));
+        }
+        for &cap in capabilities {
+            if libc::prctl(
+                libc::PR_CAP_AMBIENT,
+                libc::PR_CAP_AMBIENT_RAISE,
+                cap as libc::c_ulong,
+                0,
+                0,
+            ) != 0
+            {
+                return Err(format!(
+                    "PR_CAP_AMBIENT_RAISE({cap}): {}",
+                    std::io::Error::last_os_error()
+                ));
+            }
+        }
+        if !capabilities.is_empty() && libc::prctl(libc::PR_SET_KEEPCAPS, 0, 0, 0, 0) != 0 {
+            return Err(format!(
+                "clear PR_SET_KEEPCAPS: {}",
                 std::io::Error::last_os_error()
             ));
         }
@@ -1329,7 +1367,9 @@ fn provision_boot_data() -> Result<(), String> {
         ("/data/misc/profman", 0o770, Some(1000), Some(2000)),
         ("/data/misc/profiles", 0o771, Some(1000), Some(1000)),
         ("/data/misc/profiles/cur", 0o771, Some(1000), Some(1000)),
+        ("/data/misc/profiles/cur/0", 0o771, Some(1000), Some(1000)),
         ("/data/misc/profiles/ref", 0o771, Some(1000), Some(1000)),
+        ("/data/misc/profiles/ref/0", 0o771, Some(1000), Some(1000)),
         ("/data/resource-cache", 0o771, Some(1000), Some(1000)),
         ("/data/system", 0o771, Some(1000), Some(1000)),
         ("/data/system/environ", 0o700, Some(1000), Some(1000)),
@@ -1418,6 +1458,12 @@ fn spawn_task(
                     task.id
                 ));
             }
+            if !task.capabilities.is_empty() {
+                return Err(format!(
+                    "app task {} must not declare capabilities",
+                    task.id
+                ));
+            }
             if !uid_in_map(&spec.uid_map, u) || !uid_in_map(&spec.gid_map, g) {
                 return Err(format!(
                     "app task {} uid/gid {}:{} not in session id maps",
@@ -1451,6 +1497,15 @@ fn spawn_task(
             }
         }
     }
+
+    let mut capability_bits = Vec::with_capacity(task.capabilities.len());
+    for name in &task.capabilities {
+        let cap = crate::parse_capability(name)
+            .ok_or_else(|| format!("task {} has invalid capability {name:?}", task.id))?;
+        capability_bits.push(cap);
+    }
+    capability_bits.sort_unstable();
+    capability_bits.dedup();
 
     let c_prog = CString::new(task.program.as_str()).map_err(|_| "program contains NUL")?;
     let mut argv_c: Vec<CString> = Vec::with_capacity(task.args.len() + 1);
@@ -1530,14 +1585,14 @@ fn spawn_task(
             if let Err(e) = apply_landlock_app(u) {
                 fail_child(&format!("landlock failed: {e}"));
             }
-            if let Err(e) = drop_credentials(u, g) {
+            if let Err(e) = drop_credentials(u, g, &[]) {
                 fail_child(&format!("drop credentials failed: {e}"));
             }
             if let Err(e) = apply_seccomp_app() {
                 fail_child(&format!("seccomp failed: {e}"));
             }
         } else if let (Some(u), Some(g)) = (uid, gid) {
-            if let Err(e) = drop_credentials(u, g) {
+            if let Err(e) = drop_credentials(u, g, &capability_bits) {
                 fail_child(&format!("drop credentials failed: {e}"));
             }
         }

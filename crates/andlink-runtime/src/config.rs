@@ -109,6 +109,8 @@ pub struct TaskConfig {
     #[serde(default)]
     pub property_permissions: Vec<String>,
     #[serde(default)]
+    pub capabilities: Vec<String>,
+    #[serde(default)]
     pub sockets: Vec<andlink_sandbox::ServiceSocketSpec>,
     #[serde(default)]
     pub stdio: andlink_sandbox::StdioMode,
@@ -253,6 +255,14 @@ impl ResolvedConfig {
                     ));
                 }
             }
+            for capability in &t.capabilities {
+                if andlink_sandbox::parse_capability(capability).is_none() {
+                    return Err(format!(
+                        "task {} has invalid capability {capability:?}",
+                        t.id
+                    ));
+                }
+            }
             if t.sockets.len() > 32 {
                 return Err(format!("task {} declares too many sockets", t.id));
             }
@@ -308,6 +318,9 @@ impl ResolvedConfig {
                             "app task {} must not declare property_permissions",
                             t.id
                         ));
+                    }
+                    if !t.capabilities.is_empty() {
+                        return Err(format!("app task {} must not declare capabilities", t.id));
                     }
                 }
                 Profile::System => {
@@ -429,6 +442,10 @@ restart_backoff_ms = 200
             ("version = 1\n[paths]\nbundle = \"b\"\n[[tasks]]\nid = \"a\"\nprogram = \"/system/bin/sh\"\nprofile = \"system\"\nproperty_permissions = [\"*\"]\n", "invalid property_permissions"),
             // app tasks may not request property writes
             ("version = 1\n[paths]\nbundle = \"b\"\n[[tasks]]\nid = \"a\"\nprogram = \"/system/bin/sh\"\nprofile = \"app\"\nuid = 10001\ngid = 10001\nproperty_permissions = [\"test.*\"]\n", "must not declare property_permissions"),
+            // app tasks may not request capabilities
+            ("version = 1\n[paths]\nbundle = \"b\"\n[[tasks]]\nid = \"a\"\nprogram = \"/system/bin/sh\"\nprofile = \"app\"\nuid = 10001\ngid = 10001\ncapabilities = [\"SYS_NICE\"]\n", "must not declare capabilities"),
+            // unknown capability name
+            ("version = 1\n[paths]\nbundle = \"b\"\n[[tasks]]\nid = \"a\"\nprogram = \"/system/bin/sh\"\nprofile = \"system\"\ncapabilities = [\"NOT_A_CAP\"]\n", "invalid capability"),
         ];
         for (idx, (text, needle)) in cases.iter().enumerate() {
             let p = dir.join(format!("bad-{idx}.toml"));
@@ -455,6 +472,7 @@ restart_backoff_ms = 200
             uid: None,
             gid: None,
             property_permissions: vec!["test.*".into(), "ro.test.value".into()],
+            capabilities: vec!["SYS_NICE".into()],
             sockets: Vec::new(),
             stdio: andlink_sandbox::StdioMode::Inherit,
             restart: RestartPolicy::Never,
@@ -475,6 +493,7 @@ restart_backoff_ms = 200
             cfg.tasks[0].property_permissions,
             vec!["test.*".to_string(), "ro.test.value".to_string()]
         );
+        assert_eq!(cfg.tasks[0].capabilities, vec!["SYS_NICE".to_string()]);
         let _ = fs::remove_dir_all(dir);
     }
 }
@@ -524,6 +543,15 @@ pub fn render_initial_config(bundle: &Path, tasks: &[TaskConfig]) -> String {
                 .collect::<Vec<_>>()
                 .join(", ");
             out.push_str(&format!("property_permissions = [{perms}]\n"));
+        }
+        if !t.capabilities.is_empty() {
+            let caps = t
+                .capabilities
+                .iter()
+                .map(|c| format!("{c:?}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            out.push_str(&format!("capabilities = [{caps}]\n"));
         }
         let restart = match t.restart {
             RestartPolicy::Never => "never",

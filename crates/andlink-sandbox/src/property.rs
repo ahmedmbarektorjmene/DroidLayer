@@ -1947,6 +1947,7 @@ mod tests {
             uid: None,
             gid: None,
             property_permissions: perms.iter().map(|s| s.to_string()).collect(),
+            capabilities: Vec::new(),
             sockets: Vec::new(),
             stdio: crate::StdioMode::Inherit,
         }
