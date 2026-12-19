@@ -1238,7 +1238,15 @@ impl PropertyService {
             self.log_deny(cred, task, name, "illegal property name");
             return PROP_ERROR_INVALID_NAME;
         }
-        let is_control = matches!(name, "ctl.start" | "ctl.stop" | "ctl.restart");
+        let is_control = matches!(
+            name,
+            "ctl.start"
+                | "ctl.stop"
+                | "ctl.restart"
+                | "ctl.interface_start"
+                | "ctl.interface_stop"
+                | "ctl.interface_restart"
+        );
         if (name.starts_with("ctl.") && !is_control)
             || name == "sys.powerctl"
             || name == "selinux.restorecon_recursive"
@@ -1766,6 +1774,7 @@ mod tests {
         for (name, ctx, ty) in [
             ("test.bool", 1u32, 1u32),
             ("ro.", 0u32, 0u32),
+            ("ctl.", 2u32, 2u32),
             ("", 2u32, 2u32),
         ] {
             let name_off = data.len() as u32;
@@ -1790,7 +1799,7 @@ mod tests {
             root_entry_off,
             0u32,
             0u32,
-            3u32,
+            4u32,
             prefix_array_off,
             0u32,
             0u32,
@@ -1948,6 +1957,7 @@ mod tests {
             gid: None,
             property_permissions: perms.iter().map(|s| s.to_string()).collect(),
             capabilities: Vec::new(),
+            interfaces: Vec::new(),
             sockets: Vec::new(),
             stdio: crate::StdioMode::Inherit,
         }
@@ -2005,7 +2015,13 @@ mod tests {
         let system = test_task(
             "svc",
             TaskProfile::System,
-            &["test.*", "ro.test.*", "ctl.start", "ctl.stop"],
+            &[
+                "test.*",
+                "ro.test.*",
+                "ctl.start",
+                "ctl.stop",
+                "ctl.interface_start",
+            ],
         );
         let denied = test_task("denied", TaskProfile::System, &[]);
         let app = test_task("app", TaskProfile::App, &["test.*"]);
@@ -2076,8 +2092,21 @@ mod tests {
             PROP_SUCCESS
         );
         assert_eq!(
+            request_v2(
+                &mut svc,
+                &socket,
+                &system,
+                "ctl.interface_start",
+                "aidl/artd"
+            ),
+            PROP_SUCCESS
+        );
+        assert_eq!(
             svc.take_control_requests(),
-            vec![("ctl.start".to_string(), "idmap2d".to_string())]
+            vec![
+                ("ctl.start".to_string(), "idmap2d".to_string()),
+                ("ctl.interface_start".to_string(), "aidl/artd".to_string()),
+            ]
         );
         assert_eq!(
             request_v2(&mut svc, &socket, &system, "sys.powerctl", "x"),

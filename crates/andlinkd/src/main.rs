@@ -371,6 +371,7 @@ impl Daemon {
             gid: t.cfg.gid,
             property_permissions: t.cfg.property_permissions.clone(),
             capabilities: t.cfg.capabilities.clone(),
+            interfaces: t.cfg.interfaces.clone(),
             sockets: t.cfg.sockets.clone(),
             stdio: t.cfg.stdio,
         };

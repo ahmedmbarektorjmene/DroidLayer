@@ -189,6 +189,11 @@ pub struct TaskSpec {
     /// (for example `BLOCK_SUSPEND`). Empty means no effective capabilities.
     #[serde(default)]
     pub capabilities: Vec<String>,
+    /// Init `interface aidl <name>` declarations for lazy services. Used to
+    /// resolve `ctl.interface_start`/`stop`/`restart` requests from
+    /// servicemanager. Only meaningful for system tasks.
+    #[serde(default)]
+    pub interfaces: Vec<String>,
     /// Init-style Unix sockets created for this task and inherited via
     /// ANDROID_SOCKET_<name>.
     #[serde(default)]
@@ -353,6 +358,7 @@ mod tests {
                 gid: Some(10000),
                 property_permissions: Vec::new(),
                 capabilities: vec!["BLOCK_SUSPEND".into()],
+                interfaces: Vec::new(),
                 sockets: Vec::new(),
                 stdio: StdioMode::Inherit,
             },

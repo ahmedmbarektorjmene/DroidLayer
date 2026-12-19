@@ -1402,9 +1402,10 @@ fn provision_boot_data() -> Result<(), String> {
         ("/mnt/androidwritable/0", 0o710, Some(0), Some(1016)),
         ("/mnt/expand", 0o755, None, None),
         ("/metadata", 0o755, None, None),
-        ("/metadata/aconfig", 0o755, None, None),
-        ("/metadata/aconfig/maps", 0o755, None, None),
-        ("/metadata/aconfig/boot", 0o755, None, None),
+        ("/metadata/aconfig", 0o775, Some(0), Some(1000)),
+        ("/metadata/aconfig/flags", 0o770, Some(0), Some(1000)),
+        ("/metadata/aconfig/maps", 0o775, Some(0), Some(1000)),
+        ("/metadata/aconfig/boot", 0o775, Some(0), Some(1000)),
     ] {
         fs::create_dir_all(path).map_err(|e| format!("create {path}: {e}"))?;
         fs::set_permissions(path, fs::Permissions::from_mode(mode))
@@ -1702,55 +1703,74 @@ fn handle_control_request(
     base: &BTreeMap<String, String>,
     control_fd: RawFd,
 ) {
-    if service.is_empty()
-        || service
-            .chars()
-            .any(|c| !(c.is_ascii_alphanumeric() || c == '.' || c == '_' || c == '-'))
-    {
-        eprintln!("[andlink-sandbox] {control}: invalid service name {service:?}");
-        return;
-    }
-    match control {
-        "ctl.start" | "ctl.restart" => {
-            let Some(entry) = tasks.get(service) else {
-                eprintln!("[andlink-sandbox] {control}: unknown service {service}");
+    let interface_control = matches!(
+        control,
+        "ctl.interface_start" | "ctl.interface_stop" | "ctl.interface_restart"
+    );
+    let target = if interface_control {
+        if service.is_empty()
+            || service.len() > 128
+            || service.chars().any(|c| {
+                !(c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '/' | ':' | '@'))
+            })
+        {
+            eprintln!("[andlink-sandbox] {control}: invalid interface name {service:?}");
+            return;
+        }
+        match tasks
+            .values()
+            .find(|entry| entry.spec.interfaces.iter().any(|i| i == service))
+        {
+            Some(entry) => entry.spec.id.clone(),
+            None => {
+                eprintln!("[andlink-sandbox] {control}: unknown interface {service}");
                 return;
-            };
-            if control == "ctl.restart" {
-                if entry.running {
-                    if let Some(pid) = entry.pid {
-                        unsafe { libc::kill(pid, libc::SIGTERM) };
-                    }
-                } else {
-                    let task = entry.spec.clone();
-                    if let Err(e) = spawn_task(&task, tasks, spec, base, control_fd) {
-                        eprintln!("[andlink-sandbox] {control} {service}: {e}");
-                    }
-                }
-                return;
-            }
-            if entry.running {
-                return;
-            }
-            let task = entry.spec.clone();
-            match spawn_task(&task, tasks, spec, base, control_fd) {
-                Ok(()) => eprintln!("[andlink-sandbox] {control}: started service {service}"),
-                Err(e) => eprintln!("[andlink-sandbox] {control} {service}: {e}"),
             }
         }
-        "ctl.stop" => {
-            let Some(entry) = tasks.get(service) else {
-                eprintln!("[andlink-sandbox] {control}: unknown service {service}");
-                return;
-            };
+    } else {
+        if service.is_empty()
+            || service
+                .chars()
+                .any(|c| !(c.is_ascii_alphanumeric() || c == '.' || c == '_' || c == '-'))
+        {
+            eprintln!("[andlink-sandbox] {control}: invalid service name {service:?}");
+            return;
+        }
+        if !tasks.contains_key(service) {
+            eprintln!("[andlink-sandbox] {control}: unknown service {service}");
+            return;
+        }
+        service.to_string()
+    };
+    if matches!(control, "ctl.stop" | "ctl.interface_stop") {
+        if let Some(entry) = tasks.get(&target) {
             if entry.running {
                 if let Some(pid) = entry.pid {
                     unsafe { libc::kill(pid, libc::SIGTERM) };
-                    eprintln!("[andlink-sandbox] {control}: stopping service {service}");
+                    eprintln!("[andlink-sandbox] {control}: stopping service {target}");
                 }
             }
         }
-        _ => {}
+        return;
+    }
+    let restart = matches!(control, "ctl.restart" | "ctl.interface_restart");
+    let running = tasks.get(&target).map(|e| e.running).unwrap_or(false);
+    if restart {
+        if running {
+            if let Some(pid) = tasks.get(&target).and_then(|e| e.pid) {
+                unsafe { libc::kill(pid, libc::SIGTERM) };
+            }
+            return;
+        }
+    } else if running {
+        return;
+    }
+    let Some(task) = tasks.get(&target).map(|e| e.spec.clone()) else {
+        return;
+    };
+    match spawn_task(&task, tasks, spec, base, control_fd) {
+        Ok(()) => eprintln!("[andlink-sandbox] {control}: started service {target}"),
+        Err(e) => eprintln!("[andlink-sandbox] {control} {target}: {e}"),
     }
 }
 
