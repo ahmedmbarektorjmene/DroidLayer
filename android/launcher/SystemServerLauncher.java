@@ -62,11 +62,35 @@ public final class SystemServerLauncher {
         logClass.getMethod("setWtfHandler", handlerInterface).invoke(null, handler);
     }
 
+    /**
+     * Mirror ZygoteInit.prefetchStandaloneSystemServerJars() before SystemServer
+     * starts. Standalone APEX jars must be cached here because ZygoteInit is not
+     * executing in this standalone development launch.
+     */
+    private static void prefetchStandaloneSystemServerJars() throws Exception {
+        String jars = System.getenv("STANDALONE_SYSTEMSERVER_JARS");
+        if (jars == null || jars.isEmpty()) {
+            return;
+        }
+        Class<?> factory =
+                Class.forName("com.android.internal.os.SystemServerClassLoaderFactory");
+        Method createLoader = factory.getDeclaredMethod(
+                "createClassLoader", String.class, ClassLoader.class);
+        createLoader.setAccessible(true);
+        ClassLoader parent = SystemServerLauncher.class.getClassLoader();
+        for (String jar : jars.split(":")) {
+            if (!jar.isEmpty()) {
+                createLoader.invoke(null, jar, parent);
+            }
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         System.loadLibrary("android");
         System.loadLibrary("jnigraphics");
         System.loadLibrary("perfetto_framework_jni");
         installWtfGuard();
+        prefetchStandaloneSystemServerJars();
         Class<?> server = Class.forName("com.android.server.SystemServer");
         server.getMethod("main", String[].class).invoke(null, (Object) args);
     }
