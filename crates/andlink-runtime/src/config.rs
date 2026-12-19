@@ -109,6 +109,10 @@ pub struct TaskConfig {
     #[serde(default)]
     pub property_permissions: Vec<String>,
     #[serde(default)]
+    pub sockets: Vec<andlink_sandbox::ServiceSocketSpec>,
+    #[serde(default)]
+    pub stdio: andlink_sandbox::StdioMode,
+    #[serde(default)]
     pub restart: RestartPolicy,
     #[serde(default = "default_restart_backoff_ms")]
     pub restart_backoff_ms: u64,
@@ -246,6 +250,42 @@ impl ResolvedConfig {
                     return Err(format!(
                         "task {} has invalid property_permissions pattern {pattern:?}",
                         t.id
+                    ));
+                }
+            }
+            if t.sockets.len() > 32 {
+                return Err(format!("task {} declares too many sockets", t.id));
+            }
+            let mut socket_names = std::collections::BTreeSet::new();
+            for sock in &t.sockets {
+                if sock.name.is_empty()
+                    || sock.name.len() > 64
+                    || !sock
+                        .name
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_' || c == '-')
+                {
+                    return Err(format!(
+                        "task {} has invalid socket name {:?}",
+                        t.id, sock.name
+                    ));
+                }
+                if !socket_names.insert(sock.name.clone()) {
+                    return Err(format!(
+                        "task {} has duplicate socket name {:?}",
+                        t.id, sock.name
+                    ));
+                }
+                if sock.mode > 0o777 {
+                    return Err(format!(
+                        "task {} socket {} mode must be within 0777",
+                        t.id, sock.name
+                    ));
+                }
+                if sock.uid.is_some() != sock.gid.is_some() {
+                    return Err(format!(
+                        "task {} socket {} must set both uid and gid or neither",
+                        t.id, sock.name
                     ));
                 }
             }
@@ -415,6 +455,8 @@ restart_backoff_ms = 200
             uid: None,
             gid: None,
             property_permissions: vec!["test.*".into(), "ro.test.value".into()],
+            sockets: Vec::new(),
+            stdio: andlink_sandbox::StdioMode::Inherit,
             restart: RestartPolicy::Never,
             restart_backoff_ms: 500,
         }];

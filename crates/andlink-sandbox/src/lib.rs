@@ -10,6 +10,7 @@
 //! libprocessgroup no-op, minimal init/property service) are intentionally not
 //! part of this crate.
 
+pub mod cgroup;
 pub mod property;
 pub mod session;
 
@@ -67,6 +68,55 @@ pub enum TaskProfile {
     App,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum StdioMode {
+    /// Inherit the supervisor's session log descriptors (development default).
+    #[default]
+    Inherit,
+    /// Bind stdout/stderr to /dev/null, matching init services without a
+    /// console. Required for zygote, whose descriptor table allowlist rejects
+    /// arbitrary regular files.
+    Null,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ServiceSocketType {
+    #[default]
+    Stream,
+    Seqpacket,
+    Dgram,
+    /// SOCK_DGRAM with SO_PASSCRED enabled, matching init's
+    /// "dgram+passcred" socket type (e.g. logd's /dev/socket/logdw).
+    #[serde(rename = "dgram+passcred")]
+    DgramPasscred,
+    /// SOCK_SEQPACKET with SO_PASSCRED enabled, matching init's
+    /// "seqpacket+passcred" socket type (e.g. lmkd's /dev/socket/lmkd).
+    #[serde(rename = "seqpacket+passcred")]
+    SeqpacketPasscred,
+}
+
+fn default_socket_mode() -> u32 {
+    0o660
+}
+
+/// An Android init-style service socket: the session supervisor binds the
+/// Unix socket under /dev/socket and passes the listening fd to the service in
+/// ANDROID_SOCKET_<name>, matching AOSP android_get_control_socket().
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ServiceSocketSpec {
+    pub name: String,
+    #[serde(rename = "type", default)]
+    pub socket_type: ServiceSocketType,
+    #[serde(default = "default_socket_mode")]
+    pub mode: u32,
+    #[serde(default)]
+    pub uid: Option<u32>,
+    #[serde(default)]
+    pub gid: Option<u32>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TaskSpec {
     pub id: String,
@@ -85,6 +135,12 @@ pub struct TaskSpec {
     /// trailing '*'). Empty means deny all writes. Ignored/denied for apps.
     #[serde(default)]
     pub property_permissions: Vec<String>,
+    /// Init-style Unix sockets created for this task and inherited via
+    /// ANDROID_SOCKET_<name>.
+    #[serde(default)]
+    pub sockets: Vec<ServiceSocketSpec>,
+    #[serde(default)]
+    pub stdio: StdioMode,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -242,6 +298,8 @@ mod tests {
                 uid: Some(10000),
                 gid: Some(10000),
                 property_permissions: Vec::new(),
+                sockets: Vec::new(),
+                stdio: StdioMode::Inherit,
             },
         };
         let json = serde_json::to_string(&cmd).unwrap();

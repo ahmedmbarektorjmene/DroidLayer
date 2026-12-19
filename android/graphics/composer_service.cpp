@@ -69,6 +69,7 @@
 #include <sys/eventfd.h>
 #include <unistd.h>
 #include <cstdio>
+#include <cstdlib>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -78,6 +79,20 @@
 #include <vector>
 
 namespace {
+
+static bool traceEnabled() {
+    static const bool enabled = std::getenv("ANDLINK_GRAPHICS_TRACE") != nullptr;
+    return enabled;
+}
+
+#define HAL_TRACE(...)                                    \
+    do {                                                  \
+        if (traceEnabled()) {                             \
+            fprintf(stderr, "composer: " __VA_ARGS__);    \
+            fputc('\n', stderr);                         \
+            fflush(stderr);                               \
+        }                                                 \
+    } while (0)
 
 namespace composer3 = aidl::android::hardware::graphics::composer3;
 namespace common = aidl::android::hardware::graphics::common;
@@ -212,6 +227,7 @@ public:
 
     ::ndk::ScopedAStatus createLayer(int64_t in_display, int32_t in_bufferSlotCount,
                                      int64_t* _aidl_return) override {
+        HAL_TRACE("createLayer display=%lld slots=%d", (long long)in_display, in_bufferSlotCount);
         if (!_aidl_return) return badParameter();
         std::lock_guard<std::mutex> lock(mMutex);
         DisplayState* display = findDisplayLocked(in_display);
@@ -295,6 +311,11 @@ public:
             const std::vector<DisplayCommand>& in_commands,
             std::vector<CommandResultPayload>* _aidl_return) override {
         if (!_aidl_return) return badParameter();
+        if (traceEnabled()) {
+            for (const auto& c : in_commands) {
+                HAL_TRACE("executeCommands display=%lld layers=%zu validate=%d accept=%d present=%d pov=%d", (long long)c.display, c.layers.size(), c.validateDisplay, c.acceptDisplayChanges, c.presentDisplay, c.presentOrValidateDisplay);
+            }
+        }
         _aidl_return->clear();
         std::lock_guard<std::mutex> lock(mMutex);
                 for (int32_t index = 0; index < static_cast<int32_t>(in_commands.size()); index++) {
@@ -465,6 +486,7 @@ public:
 
     ::ndk::ScopedAStatus getDisplayConfigs(int64_t in_display,
                                            std::vector<int32_t>* _aidl_return) override {
+        HAL_TRACE("getDisplayConfigs display=%lld", (long long)in_display);
         if (!_aidl_return) return badParameter();
         std::lock_guard<std::mutex> lock(mMutex);
         if (!findDisplayLocked(in_display)) {
@@ -651,6 +673,7 @@ public:
 
     ::ndk::ScopedAStatus registerCallback(
             const std::shared_ptr<IComposerCallback>& in_callback) override {
+        HAL_TRACE("registerCallback");
         if (!in_callback) return badParameter();
         {
             std::lock_guard<std::mutex> lock(mMutex);
@@ -671,6 +694,7 @@ public:
     }
 
     ::ndk::ScopedAStatus setActiveConfig(int64_t in_display, int32_t in_config) override {
+        HAL_TRACE("setActiveConfig display=%lld config=%d", (long long)in_display, in_config);
         std::lock_guard<std::mutex> lock(mMutex);
         DisplayState* display = findDisplayLocked(in_display);
         if (!display) return serviceError(IComposerClient::EX_BAD_DISPLAY);
@@ -792,6 +816,7 @@ public:
     }
 
     ::ndk::ScopedAStatus setPowerMode(int64_t in_display, PowerMode in_mode) override {
+        HAL_TRACE("setPowerMode display=%lld mode=%d", (long long)in_display, (int)in_mode);
         std::lock_guard<std::mutex> lock(mMutex);
         if (!findDisplayLocked(in_display)) {
             return serviceError(IComposerClient::EX_BAD_DISPLAY);
@@ -822,6 +847,7 @@ public:
     }
 
     ::ndk::ScopedAStatus setVsyncEnabled(int64_t in_display, bool in_enabled) override {
+        HAL_TRACE("setVsyncEnabled display=%lld enabled=%d", (long long)in_display, in_enabled);
         {
             std::lock_guard<std::mutex> lock(mMutex);
             if (!findDisplayLocked(in_display)) {
@@ -877,6 +903,7 @@ public:
     ::ndk::ScopedAStatus getDisplayConfigurations(
             int64_t in_display, int32_t in_maxFrameIntervalNs,
             std::vector<DisplayConfiguration>* _aidl_return) override {
+        HAL_TRACE("getDisplayConfigurations display=%lld", (long long)in_display);
         if (!_aidl_return) return badParameter();
         std::lock_guard<std::mutex> lock(mMutex);
         DisplayState* display = findDisplayLocked(in_display);
@@ -1102,6 +1129,7 @@ class ComposerService final : public BnComposer {
 public:
     ::ndk::ScopedAStatus createClient(
             std::shared_ptr<IComposerClient>* _aidl_return) override {
+        HAL_TRACE("createClient");
         if (!_aidl_return) {
             return ::ndk::ScopedAStatus::fromServiceSpecificError(
                     IComposerClient::EX_BAD_PARAMETER);
@@ -1113,6 +1141,7 @@ public:
 
     ::ndk::ScopedAStatus getCapabilities(
             std::vector<Capability>* _aidl_return) override {
+        HAL_TRACE("getCapabilities");
         if (!_aidl_return) {
             return ::ndk::ScopedAStatus::fromServiceSpecificError(
                     IComposerClient::EX_BAD_PARAMETER);

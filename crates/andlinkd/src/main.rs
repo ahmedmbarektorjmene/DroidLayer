@@ -370,6 +370,8 @@ impl Daemon {
             uid: t.cfg.uid,
             gid: t.cfg.gid,
             property_permissions: t.cfg.property_permissions.clone(),
+            sockets: t.cfg.sockets.clone(),
+            stdio: t.cfg.stdio,
         };
         let cmd = SessionCommand::Spawn { task };
         let id = self.tasks[idx].cfg.id.clone();

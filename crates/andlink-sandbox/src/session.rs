@@ -176,7 +176,12 @@ fn binderfs_add_device(bdir: &Path, name: &str, rootfs: &Path) -> Result<(), Str
     Ok(())
 }
 
-fn setup_mounts(spec: &SandboxSpec, rootfs: &Path, props: Option<&Path>) -> Result<(), String> {
+fn setup_mounts(
+    spec: &SandboxSpec,
+    rootfs: &Path,
+    props: Option<&Path>,
+    cgroup_root: Option<&Path>,
+) -> Result<(), String> {
     for d in [
         "system",
         "system_ext",
@@ -192,7 +197,6 @@ fn setup_mounts(spec: &SandboxSpec, rootfs: &Path, props: Option<&Path>) -> Resu
         "mnt",
         "storage",
         "sdcard",
-        "etc",
         "root",
     ] {
         fs::create_dir_all(rootfs.join(d)).map_err(|e| format!("mkdir {d}: {e}"))?;
@@ -203,6 +207,21 @@ fn setup_mounts(spec: &SandboxSpec, rootfs: &Path, props: Option<&Path>) -> Resu
     bind_mount(rootfs, &spec.bundle.vendor, "/vendor", true)?;
     bind_mount(rootfs, &spec.bundle.apex, "/apex", true)?;
     bind_mount(rootfs, &spec.bundle.linkerconfig, "/linkerconfig", true)?;
+
+    // Android rootfs layout symlinks that init establishes before services
+    // start. In particular /etc is /system/etc (cgroups.json, task profiles,
+    // media configs, etc. are only present under /system/etc in the bundle).
+    for (link, target) in [
+        ("etc", "/system/etc"),
+        ("bin", "/system/bin"),
+        ("sbin", "/system/bin"),
+    ] {
+        let p = rootfs.join(link);
+        if !p.exists() {
+            std::os::unix::fs::symlink(target, &p)
+                .map_err(|e| format!("symlink {link} -> {target}: {e}"))?;
+        }
+    }
 
     // Persistent Android /data. Per-app subdirectories are provisioned and
     // chowned by the in-namespace supervisor before each app is started.
@@ -265,6 +284,14 @@ fn setup_mounts(spec: &SandboxSpec, rootfs: &Path, props: Option<&Path>) -> Resu
         do_mount(Some(stage), &prop_dir, None, libc::MS_BIND, None)?;
     } else {
         let _ = fs::set_permissions(&prop_dir, fs::Permissions::from_mode(0o755));
+    }
+
+    // Bind the host-delegated cgroup v2 subtree at /sys/fs/cgroup so genuine
+    // Android libprocessgroup can create per-UID/process groups in the same
+    // hierarchy the session lives in.
+    if let Some(cg) = cgroup_root {
+        let cg_dir = ensure_target(rootfs, "/sys/fs/cgroup", false)?;
+        do_mount(Some(cg), &cg_dir, None, libc::MS_BIND | libc::MS_REC, None)?;
     }
     Ok(())
 }
@@ -447,6 +474,13 @@ pub fn run_session(spec: SandboxSpec, control_fd: RawFd) -> i32 {
         None => None,
     };
     let stage = StageDirs { rootfs, props };
+    let cgroup = match crate::cgroup::DelegatedCgroup::create() {
+        Ok(cg) => Some(cg),
+        Err(e) => {
+            eprintln!("andlink-sandbox: warning: {e}; continuing without delegated cgroup");
+            None
+        }
+    };
     let host_uid = unsafe { libc::getuid() };
     let host_gid = unsafe { libc::getgid() };
     let single_uid = map_is_single_self(&spec.uid_map, host_uid);
@@ -508,7 +542,12 @@ pub fn run_session(spec: SandboxSpec, control_fd: RawFd) -> i32 {
         ) {
             fail(format!("make mounts private: {e}"));
         }
-        if let Err(e) = setup_mounts(&spec, &stage.rootfs, stage.props.as_deref()) {
+        if let Err(e) = setup_mounts(
+            &spec,
+            &stage.rootfs,
+            stage.props.as_deref(),
+            cgroup.as_ref().map(|c| c.root()),
+        ) {
             fail(e);
         }
         if let Err(e) = pivot_into(&stage.rootfs) {
@@ -1152,6 +1191,194 @@ fn apply_seccomp_app() -> Result<(), String> {
     Ok(())
 }
 
+fn create_service_socket(sock: &crate::ServiceSocketSpec) -> Result<RawFd, String> {
+    let socket_type = match sock.socket_type {
+        crate::ServiceSocketType::Stream => libc::SOCK_STREAM,
+        crate::ServiceSocketType::Seqpacket | crate::ServiceSocketType::SeqpacketPasscred => {
+            libc::SOCK_SEQPACKET
+        }
+        crate::ServiceSocketType::Dgram | crate::ServiceSocketType::DgramPasscred => {
+            libc::SOCK_DGRAM
+        }
+    };
+    let fd = unsafe { libc::socket(libc::AF_UNIX, socket_type | libc::SOCK_CLOEXEC, 0) };
+    if fd < 0 {
+        return Err(format!(
+            "socket {}: {}",
+            sock.name,
+            std::io::Error::last_os_error()
+        ));
+    }
+    if matches!(
+        sock.socket_type,
+        crate::ServiceSocketType::DgramPasscred | crate::ServiceSocketType::SeqpacketPasscred
+    ) {
+        let on: libc::c_int = 1;
+        if unsafe {
+            libc::setsockopt(
+                fd,
+                libc::SOL_SOCKET,
+                libc::SO_PASSCRED,
+                &on as *const libc::c_int as *const libc::c_void,
+                std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+            )
+        } != 0
+        {
+            let e = std::io::Error::last_os_error();
+            unsafe { libc::close(fd) };
+            return Err(format!("setsockopt SO_PASSCRED {}: {e}", sock.name));
+        }
+    }
+    let path = format!("/dev/socket/{}", sock.name);
+    let cpath = match cpath(Path::new(&path)) {
+        Ok(p) => p,
+        Err(e) => {
+            unsafe { libc::close(fd) };
+            return Err(e);
+        }
+    };
+    let mut addr: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+    addr.sun_family = libc::AF_UNIX as libc::sa_family_t;
+    let bytes = path.as_bytes();
+    if bytes.len() >= addr.sun_path.len() {
+        unsafe { libc::close(fd) };
+        return Err(format!("socket path too long: {path}"));
+    }
+    for (i, b) in bytes.iter().enumerate() {
+        addr.sun_path[i] = *b as libc::c_char;
+    }
+    unsafe {
+        libc::unlink(cpath.as_ptr());
+    }
+    let addr_len =
+        (std::mem::offset_of!(libc::sockaddr_un, sun_path) + bytes.len() + 1) as libc::socklen_t;
+    let bind_rc = unsafe {
+        libc::bind(
+            fd,
+            &addr as *const libc::sockaddr_un as *const libc::sockaddr,
+            addr_len,
+        )
+    };
+    if bind_rc != 0 {
+        let e = std::io::Error::last_os_error();
+        unsafe {
+            libc::close(fd);
+        }
+        return Err(format!("bind {path}: {e}"));
+    }
+    if unsafe { libc::chmod(cpath.as_ptr(), sock.mode as libc::mode_t) } != 0 {
+        let e = std::io::Error::last_os_error();
+        unsafe {
+            libc::close(fd);
+            libc::unlink(cpath.as_ptr());
+        }
+        return Err(format!("chmod {path}: {e}"));
+    }
+    if let (Some(uid), Some(gid)) = (sock.uid, sock.gid) {
+        if unsafe { libc::chown(cpath.as_ptr(), uid, gid) } != 0 {
+            let e = std::io::Error::last_os_error();
+            unsafe {
+                libc::close(fd);
+                libc::unlink(cpath.as_ptr());
+            }
+            return Err(format!("chown {path}: {e}"));
+        }
+    }
+    if socket_type != libc::SOCK_DGRAM {
+        if unsafe { libc::listen(fd, 16) } != 0 {
+            let e = std::io::Error::last_os_error();
+            unsafe {
+                libc::close(fd);
+                libc::unlink(cpath.as_ptr());
+            }
+            return Err(format!("listen {path}: {e}"));
+        }
+    }
+    Ok(fd)
+}
+
+fn provision_boot_data() -> Result<(), String> {
+    // Directories normally created by Android init before zygote/system_server
+    // start. They are session-private under the sandboxed /data bind mount.
+    // (path, mode, uid, gid); uid/gid None keeps the invoking owner.
+    for (path, mode, uid, gid) in [
+        ("/data/dalvik-cache", 0o771, None, None),
+        ("/data/dalvik-cache/x86_64", 0o771, None, None),
+        ("/data/misc", 0o1771, Some(1000), Some(9997)),
+        ("/data/misc/installd", 0o700, None, None),
+        ("/data/misc/user", 0o771, None, None),
+        ("/data/misc/user/0", 0o750, Some(1000), Some(9997)),
+        ("/data/misc_ce", 0o551, Some(1000), Some(9997)),
+        ("/data/misc_ce/0", 0o771, Some(1000), Some(1000)),
+        ("/data/misc_ce/0/apexdata", 0o771, Some(1000), Some(1000)),
+        (
+            "/data/misc_ce/0/apexdata/com.android.permission",
+            0o700,
+            Some(1000),
+            Some(1000),
+        ),
+        ("/data/misc_de", 0o551, Some(1000), Some(9997)),
+        ("/data/misc_de/0", 0o771, Some(1000), Some(1000)),
+        ("/data/misc_de/0/apexdata", 0o771, Some(1000), Some(1000)),
+        (
+            "/data/misc_de/0/apexdata/com.android.permission",
+            0o700,
+            Some(1000),
+            Some(1000),
+        ),
+        ("/data/misc/profman", 0o770, Some(1000), Some(2000)),
+        ("/data/misc/profiles", 0o771, Some(1000), Some(1000)),
+        ("/data/misc/profiles/cur", 0o771, Some(1000), Some(1000)),
+        ("/data/misc/profiles/ref", 0o771, Some(1000), Some(1000)),
+        ("/data/resource-cache", 0o771, Some(1000), Some(1000)),
+        ("/data/system", 0o771, Some(1000), Some(1000)),
+        ("/data/system/environ", 0o700, Some(1000), Some(1000)),
+        ("/data/system/users", 0o775, Some(1000), Some(1000)),
+        ("/data/tombstones", 0o775, Some(1000), Some(1000)),
+        ("/data/anr", 0o775, Some(1000), Some(1000)),
+        ("/data/local", 0o751, None, None),
+        ("/data/local/tmp", 0o771, Some(2000), Some(2000)),
+        ("/data/user", 0o755, None, None),
+        ("/data/user/0", 0o771, Some(1000), Some(1000)),
+        ("/data/user_de", 0o755, None, None),
+        ("/data/user_de/0", 0o771, Some(1000), Some(1000)),
+        ("/data/data", 0o771, Some(1000), Some(1000)),
+        ("/data/app", 0o771, Some(1000), Some(1000)),
+        ("/data/apex", 0o755, None, None),
+        ("/data/apex/active", 0o755, None, None),
+        ("/data/apex/backup", 0o700, None, None),
+        ("/data/apex/decompressed", 0o755, None, None),
+        ("/data/apex/images", 0o755, None, None),
+        ("/data/apex/ota_reserved", 0o700, None, None),
+        ("/mnt/user", 0o755, None, None),
+        ("/mnt/user/0", 0o710, Some(2000), Some(9997)),
+        ("/mnt/user_de", 0o755, None, None),
+        ("/mnt/user_de/0", 0o710, Some(2000), Some(9997)),
+        ("/mnt/pass_through", 0o755, None, None),
+        ("/mnt/pass_through/0", 0o710, Some(0), Some(1016)),
+        ("/mnt/installer", 0o755, None, None),
+        ("/mnt/installer/0", 0o755, None, None),
+        ("/mnt/androidwritable", 0o755, None, None),
+        ("/mnt/androidwritable/0", 0o710, Some(0), Some(1016)),
+        ("/mnt/expand", 0o755, None, None),
+        ("/metadata", 0o755, None, None),
+        ("/metadata/aconfig", 0o755, None, None),
+        ("/metadata/aconfig/maps", 0o755, None, None),
+        ("/metadata/aconfig/boot", 0o755, None, None),
+    ] {
+        fs::create_dir_all(path).map_err(|e| format!("create {path}: {e}"))?;
+        fs::set_permissions(path, fs::Permissions::from_mode(mode))
+            .map_err(|e| format!("chmod {path}: {e}"))?;
+        if let (Some(u), Some(g)) = (uid, gid) {
+            let c = cpath(Path::new(path))?;
+            if unsafe { libc::chown(c.as_ptr(), u, g) } != 0 {
+                return Err(format!("chown {path}: {}", std::io::Error::last_os_error()));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn spawn_task(
     task: &TaskSpec,
     tasks: &mut HashMap<String, TaskEntry>,
@@ -1241,6 +1468,21 @@ fn spawn_task(
     for (k, v) in &task.env {
         env.insert(k.clone(), v.clone());
     }
+    let mut socket_fds: Vec<RawFd> = Vec::new();
+    for sock in &task.sockets {
+        match create_service_socket(sock) {
+            Ok(fd) => {
+                socket_fds.push(fd);
+                env.insert(format!("ANDROID_SOCKET_{}", sock.name), fd.to_string());
+            }
+            Err(e) => {
+                for fd in socket_fds.drain(..) {
+                    unsafe { libc::close(fd) };
+                }
+                return Err(e);
+            }
+        }
+    }
     let mut env_c: Vec<CString> = Vec::with_capacity(env.len());
     for (k, v) in &env {
         env_c.push(CString::new(format!("{k}={v}")).map_err(|_| "environment contains NUL")?);
@@ -1251,6 +1493,9 @@ fn spawn_task(
     let profile = task.profile;
     let pid = unsafe { libc::fork() };
     if pid < 0 {
+        for fd in socket_fds.drain(..) {
+            unsafe { libc::close(fd) };
+        }
         return Err(format!(
             "fork task {}: {}",
             task.id,
@@ -1296,12 +1541,72 @@ fn spawn_task(
                 fail_child(&format!("drop credentials failed: {e}"));
             }
         }
+        // Match init's service stdio and descriptor hygiene: stdin is
+        // /dev/null, optional null stdio detaches stdout/stderr, only the
+        // declared service sockets survive past 2, and those sockets are
+        // inherited without CLOEXEC.
+        if let Ok(devnull) = CString::new("/dev/null") {
+            let fd = unsafe { libc::open(devnull.as_ptr(), libc::O_RDWR | libc::O_CLOEXEC) };
+            if fd >= 0 {
+                unsafe {
+                    libc::dup2(fd, 0);
+                    if task.stdio == crate::StdioMode::Null {
+                        libc::dup2(fd, 1);
+                        libc::dup2(fd, 2);
+                    }
+                    if fd != 0 {
+                        libc::close(fd);
+                    }
+                }
+            }
+        }
+        let mut keep_fds = socket_fds.clone();
+        keep_fds.sort_unstable();
+        keep_fds.dedup();
+        let mut next_to_close = 3i32;
+        for &keep in &keep_fds {
+            if keep > next_to_close {
+                let rc = unsafe {
+                    libc::syscall(
+                        libc::SYS_close_range,
+                        next_to_close as libc::c_uint,
+                        (keep - 1) as libc::c_uint,
+                        0 as libc::c_uint,
+                    )
+                };
+                if rc != 0 {
+                    for fd in next_to_close..keep {
+                        unsafe { libc::close(fd) };
+                    }
+                }
+            }
+            next_to_close = keep + 1;
+        }
+        if unsafe {
+            libc::syscall(
+                libc::SYS_close_range,
+                next_to_close as libc::c_uint,
+                u32::MAX as libc::c_uint,
+                0 as libc::c_uint,
+            )
+        } != 0
+        {
+            for fd in next_to_close..4096 {
+                unsafe { libc::close(fd) };
+            }
+        }
+        for &fd in &socket_fds {
+            unsafe { libc::fcntl(fd, libc::F_SETFD, 0) };
+        }
         unsafe {
             libc::execve(c_prog.as_ptr(), argv_ptrs.as_ptr(), env_ptrs.as_ptr());
         }
         let err = std::io::Error::last_os_error();
         eprintln!("andlink-sandbox: task {} exec failed: {err}", task.id);
         unsafe { libc::_exit(127) };
+    }
+    for fd in socket_fds.drain(..) {
+        unsafe { libc::close(fd) };
     }
     tasks.insert(
         task.id.clone(),
@@ -1331,6 +1636,69 @@ fn wait_status_parts(status: i32) -> (Option<i32>, Option<i32>) {
     }
 }
 
+/// Execute an authorized init control property against session-managed tasks.
+/// Mirrors init's minimal ctl.start/ctl.stop semantics for services declared in
+/// this session (e.g. idmap2d started on demand by OverlayManagerService).
+fn handle_control_request(
+    control: &str,
+    service: &str,
+    tasks: &mut HashMap<String, TaskEntry>,
+    spec: &SandboxSpec,
+    base: &BTreeMap<String, String>,
+    control_fd: RawFd,
+) {
+    if service.is_empty()
+        || service
+            .chars()
+            .any(|c| !(c.is_ascii_alphanumeric() || c == '.' || c == '_' || c == '-'))
+    {
+        eprintln!("[andlink-sandbox] {control}: invalid service name {service:?}");
+        return;
+    }
+    match control {
+        "ctl.start" | "ctl.restart" => {
+            let Some(entry) = tasks.get(service) else {
+                eprintln!("[andlink-sandbox] {control}: unknown service {service}");
+                return;
+            };
+            if control == "ctl.restart" {
+                if entry.running {
+                    if let Some(pid) = entry.pid {
+                        unsafe { libc::kill(pid, libc::SIGTERM) };
+                    }
+                } else {
+                    let task = entry.spec.clone();
+                    if let Err(e) = spawn_task(&task, tasks, spec, base, control_fd) {
+                        eprintln!("[andlink-sandbox] {control} {service}: {e}");
+                    }
+                }
+                return;
+            }
+            if entry.running {
+                return;
+            }
+            let task = entry.spec.clone();
+            match spawn_task(&task, tasks, spec, base, control_fd) {
+                Ok(()) => eprintln!("[andlink-sandbox] {control}: started service {service}"),
+                Err(e) => eprintln!("[andlink-sandbox] {control} {service}: {e}"),
+            }
+        }
+        "ctl.stop" => {
+            let Some(entry) = tasks.get(service) else {
+                eprintln!("[andlink-sandbox] {control}: unknown service {service}");
+                return;
+            };
+            if entry.running {
+                if let Some(pid) = entry.pid {
+                    unsafe { libc::kill(pid, libc::SIGTERM) };
+                    eprintln!("[andlink-sandbox] {control}: stopping service {service}");
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
 fn run_supervisor(spec: SandboxSpec, control_fd: RawFd) -> Result<(), String> {
     if control_fd < 0 {
         return Err("invalid control fd".into());
@@ -1341,6 +1709,7 @@ fn run_supervisor(spec: SandboxSpec, control_fd: RawFd) -> Result<(), String> {
     }
     install_stop_handlers();
     let abi = query_landlock_abi();
+    provision_boot_data()?;
     let mut property = PropertyService::start(&spec.boot_properties)?;
     send_event(
         control_fd,
@@ -1441,6 +1810,13 @@ fn run_supervisor(spec: SandboxSpec, control_fd: RawFd) -> Result<(), String> {
         {
             if let Some(svc) = property.as_mut() {
                 svc.accept_pending(|pid| resolve_peer_task(pid, &tasks));
+            }
+            let control_requests = property
+                .as_mut()
+                .map(|svc| svc.take_control_requests())
+                .unwrap_or_default();
+            for (control, service) in control_requests {
+                handle_control_request(&control, &service, &mut tasks, &spec, &base, control_fd);
             }
         }
         if pr > 0 && (pfds[0].revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR)) != 0 {

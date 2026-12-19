@@ -35,6 +35,26 @@ copy_tree "$W/root/vendor" "$OUT/vendor"
 ln -sfn "$W/apexroot" "$OUT/apex"
 ln -sfn "$W/rootfs/linkerconfig" "$OUT/linkerconfig"
 ln -sfn "$W/extra/property_info" "$OUT/property_info"
+
+# The sandbox cannot mount APEX payload images (no CAP_SYS_ADMIN outside its
+# user namespace), so the prepared payload exposes the pre-extracted APEX
+# payloads under /apex. ApexManager only scans APKs reportet by apexd; because
+# apexd cannot mount in the sandbox, expose the same APEX APK directories in
+# the system app scan paths so PackageManager still parses the genuine APKs.
+expose_apex_apps() {
+  local kind src dir name rel
+  for kind in priv-app app; do
+    mkdir -p "$OUT/system/$kind"
+    for src in "$OUT"/apex/*/"$kind"/*; do
+      [ -d "$src" ] || continue
+      dir="$(basename "$src")"
+      name="${dir%%@*}"
+      rel="../../apex/${src#"$OUT"/apex/}"
+      ln -sfn "$rel" "$OUT/system/$kind/$name"
+    done
+  done
+}
+expose_apex_apps
 cat > "$OUT/manifest.toml" <<'EOM'
 schema = 1
 android_version = "17"

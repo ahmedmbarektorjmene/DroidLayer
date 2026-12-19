@@ -1014,6 +1014,9 @@ pub struct PropertyService {
     listener_path: PathBuf,
     /// Number of properties seeded by boot loading/derivation (diagnostic only).
     seeded: usize,
+    /// Authorized init control messages (ctl.start/stop/restart) queued for
+    /// the session supervisor, which owns task lifecycle just like init.
+    control_requests: Vec<(String, String)>,
 }
 
 impl PropertyService {
@@ -1095,6 +1098,7 @@ impl PropertyService {
             listener,
             listener_path,
             seeded: 0,
+            control_requests: Vec::new(),
         };
         service.seed_boot_properties(prop_files, boot_properties)?;
         eprintln!(
@@ -1116,6 +1120,12 @@ impl PropertyService {
 
     pub fn listener_fd(&self) -> RawFd {
         self.listener.as_raw_fd()
+    }
+
+    /// Drain authorized init control properties (ctl.start/stop/restart) that
+    /// the session supervisor must execute against its managed tasks.
+    pub fn take_control_requests(&mut self) -> Vec<(String, String)> {
+        std::mem::take(&mut self.control_requests)
     }
 
     pub fn accept_pending<'a, F>(&mut self, lookup: F)
@@ -1228,7 +1238,8 @@ impl PropertyService {
             self.log_deny(cred, task, name, "illegal property name");
             return PROP_ERROR_INVALID_NAME;
         }
-        if name.starts_with("ctl.")
+        let is_control = matches!(name, "ctl.start" | "ctl.stop" | "ctl.restart");
+        if (name.starts_with("ctl.") && !is_control)
             || name == "sys.powerctl"
             || name == "selinux.restorecon_recursive"
         {
@@ -1267,6 +1278,19 @@ impl PropertyService {
                 &format!("value does not match type '{}'", info.type_name),
             );
             return PROP_ERROR_INVALID_VALUE;
+        }
+        if is_control {
+            self.control_requests
+                .push((name.to_string(), value.to_string()));
+            eprintln!(
+                "[andlink-property] task={} pid={} uid={} control {}={}",
+                task.map(|t| t.id.as_str()).unwrap_or("?"),
+                cred.pid,
+                cred.uid,
+                name,
+                value
+            );
+            return PROP_SUCCESS;
         }
         let res = self.set_internal(name, value, Some(&info));
         if res == PROP_SUCCESS {
@@ -1923,6 +1947,8 @@ mod tests {
             uid: None,
             gid: None,
             property_permissions: perms.iter().map(|s| s.to_string()).collect(),
+            sockets: Vec::new(),
+            stdio: crate::StdioMode::Inherit,
         }
     }
 
@@ -1975,7 +2001,11 @@ mod tests {
                 .unwrap(),
         );
 
-        let system = test_task("svc", TaskProfile::System, &["test.*", "ro.test.*"]);
+        let system = test_task(
+            "svc",
+            TaskProfile::System,
+            &["test.*", "ro.test.*", "ctl.start", "ctl.stop"],
+        );
         let denied = test_task("denied", TaskProfile::System, &[]);
         let app = test_task("app", TaskProfile::App, &["test.*"]);
 
@@ -2037,8 +2067,16 @@ mod tests {
             PROP_ERROR_INVALID_NAME
         );
         assert_eq!(
-            request_v2(&mut svc, &socket, &system, "ctl.start", "x"),
-            PROP_ERROR_HANDLE_CONTROL_MESSAGE
+            request_v2(&mut svc, &socket, &denied, "ctl.start", "x"),
+            PROP_ERROR_PERMISSION_DENIED
+        );
+        assert_eq!(
+            request_v2(&mut svc, &socket, &system, "ctl.start", "idmap2d"),
+            PROP_SUCCESS
+        );
+        assert_eq!(
+            svc.take_control_requests(),
+            vec![("ctl.start".to_string(), "idmap2d".to_string())]
         );
         assert_eq!(
             request_v2(&mut svc, &socket, &system, "sys.powerctl", "x"),
