@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Stage a development runtime bundle view from the Android 17 payload prepared
 # by the Phase 1 reproduction scripts. The product runtime consumes a bundle
-# directory with the layout described in docs/phase-2/architecture.md; on the
+# directory with the layout described in android/graphics; on the
 # build server the pinned-source AOSP build will populate that directory
 # directly. This script only symlinks the already-extracted Phase 1 payload so
 # local Milestone 1 tests do not duplicate a 14 GB payload.
@@ -13,7 +13,7 @@ OUT="${PHASE2_BUNDLE:-$ROOT/.phase2-work/bundle}"
 
 for d in root/system/system root/system_ext root/product root/vendor apexroot rootfs/linkerconfig; do
   if [ ! -e "$W/$d" ]; then
-    echo "stage-dev-bundle: missing $W/$d; run experiments/phase1/scripts/prepare-payload.sh first" >&2
+    echo "stage-dev-bundle: missing $W/$d; run scripts/prepare-payload.sh first" >&2
     exit 1
   fi
 done

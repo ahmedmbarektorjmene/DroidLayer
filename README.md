@@ -2,36 +2,38 @@
 
 A Linux desktop runtime that executes genuine Android 17 applications as native
 Wayland windows, using the approved two-domain architecture: a glibc Rust host
-runtime and an unmodified Android-target (Bionic/linker/ART/AOSP) runtime bundle
-supervised by it.
+runtime and an Android-target (Bionic/linker/ART/AOSP) runtime bundle supervised
+by it.
 
-See [docs/phase-0/report.md](docs/phase-0/report.md) for the architecture and
-[docs/phase-2/architecture.md](docs/phase-2/architecture.md) for the Phase 2
-production design.
+## Current status
 
-## Current status (2026-12-16)
-
-- **Phase 0:** architecture and AOSP 17 project survey complete.
-- **Phase 1:** feasibility experiments A, B, C, E, F passed; **D (framework boot)
-  did not pass** because SurfaceFlinger cannot initialize its graphics stack on
-  the host (blocker B1). Experiment logs and shims are isolated under
-  `experiments/phase1/` and `docs/phase-1/`.
-- **Phase 2 Milestone 1:** production host runtime foundation implemented and
-  tested: `andlink-sandbox`, `andlink-runtime`, `andlinkd` and
-  `andlink`, covering config/doctor, shared session user/mount/PID namespace,
-  binderfs, multi-UID app tasks, Landlock, baseline seccomp, persistent `/data`,
-  control socket, restart policy, single-instance lock and graceful shutdown.
-- **Phase 2 APK preflight (partial M4):** host-side `andlink apk inspect/check`
+- **Host runtime foundation:** `crates/` implements the production host runtime
+  (`andlink-sandbox`, `andlink-runtime`, `andlinkd`, `andlink`): config/doctor,
+  shared session user/mount/PID namespace, binderfs, multi-UID app tasks,
+  Landlock, baseline seccomp, persistent `/data`, control socket, restart
+  policy, single-instance lock and graceful shutdown.
+- **Android properties/ServiceManager:** genuine property service (Rust,
+  `/dev/__properties__`, property_info, task ACLs), genuine AOSP 17
+  servicemanager and hwservicemanager (pinned forks/patches under `android/`)
+  are built and individually probed.
+- **Graphics HAL (B1):** host-backed `IAllocator/default`, mapper
+  `mapper.andlink.so` and `IComposer/default` (composer3 V5) live in
+  `android/graphics/` and are built by `scripts/build-graphics-hal.sh`.
+  The graphics HAL probe passes allocator/mapper allocation+import+lock+pixel
+  checks and composer capability/client/callback/configuration/validate/
+  accept/present/vsync/virtual-display checks against the development payload.
+- **SwiftShader:** genuine Bionic x86_64 SwiftShader Vulkan ICD built
+  reproducibly from pinned source and staged into the development bundle.
+- **APK preflight (partial M4):** host-side `andlink apk inspect/check`
   validates ZIP/manifest metadata, signature scheme presence, x86_64 ABI policy
-  and split rejection; project-owned signed test APK source and reproducible
-  build script are included. Genuine PackageManager/installd installation is
-  **not** implemented yet and `andlink install` is not exposed.
+  and split rejection; signed test APK source is under `tests/apk/`. Genuine
+  PackageManager/installd installation is **not** implemented and
+  `andlink install` is not exposed.
 
-**Not yet achieved:** full Android framework boot, SurfaceFlinger/DisplayManager
-(B1), APK install, app launch, Wayland window presentation, input, audio/network.
-The runtime does **not** yet run Android applications end to end. See
-[docs/phase-2/progress.md](docs/phase-2/progress.md) and
-[docs/phase-2/blockers.md](docs/phase-2/blockers.md).
+**Not yet achieved:** framework boot (SurfaceFlinger/DisplayManager/
+system_server), ANGLE GLES rendering validation, APK install, app launch,
+Wayland window presentation/input, audio/network. The runtime does **not** yet
+run Android applications end to end.
 
 ## Repository layout
 
@@ -40,14 +42,15 @@ The runtime does **not** yet run Android applications end to end. See
       andlink-runtime/      config, layout, bundle contract, ID maps, doctor, IPC
       andlinkd/             host daemon: supervision, restarts, state, control
       andlink-cli/          `andlink` CLI (init, doctor, status, shutdown, apk)
-    android/                pinned upstream source lock, forks and patches (policy)
-    build/                  remote AOSP build server, toolchain pins, provenance
+    android/                pinned upstream source lock, forks and patches
+      graphics/             project-owned host-backed allocator/mapper/composer HAL
+      patches/              minimal ordered upstream patch series
+    build/                  toolchain pins and remote AOSP build contract
     packaging/              future distribution packaging (not release-ready)
-    scripts/phase2/         reproduction/acceptance scripts for Phase 2
-    docs/phase-0/           approved architecture and project survey
-    docs/phase-1/           feasibility report, matrix, blockers, logs
-    docs/phase-2/           Phase 2 architecture, plan, progress, blockers, testing
-    experiments/phase1/     historical Phase 1 experiments (shims only here)
+    scripts/                payload bootstrap, dev builds and acceptance scripts
+    tests/                  APK test project and C/payload probes
+    .phase1-work/           staged official Android 17 payload (ignored, not in git)
+    .phase2-work/           dev build/overlay/run scratch (ignored, not in git)
 
 ## Build and test (host Rust)
 
@@ -59,18 +62,21 @@ recommended), and a network-free Cargo cache or network access.
     cargo build --workspace --offline
     cargo test --workspace --offline
 
-To run the Milestone 1 end-to-end acceptance test, stage the development bundle
-view from an already prepared Phase 1 Android 17 payload (not checked into git):
+Development payload and graphics HAL:
 
     # One-time payload preparation (downloads official Android 17 SDK packages)
-    experiments/phase1/scripts/prepare-payload.sh
+    scripts/prepare-payload.sh
     scripts/phase2/stage-dev-bundle.sh
     scripts/phase2/run-milestone1.sh
 
-The script writes its work directory and logs under `.phase2-work/` (ignored by
-git). The staged bundle is a development view of the official prebuilt Android 17
-system image `CE2A.260420.051.A3` (revision 6), not a pinned-source AOSP build;
-see blocker B8.
+    # Host-backed graphics HAL (allocator/mapper/composer) + probe
+    scripts/build-graphics-hal.sh --stage
+
+The staged bundle is a development view of the official prebuilt Android 17
+system image `CE2A.260420.051.A3` (revision 6), not a pinned-source AOSP build.
+The graphics AIDL headers for dev builds are generated from the matching
+Android 17 r1 interface commit because r2 added a field to `DisplayCommand`;
+production builds must rebuild HAL and payload together from the r2 pin.
 
 ## Runtime domains and source rules
 
@@ -78,20 +84,14 @@ see blocker B8.
   (C/C++, Java/Kotlin, Rust where AOSP uses it) and are never rewritten in the
   host runtime.
 - Host domain is glibc; Android domain is Bionic x86_64. No JVM, DEX-to-JVM,
-  VM/container runtime, Android system image boot, X11/XWayland, or ARM
-  translation.
-- Phase 1 experiment-only shims (permissive SELinux, Binder no-secctx,
-  libprocessgroup no-op, framework harness, process-global `prop-exec`) are
-  **not** linked, loaded, or referenced by the Phase 2 runtime. Replacing them
-  with real production adaptations is tracked in [docs/phase-2/blockers.md](docs/phase-2/blockers.md).
+  VM/container runtime, OS/kernel boot, X11/XWayland, or ARM translation.
+- Historical Phase 1 experiment shims are not part of this repository, are not
+  linked or loaded, and must not be reintroduced. Genuine replacements are
+  tracked by the open blockers (B1-B13).
 
 ## Documentation
 
-- [docs/phase-2/architecture.md](docs/phase-2/architecture.md)
-- [docs/phase-2/implementation-plan.md](docs/phase-2/implementation-plan.md)
-- [docs/phase-2/progress.md](docs/phase-2/progress.md)
-- [docs/phase-2/blockers.md](docs/phase-2/blockers.md)
-- [docs/phase-2/testing.md](docs/phase-2/testing.md)
-- [docs/phase-2/android-bootstrap.md](docs/phase-2/android-bootstrap.md)
-- [docs/phase-2/graphics.md](docs/phase-2/graphics.md)
-- [docs/phase-2/apk-installation.md](docs/phase-2/apk-installation.md)
+- `android/README.md` — source pins, forks, patches and upstream lock rules
+- `android/upstream.lock.toml` — pinned upstream/fork revisions and provenance
+- `build/README.md` — remote AOSP build infrastructure contract
+- `packaging/README.md` — release packaging policy

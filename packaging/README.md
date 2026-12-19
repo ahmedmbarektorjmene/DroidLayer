@@ -17,4 +17,4 @@ Planned separation:
   development symlinks may be included in release packages.
 
 Release packaging is gated on blockers B1-B13 and the Phase 2 milestones in
-`docs/phase-2/implementation-plan.md`.
+`android/README.md`.

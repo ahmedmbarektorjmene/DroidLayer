@@ -20,7 +20,7 @@ NDK="${ANDLINK_NDK:-$ROOT/.phase1-work/android-ndk-r30}"
 PAYLOAD_LIBDIR="${ANDLINK_PAYLOAD_LIBDIR:-$ROOT/.phase1-work/root/system/system/lib64}"
 OVERLAY="${PHASE2_OVERLAY_BUNDLE:-$W/overlay-bundle}"
 PATCH_DIR="$ROOT/android/patches/system-hwservicemanager"
-PROBE_DIR="$ROOT/docs/phase-2/experiments/b3-hwservicemanager-probe"
+PROBE_DIR="$ROOT/tests/probes/b3-hwservicemanager-probe"
 STAGE=0
 [ "${1:-}" = "--stage" ] && STAGE=1
 

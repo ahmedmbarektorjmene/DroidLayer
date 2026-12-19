@@ -12,7 +12,7 @@ OUT="${PHASE2_OVERLAY_BUNDLE:-$ROOT/.phase2-work/overlay-bundle}"
 
 for d in root/system/system root/system_ext root/product root/vendor apexroot rootfs/linkerconfig extra/property_info; do
   if [ ! -e "$W/$d" ]; then
-    echo "prepare-overlay-bundle: missing $W/$d; run experiments/phase1/scripts/prepare-payload.sh first" >&2
+    echo "prepare-overlay-bundle: missing $W/$d; run scripts/prepare-payload.sh first" >&2
     exit 1
   fi
 done

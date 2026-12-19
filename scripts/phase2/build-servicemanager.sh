@@ -21,7 +21,7 @@ AIDL="${ANDLINK_AIDL:-$ROOT/.phase1-work/android-37.0/aidl}"
 PAYLOAD_LIBDIR="${ANDLINK_PAYLOAD_LIBDIR:-$ROOT/.phase1-work/root/system/system/lib64}"
 OVERLAY="${PHASE2_OVERLAY_BUNDLE:-$W/overlay-bundle}"
 PATCH_DIR="$ROOT/android/patches/frameworks-native"
-PROBE_DIR="$ROOT/docs/phase-2/experiments/b2-binder-probe"
+PROBE_DIR="$ROOT/tests/probes/b2-binder-probe"
 STAGE=0
 [ "${1:-}" = "--stage" ] && STAGE=1
 

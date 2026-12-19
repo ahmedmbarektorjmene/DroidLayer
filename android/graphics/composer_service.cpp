@@ -1,0 +1,1149 @@
+// Host-backed graphics composer3 service implementing
+// android.hardware.graphics.composer3.IComposer/default AIDL V5.
+//
+// This is a real composer HAL: it tracks display/layer state, validates layer
+// composition against CLIENT composition, returns command results/fences, emits
+// hotplug and vsync callbacks, and supports virtual displays. It does not
+// emulate SurfaceFlinger or DisplayManager state.
+#include <aidl/android/hardware/common/NativeHandle.h>
+#include <aidl/android/hardware/drm/HdcpLevels.h>
+#include <aidl/android/hardware/graphics/common/Dataspace.h>
+#include <aidl/android/hardware/graphics/common/DisplayDecorationSupport.h>
+#include <aidl/android/hardware/graphics/common/DisplayHotplugEvent.h>
+#include <aidl/android/hardware/graphics/common/Hdr.h>
+#include <aidl/android/hardware/graphics/common/HdrConversionCapability.h>
+#include <aidl/android/hardware/graphics/common/HdrConversionStrategy.h>
+#include <aidl/android/hardware/graphics/common/PixelFormat.h>
+#include <aidl/android/hardware/graphics/common/Transform.h>
+#include <aidl/android/hardware/graphics/composer3/BnComposer.h>
+#include <aidl/android/hardware/graphics/composer3/BnComposerClient.h>
+#include <aidl/android/hardware/graphics/composer3/Capability.h>
+#include <aidl/android/hardware/graphics/composer3/ChangedCompositionLayer.h>
+#include <aidl/android/hardware/graphics/composer3/ChangedCompositionTypes.h>
+#include <aidl/android/hardware/graphics/composer3/ClientTargetPropertyWithBrightness.h>
+#include <aidl/android/hardware/graphics/composer3/ColorMode.h>
+#include <aidl/android/hardware/graphics/composer3/CommandError.h>
+#include <aidl/android/hardware/graphics/composer3/CommandResultPayload.h>
+#include <aidl/android/hardware/graphics/composer3/Composition.h>
+#include <aidl/android/hardware/graphics/composer3/ContentType.h>
+#include <aidl/android/hardware/graphics/composer3/DimmingStage.h>
+#include <aidl/android/hardware/graphics/composer3/DisplayAttribute.h>
+#include <aidl/android/hardware/graphics/composer3/DisplayCapability.h>
+#include <aidl/android/hardware/graphics/composer3/DisplayCommand.h>
+#include <aidl/android/hardware/graphics/composer3/DisplayConfiguration.h>
+#include <aidl/android/hardware/graphics/composer3/DisplayConnectionType.h>
+#include <aidl/android/hardware/graphics/composer3/DisplayContentSample.h>
+#include <aidl/android/hardware/graphics/composer3/DisplayContentSamplingAttributes.h>
+#include <aidl/android/hardware/graphics/composer3/DisplayIdentification.h>
+#include <aidl/android/hardware/graphics/composer3/DisplayRequest.h>
+#include <aidl/android/hardware/graphics/composer3/FormatColorComponent.h>
+#include <aidl/android/hardware/graphics/composer3/HdrCapabilities.h>
+#include <aidl/android/hardware/graphics/composer3/IComposer.h>
+#include <aidl/android/hardware/graphics/composer3/IComposerCallback.h>
+#include <aidl/android/hardware/graphics/composer3/IComposerClient.h>
+#include <aidl/android/hardware/graphics/composer3/LayerCommand.h>
+#include <aidl/android/hardware/graphics/composer3/Luts.h>
+#include <aidl/android/hardware/graphics/composer3/OutputType.h>
+#include <aidl/android/hardware/graphics/composer3/OverlayProperties.h>
+#include <aidl/android/hardware/graphics/composer3/PerFrameMetadataKey.h>
+#include <aidl/android/hardware/graphics/composer3/PowerMode.h>
+#include <aidl/android/hardware/graphics/composer3/PresentFence.h>
+#include <aidl/android/hardware/graphics/composer3/PresentOrValidate.h>
+#include <aidl/android/hardware/graphics/composer3/ReadbackBufferAttributes.h>
+#include <aidl/android/hardware/graphics/composer3/RefreshRateChangedDebugData.h>
+#include <aidl/android/hardware/graphics/composer3/ReleaseFences.h>
+#include <aidl/android/hardware/graphics/composer3/RenderIntent.h>
+#include <aidl/android/hardware/graphics/composer3/VirtualDisplay.h>
+#include <aidl/android/hardware/graphics/composer3/VsyncPeriodChangeConstraints.h>
+#include <aidl/android/hardware/graphics/composer3/VsyncPeriodChangeTimeline.h>
+#include <aidl/android/hardware/graphics/composer3/VsyncSample.h>
+#include <android/binder_auto_utils.h>
+#include <android/binder_interface_utils.h>
+#include <android/binder_manager.h>
+#include <android/binder_process.h>
+#include <android/binder_status.h>
+
+#include <chrono>
+#include <condition_variable>
+#include <cstdint>
+#include <sys/eventfd.h>
+#include <unistd.h>
+#include <cstdio>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <set>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace {
+
+namespace composer3 = aidl::android::hardware::graphics::composer3;
+namespace common = aidl::android::hardware::graphics::common;
+
+using composer3::BnComposer;
+using composer3::BnComposerClient;
+using composer3::Capability;
+using composer3::ChangedCompositionLayer;
+using composer3::ChangedCompositionTypes;
+using composer3::ClientTargetPropertyWithBrightness;
+using composer3::ColorMode;
+using composer3::CommandError;
+using composer3::CommandResultPayload;
+using composer3::Composition;
+using composer3::ContentType;
+using composer3::DimmingStage;
+using composer3::DisplayAttribute;
+using composer3::DisplayCapability;
+using composer3::DisplayCommand;
+using composer3::DisplayConfiguration;
+using composer3::DisplayConnectionType;
+using composer3::DisplayContentSample;
+using composer3::DisplayContentSamplingAttributes;
+using composer3::DisplayIdentification;
+using composer3::DisplayRequest;
+using composer3::FormatColorComponent;
+using composer3::HdrCapabilities;
+using composer3::IComposerCallback;
+using composer3::IComposerClient;
+using composer3::LayerCommand;
+using composer3::Luts;
+using composer3::OutputType;
+using composer3::OverlayProperties;
+using composer3::PerFrameMetadataKey;
+using composer3::PowerMode;
+using composer3::PresentFence;
+using composer3::PresentOrValidate;
+using composer3::ReadbackBufferAttributes;
+using composer3::RefreshRateChangedDebugData;
+using composer3::ReleaseFences;
+using composer3::RenderIntent;
+using composer3::VirtualDisplay;
+using composer3::VsyncPeriodChangeConstraints;
+using composer3::VsyncPeriodChangeTimeline;
+using composer3::VsyncSample;
+using common::Dataspace;
+using common::DisplayHotplugEvent;
+using common::Hdr;
+using common::HdrConversionCapability;
+using common::HdrConversionStrategy;
+using common::PixelFormat;
+using common::Transform;
+
+constexpr const char* kServiceName =
+        "android.hardware.graphics.composer3.IComposer/default";
+constexpr int64_t kPrimaryDisplayId = 1;
+constexpr int32_t kPrimaryWidth = 1280;
+constexpr int32_t kPrimaryHeight = 720;
+constexpr int32_t kVsyncPeriodNs = 16666667;  // 60 Hz
+constexpr float kDpi = 160.0f;
+constexpr int32_t kMaxVirtualDisplayCount = 4;
+constexpr int64_t kFirstVirtualDisplayId = 2;
+constexpr int64_t kMaxLayersPerDisplay = 4096;
+constexpr int32_t kMaxDimension = 16384;
+
+struct LayerState {
+    int64_t id = 0;
+    int32_t bufferSlotCount = 0;
+    Composition requestedComposition = Composition::CLIENT;
+};
+
+struct DisplayState {
+    int64_t id = 0;
+    bool primary = false;
+    bool connected = true;
+    int32_t width = kPrimaryWidth;
+    int32_t height = kPrimaryHeight;
+    int32_t activeConfig = 0;
+    PixelFormat format = PixelFormat::RGBA_8888;
+    int32_t vsyncPeriodNs = kVsyncPeriodNs;
+    int32_t clientTargetSlotCount = 0;
+    int64_t nextLayerId = 1;
+    std::map<int64_t, LayerState> layers;
+    int64_t lastVsyncNs = 0;
+    bool validated = false;
+};
+
+int64_t monotonicNowNs() {
+    timespec ts{};
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return static_cast<int64_t>(ts.tv_sec) * 1000000000LL + ts.tv_nsec;
+}
+
+bool isValidPixelFormat(PixelFormat format) {
+    switch (format) {
+        case PixelFormat::RGBA_8888:
+        case PixelFormat::RGBX_8888:
+        case PixelFormat::RGB_888:
+        case PixelFormat::RGB_565:
+        case PixelFormat::BGRA_8888:
+        case PixelFormat::RGBA_FP16:
+        case PixelFormat::RGBA_1010102:
+        case PixelFormat::BGRA_1010102:
+        case PixelFormat::BGRX_1010102:
+        case PixelFormat::IMPLEMENTATION_DEFINED:
+            return true;
+        default:
+            return false;
+    }
+}
+
+class ComposerClient final : public BnComposerClient {
+public:
+    ComposerClient() {
+        DisplayState primary;
+        primary.id = kPrimaryDisplayId;
+        primary.primary = true;
+        primary.connected = true;
+        mDisplays.emplace(primary.id, std::move(primary));
+        mNextDisplayId = kFirstVirtualDisplayId;
+    }
+
+    ~ComposerClient() override {
+        {
+            std::lock_guard<std::mutex> lock(mVsyncMutex);
+            mVsyncStop = true;
+            mVsyncDisplays.clear();
+        }
+        mVsyncCv.notify_all();
+        if (mVsyncThread.joinable()) mVsyncThread.join();
+    }
+
+    ::ndk::ScopedAStatus createLayer(int64_t in_display, int32_t in_bufferSlotCount,
+                                     int64_t* _aidl_return) override {
+        if (!_aidl_return) return badParameter();
+        std::lock_guard<std::mutex> lock(mMutex);
+        DisplayState* display = findDisplayLocked(in_display);
+        if (!display) return serviceError(IComposerClient::EX_BAD_DISPLAY);
+        if (in_bufferSlotCount <= 0) return serviceError(IComposerClient::EX_BAD_PARAMETER);
+        if (display->layers.size() >= static_cast<size_t>(kMaxLayersPerDisplay)) {
+            return serviceError(IComposerClient::EX_NO_RESOURCES);
+        }
+        LayerState layer;
+        layer.id = display->nextLayerId++;
+        layer.bufferSlotCount = in_bufferSlotCount;
+        display->layers.emplace(layer.id, layer);
+        *_aidl_return = layer.id;
+        return ::ndk::ScopedAStatus::ok();
+    }
+
+    ::ndk::ScopedAStatus createVirtualDisplay(int32_t in_width, int32_t in_height,
+                                              PixelFormat in_formatHint,
+                                              int32_t in_outputBufferSlotCount,
+                                              VirtualDisplay* _aidl_return) override {
+        if (!_aidl_return) return badParameter();
+        if (in_width <= 0 || in_height <= 0 || in_width > kMaxDimension ||
+            in_height > kMaxDimension) {
+            return serviceError(IComposerClient::EX_BAD_PARAMETER);
+        }
+        if (in_outputBufferSlotCount <= 0) {
+            return serviceError(IComposerClient::EX_BAD_PARAMETER);
+        }
+        PixelFormat format = in_formatHint;
+        if (format == PixelFormat::UNSPECIFIED) format = PixelFormat::RGBA_8888;
+        if (!isValidPixelFormat(format)) {
+            return serviceError(IComposerClient::EX_BAD_PARAMETER);
+        }
+        std::lock_guard<std::mutex> lock(mMutex);
+        int32_t virtualCount = 0;
+        for (const auto& [id, display] : mDisplays) {
+            (void)id;
+            if (!display.primary) virtualCount++;
+        }
+        if (virtualCount >= kMaxVirtualDisplayCount) {
+            return serviceError(IComposerClient::EX_NO_RESOURCES);
+        }
+        while (mDisplays.count(mNextDisplayId) != 0) mNextDisplayId++;
+        DisplayState display;
+        display.id = mNextDisplayId++;
+        display.primary = false;
+        display.connected = true;
+        display.width = in_width;
+        display.height = in_height;
+        display.format = format;
+        display.vsyncPeriodNs = kVsyncPeriodNs;
+        const int64_t id = display.id;
+        mDisplays.emplace(id, std::move(display));
+        _aidl_return->display = id;
+        _aidl_return->format = format;
+        return ::ndk::ScopedAStatus::ok();
+    }
+
+    ::ndk::ScopedAStatus destroyLayer(int64_t in_display, int64_t in_layer) override {
+        std::lock_guard<std::mutex> lock(mMutex);
+        DisplayState* display = findDisplayLocked(in_display);
+        if (!display) return serviceError(IComposerClient::EX_BAD_DISPLAY);
+        auto it = display->layers.find(in_layer);
+        if (it == display->layers.end()) return serviceError(IComposerClient::EX_BAD_LAYER);
+        display->layers.erase(it);
+        return ::ndk::ScopedAStatus::ok();
+    }
+
+    ::ndk::ScopedAStatus destroyVirtualDisplay(int64_t in_display) override {
+        std::lock_guard<std::mutex> lock(mMutex);
+        auto it = mDisplays.find(in_display);
+        if (it == mDisplays.end() || it->second.primary) {
+            return serviceError(IComposerClient::EX_BAD_DISPLAY);
+        }
+        mDisplays.erase(it);
+        removeVsyncDisplay(in_display);
+        return ::ndk::ScopedAStatus::ok();
+    }
+
+    ::ndk::ScopedAStatus executeCommands(
+            const std::vector<DisplayCommand>& in_commands,
+            std::vector<CommandResultPayload>* _aidl_return) override {
+        if (!_aidl_return) return badParameter();
+        _aidl_return->clear();
+        std::lock_guard<std::mutex> lock(mMutex);
+                for (int32_t index = 0; index < static_cast<int32_t>(in_commands.size()); index++) {
+            const DisplayCommand& command = in_commands[static_cast<size_t>(index)];
+            DisplayState* display = findDisplayLocked(command.display);
+            if (!display) {
+                appendError(_aidl_return, index, IComposerClient::EX_BAD_DISPLAY);
+                continue;
+            }
+            if (!display->connected) {
+                appendError(_aidl_return, index, IComposerClient::EX_BAD_DISPLAY);
+                continue;
+            }
+            bool layerError = false;
+            for (const LayerCommand& layerCommand : command.layers) {
+                auto it = display->layers.find(layerCommand.layer);
+                if (it == display->layers.end()) {
+                    appendError(_aidl_return, index, IComposerClient::EX_BAD_LAYER);
+                    layerError = true;
+                    continue;
+                }
+                if (layerCommand.composition.has_value()) {
+                    it->second.requestedComposition =
+                            layerCommand.composition->composition;
+                }
+                if (layerCommand.newBufferSlotCount < 0 ||
+                    layerCommand.newBufferSlotCount > 1024) {
+                    appendError(_aidl_return, index, IComposerClient::EX_BAD_PARAMETER);
+                    layerError = true;
+                }
+            }
+            (void)layerError;
+            if (command.activeConfig.has_value() &&
+                command.activeConfig->configId != display->activeConfig) {
+                appendError(_aidl_return, index, IComposerClient::EX_BAD_CONFIG);
+                continue;
+            }
+            const bool validate = command.validateDisplay || command.presentOrValidateDisplay;
+            if (validate) {
+                std::vector<ChangedCompositionLayer> changedLayers;
+                for (auto& [layerId, layer] : display->layers) {
+                    if (layer.requestedComposition != Composition::CLIENT) {
+                        ChangedCompositionLayer changed;
+                        changed.layer = layerId;
+                        changed.composition = Composition::CLIENT;
+                        changedLayers.push_back(std::move(changed));
+                        layer.requestedComposition = Composition::CLIENT;
+                    }
+                }
+                if (!changedLayers.empty()) {
+                    ChangedCompositionTypes changedTypes;
+                    changedTypes.display = command.display;
+                    changedTypes.layers = std::move(changedLayers);
+                    _aidl_return->push_back(
+                            CommandResultPayload::make<
+                                    CommandResultPayload::Tag::changedCompositionTypes>(
+                                    std::move(changedTypes)));
+                    DisplayRequest displayRequest;
+                    displayRequest.display = command.display;
+                    displayRequest.mask = 0;
+                    _aidl_return->push_back(
+                            CommandResultPayload::make<
+                                    CommandResultPayload::Tag::displayRequest>(
+                                    std::move(displayRequest)));
+                    if (command.presentOrValidateDisplay) {
+                        PresentOrValidate pov;
+                        pov.display = command.display;
+                        pov.result = PresentOrValidate::Result::Validated;
+                        _aidl_return->push_back(
+                                CommandResultPayload::make<
+                                        CommandResultPayload::Tag::presentOrValidateResult>(
+                                        std::move(pov)));
+                    }
+                    display->validated = true;
+                } else {
+                    display->validated = true;
+                    if (command.presentOrValidateDisplay) {
+                        PresentOrValidate pov;
+                        pov.display = command.display;
+                        pov.result = PresentOrValidate::Result::Presented;
+                        _aidl_return->push_back(
+                                CommandResultPayload::make<
+                                        CommandResultPayload::Tag::presentOrValidateResult>(
+                                        std::move(pov)));
+                        appendPresentResults(_aidl_return, *display);
+                        display->validated = false;
+                    }
+                }
+            }
+            if (command.presentDisplay) {
+                appendPresentResults(_aidl_return, *display);
+                display->validated = false;
+            }
+        }
+        return ::ndk::ScopedAStatus::ok();
+    }
+
+    ::ndk::ScopedAStatus getActiveConfig(int64_t in_display, int32_t* _aidl_return) override {
+        if (!_aidl_return) return badParameter();
+        std::lock_guard<std::mutex> lock(mMutex);
+        DisplayState* display = findDisplayLocked(in_display);
+        if (!display) return serviceError(IComposerClient::EX_BAD_DISPLAY);
+        *_aidl_return = display->activeConfig;
+        return ::ndk::ScopedAStatus::ok();
+    }
+
+    ::ndk::ScopedAStatus getColorModes(int64_t in_display,
+                                       std::vector<ColorMode>* _aidl_return) override {
+        if (!_aidl_return) return badParameter();
+        std::lock_guard<std::mutex> lock(mMutex);
+        if (!findDisplayLocked(in_display)) {
+            return serviceError(IComposerClient::EX_BAD_DISPLAY);
+        }
+        *_aidl_return = {ColorMode::NATIVE};
+        return ::ndk::ScopedAStatus::ok();
+    }
+
+    ::ndk::ScopedAStatus getDataspaceSaturationMatrix(
+            Dataspace in_dataspace, std::vector<float>* _aidl_return) override {
+        (void)in_dataspace;
+        if (!_aidl_return) return badParameter();
+        *_aidl_return = {1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f,
+                         0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f, 1.f};
+        return ::ndk::ScopedAStatus::ok();
+    }
+
+    ::ndk::ScopedAStatus getDisplayAttribute(int64_t in_display, int32_t in_config,
+                                             DisplayAttribute in_attribute,
+                                             int32_t* _aidl_return) override {
+        if (!_aidl_return) return badParameter();
+        std::lock_guard<std::mutex> lock(mMutex);
+        DisplayState* display = findDisplayLocked(in_display);
+        if (!display) return serviceError(IComposerClient::EX_BAD_DISPLAY);
+        if (in_config != 0) return serviceError(IComposerClient::EX_BAD_CONFIG);
+        switch (in_attribute) {
+            case DisplayAttribute::WIDTH:
+                *_aidl_return = display->width;
+                break;
+            case DisplayAttribute::HEIGHT:
+                *_aidl_return = display->height;
+                break;
+            case DisplayAttribute::VSYNC_PERIOD:
+                *_aidl_return = display->vsyncPeriodNs;
+                break;
+            case DisplayAttribute::DPI_X:
+            case DisplayAttribute::DPI_Y:
+                *_aidl_return = static_cast<int32_t>(kDpi * 1000.f);
+                break;
+            case DisplayAttribute::CONFIG_GROUP:
+                *_aidl_return = 0;
+                break;
+            default:
+                return serviceError(IComposerClient::EX_BAD_PARAMETER);
+        }
+        return ::ndk::ScopedAStatus::ok();
+    }
+
+    ::ndk::ScopedAStatus getDisplayCapabilities(
+            int64_t in_display, std::vector<DisplayCapability>* _aidl_return) override {
+        if (!_aidl_return) return badParameter();
+        std::lock_guard<std::mutex> lock(mMutex);
+        if (!findDisplayLocked(in_display)) {
+            return serviceError(IComposerClient::EX_BAD_DISPLAY);
+        }
+        _aidl_return->clear();
+        return ::ndk::ScopedAStatus::ok();
+    }
+
+    ::ndk::ScopedAStatus getDisplayConfigs(int64_t in_display,
+                                           std::vector<int32_t>* _aidl_return) override {
+        if (!_aidl_return) return badParameter();
+        std::lock_guard<std::mutex> lock(mMutex);
+        if (!findDisplayLocked(in_display)) {
+            return serviceError(IComposerClient::EX_BAD_DISPLAY);
+        }
+        *_aidl_return = {0};
+        return ::ndk::ScopedAStatus::ok();
+    }
+
+    ::ndk::ScopedAStatus getDisplayConnectionType(
+            int64_t in_display, DisplayConnectionType* _aidl_return) override {
+        if (!_aidl_return) return badParameter();
+        std::lock_guard<std::mutex> lock(mMutex);
+        DisplayState* display = findDisplayLocked(in_display);
+        if (!display) return serviceError(IComposerClient::EX_BAD_DISPLAY);
+        *_aidl_return = display->primary ? DisplayConnectionType::INTERNAL
+                                         : DisplayConnectionType::INTERNAL;
+        return ::ndk::ScopedAStatus::ok();
+    }
+
+    ::ndk::ScopedAStatus getDisplayIdentificationData(
+            int64_t in_display, DisplayIdentification* _aidl_return) override {
+        if (!_aidl_return) return badParameter();
+        std::lock_guard<std::mutex> lock(mMutex);
+        if (!findDisplayLocked(in_display)) {
+            return serviceError(IComposerClient::EX_BAD_DISPLAY);
+        }
+        // No EDID/port data: SurfaceFlinger falls back to legacy primary port 0.
+        return serviceError(IComposerClient::EX_UNSUPPORTED);
+    }
+
+    ::ndk::ScopedAStatus getDisplayName(int64_t in_display,
+                                        std::string* _aidl_return) override {
+        if (!_aidl_return) return badParameter();
+        std::lock_guard<std::mutex> lock(mMutex);
+        DisplayState* display = findDisplayLocked(in_display);
+        if (!display) return serviceError(IComposerClient::EX_BAD_DISPLAY);
+        *_aidl_return = display->primary ? "andlink-primary-display"
+                                         : "andlink-virtual-display-" +
+                                                   std::to_string(display->id);
+        return ::ndk::ScopedAStatus::ok();
+    }
+
+    ::ndk::ScopedAStatus getDisplayVsyncPeriod(int64_t in_display,
+                                               int32_t* _aidl_return) override {
+        if (!_aidl_return) return badParameter();
+        std::lock_guard<std::mutex> lock(mMutex);
+        DisplayState* display = findDisplayLocked(in_display);
+        if (!display) return serviceError(IComposerClient::EX_BAD_DISPLAY);
+        *_aidl_return = display->vsyncPeriodNs;
+        return ::ndk::ScopedAStatus::ok();
+    }
+
+    ::ndk::ScopedAStatus getDisplayedContentSample(
+            int64_t in_display, int64_t in_maxFrames, int64_t in_timestamp,
+            DisplayContentSample* _aidl_return) override {
+        (void)in_maxFrames;
+        (void)in_timestamp;
+        if (!_aidl_return) return badParameter();
+        std::lock_guard<std::mutex> lock(mMutex);
+        if (!findDisplayLocked(in_display)) {
+            return serviceError(IComposerClient::EX_BAD_DISPLAY);
+        }
+        *_aidl_return = DisplayContentSample{};
+        return ::ndk::ScopedAStatus::ok();
+    }
+
+    ::ndk::ScopedAStatus getDisplayedContentSamplingAttributes(
+            int64_t in_display,
+            DisplayContentSamplingAttributes* _aidl_return) override {
+        if (!_aidl_return) return badParameter();
+        std::lock_guard<std::mutex> lock(mMutex);
+        if (!findDisplayLocked(in_display)) {
+            return serviceError(IComposerClient::EX_BAD_DISPLAY);
+        }
+        DisplayContentSamplingAttributes attrs;
+        attrs.format = PixelFormat::RGBA_8888;
+        attrs.dataspace = Dataspace::UNKNOWN;
+        attrs.componentMask = static_cast<FormatColorComponent>(0);
+        *_aidl_return = attrs;
+        return ::ndk::ScopedAStatus::ok();
+    }
+
+    ::ndk::ScopedAStatus getDisplayPhysicalOrientation(
+            int64_t in_display, Transform* _aidl_return) override {
+        if (!_aidl_return) return badParameter();
+        std::lock_guard<std::mutex> lock(mMutex);
+        if (!findDisplayLocked(in_display)) {
+            return serviceError(IComposerClient::EX_BAD_DISPLAY);
+        }
+        *_aidl_return = Transform::NONE;
+        return ::ndk::ScopedAStatus::ok();
+    }
+
+    ::ndk::ScopedAStatus getHdrCapabilities(int64_t in_display,
+                                            HdrCapabilities* _aidl_return) override {
+        if (!_aidl_return) return badParameter();
+        std::lock_guard<std::mutex> lock(mMutex);
+        if (!findDisplayLocked(in_display)) {
+            return serviceError(IComposerClient::EX_BAD_DISPLAY);
+        }
+        HdrCapabilities caps;
+        caps.maxLuminance = 0.f;
+        caps.maxAverageLuminance = 0.f;
+        caps.minLuminance = 0.f;
+        *_aidl_return = caps;
+        return ::ndk::ScopedAStatus::ok();
+    }
+
+    ::ndk::ScopedAStatus getMaxVirtualDisplayCount(int32_t* _aidl_return) override {
+        if (!_aidl_return) return badParameter();
+        *_aidl_return = kMaxVirtualDisplayCount;
+        return ::ndk::ScopedAStatus::ok();
+    }
+
+    ::ndk::ScopedAStatus getPerFrameMetadataKeys(
+            int64_t in_display, std::vector<PerFrameMetadataKey>* _aidl_return) override {
+        if (!_aidl_return) return badParameter();
+        std::lock_guard<std::mutex> lock(mMutex);
+        if (!findDisplayLocked(in_display)) {
+            return serviceError(IComposerClient::EX_BAD_DISPLAY);
+        }
+        _aidl_return->clear();
+        return ::ndk::ScopedAStatus::ok();
+    }
+
+    ::ndk::ScopedAStatus getReadbackBufferAttributes(
+            int64_t in_display, ReadbackBufferAttributes* _aidl_return) override {
+        if (!_aidl_return) return badParameter();
+        std::lock_guard<std::mutex> lock(mMutex);
+        if (!findDisplayLocked(in_display)) {
+            return serviceError(IComposerClient::EX_BAD_DISPLAY);
+        }
+        return serviceError(IComposerClient::EX_UNSUPPORTED);
+    }
+
+    ::ndk::ScopedAStatus getReadbackBufferFence(
+            int64_t in_display, ::ndk::ScopedFileDescriptor* _aidl_return) override {
+        if (!_aidl_return) return badParameter();
+        std::lock_guard<std::mutex> lock(mMutex);
+        if (!findDisplayLocked(in_display)) {
+            return serviceError(IComposerClient::EX_BAD_DISPLAY);
+        }
+        return serviceError(IComposerClient::EX_UNSUPPORTED);
+    }
+
+    ::ndk::ScopedAStatus getRenderIntents(
+            int64_t in_display, ColorMode in_mode,
+            std::vector<RenderIntent>* _aidl_return) override {
+        if (!_aidl_return) return badParameter();
+        std::lock_guard<std::mutex> lock(mMutex);
+        if (!findDisplayLocked(in_display)) {
+            return serviceError(IComposerClient::EX_BAD_DISPLAY);
+        }
+        if (in_mode != ColorMode::NATIVE) {
+            return serviceError(IComposerClient::EX_BAD_PARAMETER);
+        }
+        *_aidl_return = {RenderIntent::COLORIMETRIC};
+        return ::ndk::ScopedAStatus::ok();
+    }
+
+    ::ndk::ScopedAStatus getSupportedContentTypes(
+            int64_t in_display, std::vector<ContentType>* _aidl_return) override {
+        if (!_aidl_return) return badParameter();
+        std::lock_guard<std::mutex> lock(mMutex);
+        if (!findDisplayLocked(in_display)) {
+            return serviceError(IComposerClient::EX_BAD_DISPLAY);
+        }
+        *_aidl_return = {ContentType::NONE, ContentType::GRAPHICS};
+        return ::ndk::ScopedAStatus::ok();
+    }
+
+    ::ndk::ScopedAStatus getDisplayDecorationSupport(
+            int64_t in_display,
+            std::optional<common::DisplayDecorationSupport>* _aidl_return) override {
+        if (!_aidl_return) return badParameter();
+        std::lock_guard<std::mutex> lock(mMutex);
+        if (!findDisplayLocked(in_display)) {
+            return serviceError(IComposerClient::EX_BAD_DISPLAY);
+        }
+        _aidl_return->reset();
+        return ::ndk::ScopedAStatus::ok();
+    }
+
+    ::ndk::ScopedAStatus registerCallback(
+            const std::shared_ptr<IComposerCallback>& in_callback) override {
+        if (!in_callback) return badParameter();
+        {
+            std::lock_guard<std::mutex> lock(mMutex);
+            mCallback = in_callback;
+        }
+        // Send CONNECTED synchronously to the client, outside the state lock.
+        // The primary display is always present; SurfaceFlinger then configures
+        // it and creates layers.
+        ::ndk::ScopedAStatus status =
+                in_callback->onHotplugEvent(kPrimaryDisplayId,
+                                            DisplayHotplugEvent::CONNECTED);
+        if (!status.isOk()) {
+            fprintf(stderr,
+                    "composer: onHotplugEvent(primary CONNECTED) failed: %s\n",
+                    status.getDescription().c_str());
+        }
+        return ::ndk::ScopedAStatus::ok();
+    }
+
+    ::ndk::ScopedAStatus setActiveConfig(int64_t in_display, int32_t in_config) override {
+        std::lock_guard<std::mutex> lock(mMutex);
+        DisplayState* display = findDisplayLocked(in_display);
+        if (!display) return serviceError(IComposerClient::EX_BAD_DISPLAY);
+        if (in_config != 0) return serviceError(IComposerClient::EX_BAD_CONFIG);
+        display->activeConfig = in_config;
+        return ::ndk::ScopedAStatus::ok();
+    }
+
+    ::ndk::ScopedAStatus setActiveConfigWithConstraints(
+            int64_t in_display, int32_t in_config,
+            const VsyncPeriodChangeConstraints& in_vsyncPeriodChangeConstraints,
+            VsyncPeriodChangeTimeline* _aidl_return) override {
+        if (!_aidl_return) return badParameter();
+        std::lock_guard<std::mutex> lock(mMutex);
+        DisplayState* display = findDisplayLocked(in_display);
+        if (!display) return serviceError(IComposerClient::EX_BAD_DISPLAY);
+        if (in_config != 0) return serviceError(IComposerClient::EX_BAD_CONFIG);
+        display->activeConfig = in_config;
+        VsyncPeriodChangeTimeline timeline;
+        timeline.newVsyncAppliedTimeNanos =
+                in_vsyncPeriodChangeConstraints.desiredTimeNanos > 0
+                        ? in_vsyncPeriodChangeConstraints.desiredTimeNanos
+                        : monotonicNowNs();
+        timeline.refreshRequired = false;
+        timeline.refreshTimeNanos = 0;
+        *_aidl_return = timeline;
+        return ::ndk::ScopedAStatus::ok();
+    }
+
+    ::ndk::ScopedAStatus setBootDisplayConfig(int64_t in_display, int32_t in_config) override {
+        std::lock_guard<std::mutex> lock(mMutex);
+        DisplayState* display = findDisplayLocked(in_display);
+        if (!display) return serviceError(IComposerClient::EX_BAD_DISPLAY);
+        if (in_config != 0) return serviceError(IComposerClient::EX_BAD_CONFIG);
+        display->activeConfig = in_config;
+        return ::ndk::ScopedAStatus::ok();
+    }
+
+    ::ndk::ScopedAStatus clearBootDisplayConfig(int64_t in_display) override {
+        std::lock_guard<std::mutex> lock(mMutex);
+        if (!findDisplayLocked(in_display)) {
+            return serviceError(IComposerClient::EX_BAD_DISPLAY);
+        }
+        return ::ndk::ScopedAStatus::ok();
+    }
+
+    ::ndk::ScopedAStatus getPreferredBootDisplayConfig(int64_t in_display,
+                                                       int32_t* _aidl_return) override {
+        if (!_aidl_return) return badParameter();
+        std::lock_guard<std::mutex> lock(mMutex);
+        if (!findDisplayLocked(in_display)) {
+            return serviceError(IComposerClient::EX_BAD_DISPLAY);
+        }
+        *_aidl_return = 0;
+        return ::ndk::ScopedAStatus::ok();
+    }
+
+    ::ndk::ScopedAStatus setAutoLowLatencyMode(int64_t in_display, bool in_on) override {
+        (void)in_on;
+        std::lock_guard<std::mutex> lock(mMutex);
+        if (!findDisplayLocked(in_display)) {
+            return serviceError(IComposerClient::EX_BAD_DISPLAY);
+        }
+        return ::ndk::ScopedAStatus::ok();
+    }
+
+    ::ndk::ScopedAStatus setClientTargetSlotCount(int64_t in_display,
+                                                  int32_t in_clientTargetSlotCount) override {
+        std::lock_guard<std::mutex> lock(mMutex);
+        DisplayState* display = findDisplayLocked(in_display);
+        if (!display) return serviceError(IComposerClient::EX_BAD_DISPLAY);
+        if (in_clientTargetSlotCount < 0 || in_clientTargetSlotCount > 1024) {
+            return serviceError(IComposerClient::EX_BAD_PARAMETER);
+        }
+        display->clientTargetSlotCount = in_clientTargetSlotCount;
+        return ::ndk::ScopedAStatus::ok();
+    }
+
+    ::ndk::ScopedAStatus setColorMode(int64_t in_display, ColorMode in_mode,
+                                      RenderIntent in_intent) override {
+        std::lock_guard<std::mutex> lock(mMutex);
+        if (!findDisplayLocked(in_display)) {
+            return serviceError(IComposerClient::EX_BAD_DISPLAY);
+        }
+        if (in_mode != ColorMode::NATIVE || in_intent != RenderIntent::COLORIMETRIC) {
+            return serviceError(IComposerClient::EX_BAD_PARAMETER);
+        }
+        return ::ndk::ScopedAStatus::ok();
+    }
+
+    ::ndk::ScopedAStatus setContentType(int64_t in_display, ContentType in_type) override {
+        std::lock_guard<std::mutex> lock(mMutex);
+        if (!findDisplayLocked(in_display)) {
+            return serviceError(IComposerClient::EX_BAD_DISPLAY);
+        }
+        switch (in_type) {
+            case ContentType::NONE:
+            case ContentType::GRAPHICS:
+            case ContentType::PHOTO:
+            case ContentType::CINEMA:
+            case ContentType::GAME:
+                return ::ndk::ScopedAStatus::ok();
+            default:
+                return serviceError(IComposerClient::EX_BAD_PARAMETER);
+        }
+    }
+
+    ::ndk::ScopedAStatus setDisplayedContentSamplingEnabled(
+            int64_t in_display, bool in_enable, FormatColorComponent in_componentMask,
+            int64_t in_maxFrames) override {
+        (void)in_enable;
+        (void)in_componentMask;
+        (void)in_maxFrames;
+        std::lock_guard<std::mutex> lock(mMutex);
+        if (!findDisplayLocked(in_display)) {
+            return serviceError(IComposerClient::EX_BAD_DISPLAY);
+        }
+        return ::ndk::ScopedAStatus::ok();
+    }
+
+    ::ndk::ScopedAStatus setPowerMode(int64_t in_display, PowerMode in_mode) override {
+        std::lock_guard<std::mutex> lock(mMutex);
+        if (!findDisplayLocked(in_display)) {
+            return serviceError(IComposerClient::EX_BAD_DISPLAY);
+        }
+        switch (in_mode) {
+            case PowerMode::OFF:
+            case PowerMode::DOZE:
+            case PowerMode::ON:
+            case PowerMode::DOZE_SUSPEND:
+            case PowerMode::ON_SUSPEND:
+                return ::ndk::ScopedAStatus::ok();
+            default:
+                return serviceError(IComposerClient::EX_BAD_PARAMETER);
+        }
+    }
+
+    ::ndk::ScopedAStatus setReadbackBuffer(
+            int64_t in_display,
+            const aidl::android::hardware::common::NativeHandle& in_buffer,
+            const ::ndk::ScopedFileDescriptor& in_releaseFence) override {
+        (void)in_buffer;
+        (void)in_releaseFence;
+        std::lock_guard<std::mutex> lock(mMutex);
+        if (!findDisplayLocked(in_display)) {
+            return serviceError(IComposerClient::EX_BAD_DISPLAY);
+        }
+        return serviceError(IComposerClient::EX_UNSUPPORTED);
+    }
+
+    ::ndk::ScopedAStatus setVsyncEnabled(int64_t in_display, bool in_enabled) override {
+        {
+            std::lock_guard<std::mutex> lock(mMutex);
+            if (!findDisplayLocked(in_display)) {
+                return serviceError(IComposerClient::EX_BAD_DISPLAY);
+            }
+        }
+        setVsyncDisplay(in_display, in_enabled);
+        return ::ndk::ScopedAStatus::ok();
+    }
+
+    ::ndk::ScopedAStatus setIdleTimerEnabled(int64_t in_display,
+                                             int32_t in_timeoutMs) override {
+        std::lock_guard<std::mutex> lock(mMutex);
+        if (!findDisplayLocked(in_display)) {
+            return serviceError(IComposerClient::EX_BAD_DISPLAY);
+        }
+        if (in_timeoutMs < 0) return serviceError(IComposerClient::EX_BAD_PARAMETER);
+        return ::ndk::ScopedAStatus::ok();
+    }
+
+    ::ndk::ScopedAStatus getOverlaySupport(OverlayProperties* _aidl_return) override {
+        if (!_aidl_return) return badParameter();
+        *_aidl_return = OverlayProperties{};
+        return ::ndk::ScopedAStatus::ok();
+    }
+
+    ::ndk::ScopedAStatus getHdrConversionCapabilities(
+            std::vector<HdrConversionCapability>* _aidl_return) override {
+        if (!_aidl_return) return badParameter();
+        _aidl_return->clear();
+        return ::ndk::ScopedAStatus::ok();
+    }
+
+    ::ndk::ScopedAStatus setHdrConversionStrategy(
+            const HdrConversionStrategy& in_conversionStrategy,
+            Hdr* _aidl_return) override {
+        (void)in_conversionStrategy;
+        if (!_aidl_return) return badParameter();
+        *_aidl_return = Hdr::INVALID;
+        return ::ndk::ScopedAStatus::ok();
+    }
+
+    ::ndk::ScopedAStatus setRefreshRateChangedCallbackDebugEnabled(
+            int64_t in_display, bool in_enabled) override {
+        std::lock_guard<std::mutex> lock(mMutex);
+        if (!findDisplayLocked(in_display)) {
+            return serviceError(IComposerClient::EX_BAD_DISPLAY);
+        }
+        mRefreshRateDebugEnabled = in_enabled;
+        return ::ndk::ScopedAStatus::ok();
+    }
+
+    ::ndk::ScopedAStatus getDisplayConfigurations(
+            int64_t in_display, int32_t in_maxFrameIntervalNs,
+            std::vector<DisplayConfiguration>* _aidl_return) override {
+        if (!_aidl_return) return badParameter();
+        std::lock_guard<std::mutex> lock(mMutex);
+        DisplayState* display = findDisplayLocked(in_display);
+        if (!display) return serviceError(IComposerClient::EX_BAD_DISPLAY);
+        _aidl_return->clear();
+        if (in_maxFrameIntervalNs > 0 &&
+            display->vsyncPeriodNs > in_maxFrameIntervalNs) {
+            return ::ndk::ScopedAStatus::ok();
+        }
+        DisplayConfiguration config;
+        config.configId = 0;
+        config.width = display->width;
+        config.height = display->height;
+        config.dpi = DisplayConfiguration::Dpi{kDpi, kDpi};
+        config.configGroup = 0;
+        config.vsyncPeriod = display->vsyncPeriodNs;
+        config.vrrConfig.reset();
+        config.hdrOutputType = OutputType::SDR;
+        _aidl_return->push_back(std::move(config));
+        return ::ndk::ScopedAStatus::ok();
+    }
+
+    ::ndk::ScopedAStatus notifyExpectedPresent(
+            int64_t in_display,
+            const composer3::ClockMonotonicTimestamp& in_expectedPresentTime,
+            int32_t in_frameIntervalNs) override {
+        (void)in_expectedPresentTime;
+        (void)in_frameIntervalNs;
+        std::lock_guard<std::mutex> lock(mMutex);
+        if (!findDisplayLocked(in_display)) {
+            return serviceError(IComposerClient::EX_BAD_DISPLAY);
+        }
+        return ::ndk::ScopedAStatus::ok();
+    }
+
+    ::ndk::ScopedAStatus getMaxLayerPictureProfiles(int64_t in_display,
+                                                   int32_t* _aidl_return) override {
+        if (!_aidl_return) return badParameter();
+        std::lock_guard<std::mutex> lock(mMutex);
+        if (!findDisplayLocked(in_display)) {
+            return serviceError(IComposerClient::EX_BAD_DISPLAY);
+        }
+        *_aidl_return = 0;
+        return ::ndk::ScopedAStatus::ok();
+    }
+
+    ::ndk::ScopedAStatus startHdcpNegotiation(
+            int64_t in_display,
+            const aidl::android::hardware::drm::HdcpLevels& in_levels) override {
+        (void)in_levels;
+        std::lock_guard<std::mutex> lock(mMutex);
+        if (!findDisplayLocked(in_display)) {
+            return serviceError(IComposerClient::EX_BAD_DISPLAY);
+        }
+        return serviceError(IComposerClient::EX_UNSUPPORTED);
+    }
+
+    ::ndk::ScopedAStatus getLuts(
+            int64_t in_display, const std::vector<composer3::Buffer>& in_buffers,
+            std::vector<Luts>* _aidl_return) override {
+        (void)in_buffers;
+        if (!_aidl_return) return badParameter();
+        std::lock_guard<std::mutex> lock(mMutex);
+        if (!findDisplayLocked(in_display)) {
+            return serviceError(IComposerClient::EX_BAD_DISPLAY);
+        }
+        _aidl_return->clear();
+        return serviceError(IComposerClient::EX_UNSUPPORTED);
+    }
+
+    ::ndk::ScopedAStatus getDisplayKnownVsyncSample(
+            int64_t in_display, VsyncSample* _aidl_return) override {
+        if (!_aidl_return) return badParameter();
+        std::lock_guard<std::mutex> lock(mMutex);
+        DisplayState* display = findDisplayLocked(in_display);
+        if (!display) return serviceError(IComposerClient::EX_BAD_DISPLAY);
+        VsyncSample sample;
+        sample.timestampNs =
+                display->lastVsyncNs != 0 ? display->lastVsyncNs : monotonicNowNs();
+        sample.vsyncPeriodNs = display->vsyncPeriodNs;
+        *_aidl_return = sample;
+        return ::ndk::ScopedAStatus::ok();
+    }
+
+private:
+    static ::ndk::ScopedAStatus badParameter() {
+        return serviceError(IComposerClient::EX_BAD_PARAMETER);
+    }
+
+    static ::ndk::ScopedAStatus serviceError(int32_t code) {
+        return ::ndk::ScopedAStatus::fromServiceSpecificError(code);
+    }
+
+    DisplayState* findDisplayLocked(int64_t id) {
+        auto it = mDisplays.find(id);
+        return it == mDisplays.end() ? nullptr : &it->second;
+    }
+
+    static void appendError(std::vector<CommandResultPayload>* out, int32_t index,
+                            int32_t code) {
+        CommandError error;
+        error.commandIndex = index;
+        error.errorCode = code;
+        out->push_back(CommandResultPayload::make<CommandResultPayload::Tag::error>(
+                std::move(error)));
+    }
+
+    // Host kernels here have no /dev/sw_sync, so create already-signaled
+    // eventfd fences. The service advertises PRESENT_FENCE_IS_NOT_RELIABLE,
+    // so SurfaceFlinger must not depend on these fences for correct timing.
+    static ::ndk::ScopedFileDescriptor makeSignaledFence() {
+        int fd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+        if (fd >= 0) {
+            const uint64_t one = 1;
+            if (write(fd, &one, sizeof(one)) != sizeof(one)) {
+                close(fd);
+                fd = -1;
+            }
+        }
+        return ::ndk::ScopedFileDescriptor(fd);
+    }
+
+    static void appendPresentResults(std::vector<CommandResultPayload>* out,
+                                     const DisplayState& display) {
+        PresentFence presentFence;
+        presentFence.display = display.id;
+        presentFence.fence = makeSignaledFence();
+        out->push_back(CommandResultPayload::make<CommandResultPayload::Tag::presentFence>(
+                std::move(presentFence)));
+        ReleaseFences releaseFences;
+        releaseFences.display = display.id;
+        releaseFences.layers.reserve(display.layers.size());
+        for (const auto& [layerId, layer] : display.layers) {
+            (void)layer;
+            ReleaseFences::Layer entry;
+            entry.layer = layerId;
+            entry.fence = makeSignaledFence();
+            releaseFences.layers.push_back(std::move(entry));
+        }
+        out->push_back(CommandResultPayload::make<CommandResultPayload::Tag::releaseFences>(
+                std::move(releaseFences)));
+    }
+
+    void setVsyncDisplay(int64_t displayId, bool enabled) {
+        {
+            std::lock_guard<std::mutex> lock(mVsyncMutex);
+            if (enabled) {
+                mVsyncDisplays.insert(displayId);
+                if (!mVsyncThread.joinable()) {
+                    mVsyncStop = false;
+                    mVsyncThread = std::thread([this] { vsyncThreadMain(); });
+                }
+            } else {
+                mVsyncDisplays.erase(displayId);
+            }
+        }
+        mVsyncCv.notify_all();
+    }
+
+    void removeVsyncDisplay(int64_t displayId) {
+        {
+            std::lock_guard<std::mutex> lock(mVsyncMutex);
+            mVsyncDisplays.erase(displayId);
+        }
+        mVsyncCv.notify_all();
+    }
+
+    void vsyncThreadMain() {
+        while (true) {
+            std::set<int64_t> displays;
+            {
+                std::unique_lock<std::mutex> lock(mVsyncMutex);
+                mVsyncCv.wait(lock, [this] {
+                    return mVsyncStop || !mVsyncDisplays.empty();
+                });
+                if (mVsyncStop) break;
+            }
+            std::this_thread::sleep_for(std::chrono::nanoseconds(kVsyncPeriodNs));
+            {
+                std::unique_lock<std::mutex> lock(mVsyncMutex);
+                if (mVsyncStop) break;
+                displays = mVsyncDisplays;
+            }
+            if (displays.empty()) continue;
+            const int64_t timestamp = monotonicNowNs();
+            std::shared_ptr<IComposerCallback> callback;
+            std::vector<std::pair<int64_t, int32_t>> targets;
+            {
+                std::lock_guard<std::mutex> lock(mMutex);
+                callback = mCallback;
+                for (int64_t id : displays) {
+                    DisplayState* display = findDisplayLocked(id);
+                    if (!display) continue;
+                    display->lastVsyncNs = timestamp;
+                    targets.emplace_back(id, display->vsyncPeriodNs);
+                }
+            }
+            if (!callback) continue;
+            for (const auto& [id, periodNs] : targets) {
+                auto status = callback->onVsync(id, timestamp, periodNs);
+                if (!status.isOk()) {
+                    fprintf(stderr, "composer: onVsync(%lld) failed: %s\n",
+                            static_cast<long long>(id), status.getDescription().c_str());
+                }
+            }
+        }
+    }
+
+    std::mutex mMutex;
+    std::map<int64_t, DisplayState> mDisplays;
+    int64_t mNextDisplayId = kFirstVirtualDisplayId;
+    std::shared_ptr<IComposerCallback> mCallback;
+    bool mRefreshRateDebugEnabled = false;
+
+    std::mutex mVsyncMutex;
+    std::condition_variable mVsyncCv;
+    std::set<int64_t> mVsyncDisplays;
+    bool mVsyncStop = false;
+    std::thread mVsyncThread;
+};
+
+class ComposerService final : public BnComposer {
+public:
+    ::ndk::ScopedAStatus createClient(
+            std::shared_ptr<IComposerClient>* _aidl_return) override {
+        if (!_aidl_return) {
+            return ::ndk::ScopedAStatus::fromServiceSpecificError(
+                    IComposerClient::EX_BAD_PARAMETER);
+        }
+        auto client = ndk::SharedRefBase::make<ComposerClient>();
+        *_aidl_return = std::move(client);
+        return ::ndk::ScopedAStatus::ok();
+    }
+
+    ::ndk::ScopedAStatus getCapabilities(
+            std::vector<Capability>* _aidl_return) override {
+        if (!_aidl_return) {
+            return ::ndk::ScopedAStatus::fromServiceSpecificError(
+                    IComposerClient::EX_BAD_PARAMETER);
+        }
+        *_aidl_return = {Capability::PRESENT_FENCE_IS_NOT_RELIABLE};
+        return ::ndk::ScopedAStatus::ok();
+    }
+};
+
+}  // namespace
+
+int main() {
+    ABinderProcess_setThreadPoolMaxThreadCount(8);
+    ABinderProcess_startThreadPool();
+    auto service = ndk::SharedRefBase::make<ComposerService>();
+    binder_status_t status = STATUS_OK;
+    for (int attempt = 0; attempt < 100; attempt++) {
+        status = AServiceManager_addService(service->asBinder().get(), kServiceName);
+        if (status == STATUS_OK) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+    if (status != STATUS_OK) {
+        fprintf(stderr, "composer: failed to register %s: status=%d\n",
+                kServiceName, status);
+        return 1;
+    }
+    fprintf(stderr,
+            "composer: registered %s (primary display=%lld 1280x720@60Hz, "
+            "max virtual displays=%d)\n",
+            kServiceName, static_cast<long long>(kPrimaryDisplayId),
+            kMaxVirtualDisplayCount);
+    ABinderProcess_joinThreadPool();
+    return 0;
+}

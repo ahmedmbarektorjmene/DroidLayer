@@ -27,7 +27,7 @@ archive_sha1 = "8842a57a6b146423debb46c1496a9c0986aa1b9e"
 # truthfully as the locked upstream commit plus the ordered patch series; the
 # build script verifies the resulting Git tree hash and patch-series SHA-256.
 # Residual divergence semantics are documented in
-# docs/phase-2/android-bootstrap.md.
+# android/README.md.
 
 [[projects]]
 name = "frameworks/native"
@@ -97,3 +97,8 @@ system_tools_aidl = "d5c6d4c121711e94883f4823673c0b3d291653cf"
 external_fmtlib = "5dee8ff258e6e40937ac6d2d09be79c55472fe66"
 frameworks_native = "593e3052380a5890d9c5fcefcda1e7275f6a2c01"
 hardware_libhardware = "702e817de0374fffa5ba6d5edf4a6389cbe54d59"
+# hardware/interfaces is pinned at r2 for the project target, but the dev HAL
+# build generates AIDL headers from r1 commit 0162af698935100a590b7359581ac8b1b80693e5
+# to match the r1-based prebuilt payload CE2A.260420.051.A3 (r2 DisplayCommand
+# added vsyncId and is ABI-incompatible with r1 payload libraries; blocker B9).
+hardware_interfaces_payload_match = "0162af698935100a590b7359581ac8b1b80693e5"

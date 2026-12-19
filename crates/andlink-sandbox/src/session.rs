@@ -1056,7 +1056,7 @@ const SECCOMP_RET_KILL_PROCESS: u32 = 0x80000000;
 
 fn apply_seccomp_app() -> Result<(), String> {
     // Baseline app denylist (Milestone 1). Hardening to a tested allowlist is
-    // tracked in docs/phase-2/blockers.md (B11) and must not be treated as a
+    // tracked in android/README.md (B11) and must not be treated as a
     // complete sandbox policy.
     let denied: &[i64] = &[
         libc::SYS_ptrace,

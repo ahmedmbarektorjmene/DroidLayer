@@ -3,7 +3,7 @@
 # Builds the project-owned test APK, validates it through the production
 # 'andlink apk' CLI/library, and checks negative cases (corrupt, unsupported
 # ABI, unsigned). This does NOT claim PackageManager installation; see
-# docs/phase-2/apk-installation.md.
+# android/graphics.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

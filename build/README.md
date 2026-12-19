@@ -26,7 +26,7 @@
   for such development stages so it cannot be confused with a pinned-source
   release build.
 - The runtime bundle contract consumed by the host runtime is defined in
-  `docs/phase-2/architecture.md`. A production stage tool must emit that layout
+  `README.md`. A production stage tool must emit that layout
   (system, system_ext, product, vendor, apex, linkerconfig, property_info,
   manifest.toml) plus checksums/SBOM/source-offer metadata.
 
