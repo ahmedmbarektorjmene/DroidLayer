@@ -24,16 +24,22 @@ by it.
   accept/present/vsync/virtual-display checks against the development payload.
 - **SwiftShader:** genuine Bionic x86_64 SwiftShader Vulkan ICD built
   reproducibly from pinned source and staged into the development bundle.
-- **APK preflight (partial M4):** host-side `andlink apk inspect/check`
-  validates ZIP/manifest metadata, signature scheme presence, x86_64 ABI policy
-  and split rejection; signed test APK source is under `tests/apk/`. Genuine
-  PackageManager/installd installation is **not** implemented and
-  `andlink install` is not exposed.
+- **APK preflight and install/launch (dev payload):** host-side `andlink apk
+  inspect/check` validates ZIP/manifest metadata, signature scheme presence,
+  x86_64 ABI policy and split rejection; signed test APK source is under
+  `tests/apk/`. `andlink install <FILE.apk>` stages the APK inside the session
+  `/data` and installs it through genuine `cmd package install` ->
+  PackageManager/installd. `andlink launch <PACKAGE> [ACTIVITY]` resolves the
+  launcher activity through PackageManager and starts it through genuine
+  `cmd activity start-activity -W` -> ActivityManager/Zygote. Verified on the
+  development payload with the test APK: install reports `Success`, Zygote
+  forks the app process, and `MainActivity` is created and resumed.
 
-**Not yet achieved:** framework boot (SurfaceFlinger/DisplayManager/
-system_server), ANGLE GLES rendering validation, APK install, app launch,
-Wayland window presentation/input, audio/network. The runtime does **not** yet
-run Android applications end to end.
+**Not yet achieved:** complete framework/desktop bring-up (SystemUI/Bluetooth
+property permissions, SELinux gaps, SurfaceFlinger/DisplayManager), ANGLE GLES
+rendering validation, Wayland window presentation/input, audio/network, and
+production r2 payload rebuild. The runtime does not yet present Android apps
+as desktop windows.
 
 ## Repository layout
 
@@ -41,7 +47,7 @@ run Android applications end to end.
       andlink-sandbox/      session namespace sandbox + in-session supervisor
       andlink-runtime/      config, layout, bundle contract, ID maps, doctor, IPC
       andlinkd/             host daemon: supervision, restarts, state, control
-      andlink-cli/          `andlink` CLI (init, doctor, status, shutdown, apk)
+      andlink-cli/          `andlink` CLI (init, doctor, status, shutdown, install, launch, apk)
     android/                pinned upstream source lock, forks and patches
       graphics/             project-owned host-backed allocator/mapper/composer HAL
       patches/              minimal ordered upstream patch series

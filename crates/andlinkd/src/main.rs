@@ -1,12 +1,16 @@
+use andlink_runtime::apk::preflight_apk;
 use andlink_runtime::bundle::Bundle;
 use andlink_runtime::config::{self, Profile, ResolvedConfig, RestartPolicy, TaskConfig};
 use andlink_runtime::control::{
-    ControlRequest, ControlResponse, DaemonStatus, ExitReport, SessionStatus, StatusReport,
-    TaskStatusReport,
+    ControlRequest, ControlResponse, DaemonStatus, ExitReport, OperationResult, SessionStatus,
+    StatusReport, TaskStatusReport,
 };
 use andlink_runtime::idmap;
 use andlink_runtime::layout::{InstanceLock, RuntimeLayout};
-use andlink_sandbox::{SandboxSpec, SessionCommand, SessionEvent, TaskProfile, TaskSpec};
+use andlink_sandbox::{
+    SandboxSpec, SessionCommand, SessionEvent, StdioMode, TaskProfile, TaskSpec,
+};
+use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
 use std::os::fd::{AsRawFd, RawFd};
@@ -99,6 +103,19 @@ struct SessionHandle {
     landlock_abi: Option<i64>,
 }
 
+#[derive(Debug, Clone)]
+struct OpCompletion {
+    code: Option<i32>,
+    signal: Option<i32>,
+}
+
+struct PendingOp {
+    action: String,
+    spawned: bool,
+    completion: Option<OpCompletion>,
+    error: Option<String>,
+}
+
 struct Daemon {
     cfg: ResolvedConfig,
     layout: RuntimeLayout,
@@ -115,6 +132,8 @@ struct Daemon {
     session_backoff_ms: u64,
     session_error: Option<String>,
     tasks: Vec<TaskRuntime>,
+    pending_ops: HashMap<String, PendingOp>,
+    next_op_seq: u64,
     shutting_down: bool,
     shutdown_deadline: Option<Instant>,
     clean_shutdown: bool,
@@ -443,6 +462,19 @@ impl Daemon {
             }
             SessionEvent::Pong => {}
             SessionEvent::Spawned { id, pid } => {
+                let op_started = if let Some(op) = self.pending_ops.get_mut(&id) {
+                    op.spawned = true;
+                    Some(op.action.clone())
+                } else {
+                    None
+                };
+                if let Some(action) = op_started {
+                    self.log(
+                        "INFO",
+                        &format!("{action} operation {id} started pid={pid}"),
+                    );
+                    return;
+                }
                 let msg = if let Some(t) = self.tasks.iter_mut().find(|t| t.cfg.id == id) {
                     t.state = "running".into();
                     t.pid = Some(pid);
@@ -457,6 +489,19 @@ impl Daemon {
                 self.write_state();
             }
             SessionEvent::Exited { id, code, signal } => {
+                let op_done = if let Some(op) = self.pending_ops.get_mut(&id) {
+                    op.completion = Some(OpCompletion { code, signal });
+                    Some(op.action.clone())
+                } else {
+                    None
+                };
+                if let Some(action) = op_done {
+                    self.log(
+                        "INFO",
+                        &format!("{action} operation {id} exited code={code:?} signal={signal:?}"),
+                    );
+                    return;
+                }
                 let mut log_msg = None;
                 if let Some(t) = self.tasks.iter_mut().find(|t| t.cfg.id == id) {
                     t.pid = None;
@@ -521,6 +566,11 @@ impl Daemon {
             }
             SessionEvent::Error { message } => {
                 self.log("ERROR", &format!("session error: {message}"));
+                for op in self.pending_ops.values_mut() {
+                    if !op.spawned && op.completion.is_none() && op.error.is_none() {
+                        op.error = Some(message.clone());
+                    }
+                }
                 self.session_error = Some(message);
                 self.write_state();
             }
@@ -627,6 +677,457 @@ impl Daemon {
         }
     }
 
+    fn staging_root(&self) -> PathBuf {
+        self.layout.data_dir.join(".andlink-staging")
+    }
+
+    fn clean_staging_root(&mut self) {
+        let root = self.staging_root();
+        if root.exists() {
+            if let Err(e) = fs::remove_dir_all(&root) {
+                self.log("WARN", &format!("clean {}: {e}", root.display()));
+            }
+        }
+    }
+
+    fn ensure_staging_dir(&mut self, id: &str) -> Result<PathBuf, String> {
+        let root = self.staging_root();
+        fs::create_dir_all(&root)
+            .map_err(|e| format!("create staging root {}: {e}", root.display()))?;
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o755))
+            .map_err(|e| format!("chmod staging root: {e}"))?;
+        let dir = root.join(id);
+        fs::create_dir_all(&dir)
+            .map_err(|e| format!("create staging dir {}: {e}", dir.display()))?;
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755))
+            .map_err(|e| format!("chmod staging dir: {e}"))?;
+        Ok(dir)
+    }
+
+    fn cleanup_staging_dir(&mut self, dir: &Path) {
+        if let Err(e) = fs::remove_dir_all(dir) {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                self.log("WARN", &format!("remove staging {}: {e}", dir.display()));
+            }
+        }
+    }
+
+    fn allocate_op_id(&mut self, action: &str) -> String {
+        self.next_op_seq = self.next_op_seq.saturating_add(1);
+        format!("{action}-{}-{}", std::process::id(), self.next_op_seq)
+    }
+
+    fn wait_for_session_ready(&mut self, timeout: Duration) -> Result<(), String> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            if self.session.as_ref().map(|s| s.ready).unwrap_or(false) {
+                return Ok(());
+            }
+            if self.shutting_down || STOP_REQUESTED.load(Ordering::Relaxed) {
+                return Err("daemon is shutting down".into());
+            }
+            if Instant::now() >= deadline {
+                return Err(format!(
+                    "Android session is not ready (state={})",
+                    self.session_state
+                ));
+            }
+            self.drain_session_events();
+            self.reap_session();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn spawn_op_task(
+        &mut self,
+        id: &str,
+        action: &str,
+        script: &str,
+        args: Vec<String>,
+    ) -> Result<(), String> {
+        let mut argv = vec!["-c".to_string(), script.to_string(), "andlink".to_string()];
+        argv.extend(args);
+        let task = TaskSpec {
+            id: id.to_string(),
+            program: "/system/bin/sh".to_string(),
+            args: argv,
+            env: Default::default(),
+            profile: TaskProfile::System,
+            uid: None,
+            gid: None,
+            property_permissions: Vec::new(),
+            capabilities: Vec::new(),
+            interfaces: Vec::new(),
+            sockets: Vec::new(),
+            stdio: StdioMode::Inherit,
+        };
+        self.pending_ops.insert(
+            id.to_string(),
+            PendingOp {
+                action: action.to_string(),
+                spawned: false,
+                completion: None,
+                error: None,
+            },
+        );
+        let cmd = SessionCommand::Spawn { task };
+        let sent = match self.session.as_mut() {
+            Some(session) if session.ready => send_session_command(&mut session.stream, &cmd),
+            Some(_) => Err("Android session is not ready".into()),
+            None => Err("Android session is not running".into()),
+        };
+        if let Err(e) = sent {
+            self.pending_ops.remove(id);
+            return Err(e);
+        }
+        self.log("INFO", &format!("requested {action} operation {id}"));
+        Ok(())
+    }
+
+    fn kill_op_task(&mut self, id: &str) {
+        if let Some(session) = self.session.as_mut() {
+            let cmd = SessionCommand::Kill { id: id.to_string() };
+            let _ = send_session_command(&mut session.stream, &cmd);
+        }
+    }
+
+    fn wait_for_op(&mut self, id: &str, timeout: Duration) -> Result<OpCompletion, String> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            if let Some(op) = self.pending_ops.get(id) {
+                if let Some(completion) = &op.completion {
+                    let completion = completion.clone();
+                    self.pending_ops.remove(id);
+                    return Ok(completion);
+                }
+                if let Some(error) = &op.error {
+                    let error = error.clone();
+                    self.pending_ops.remove(id);
+                    return Err(error);
+                }
+            } else {
+                return Err(format!("operation {id} was lost"));
+            }
+            self.drain_session_events();
+            self.reap_session();
+            if let Some(op) = self.pending_ops.get(id) {
+                if let Some(completion) = &op.completion {
+                    let completion = completion.clone();
+                    self.pending_ops.remove(id);
+                    return Ok(completion);
+                }
+                if let Some(error) = &op.error {
+                    let error = error.clone();
+                    self.pending_ops.remove(id);
+                    return Err(error);
+                }
+            } else {
+                return Err(format!("operation {id} was lost"));
+            }
+            if !self.session.as_ref().map(|s| s.ready).unwrap_or(false) {
+                self.pending_ops.remove(id);
+                return Err(format!(
+                    "Android session stopped while running operation {id}"
+                ));
+            }
+            if self.shutting_down || STOP_REQUESTED.load(Ordering::Relaxed) {
+                self.kill_op_task(id);
+                self.pending_ops.remove(id);
+                return Err("daemon is shutting down".into());
+            }
+            if Instant::now() >= deadline {
+                self.kill_op_task(id);
+                self.pending_ops.remove(id);
+                return Err(format!("operation {id} timed out"));
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn read_op_output(path: &Path) -> String {
+        const MAX_OUTPUT: usize = 256 * 1024;
+        match fs::read(path) {
+            Ok(bytes) => {
+                if bytes.len() <= MAX_OUTPUT {
+                    String::from_utf8_lossy(&bytes).into_owned()
+                } else {
+                    let tail = &bytes[bytes.len() - MAX_OUTPUT..];
+                    format!(
+                        "[output truncated to last {MAX_OUTPUT} bytes]
+{}",
+                        String::from_utf8_lossy(tail)
+                    )
+                }
+            }
+            Err(_) => String::new(),
+        }
+    }
+
+    fn summarize_output(output: &str) -> String {
+        let line = output
+            .lines()
+            .rev()
+            .find(|l| !l.trim().is_empty())
+            .unwrap_or("")
+            .trim();
+        if line.chars().count() > 300 {
+            format!("{}...", line.chars().take(300).collect::<String>())
+        } else {
+            line.to_string()
+        }
+    }
+
+    fn validate_package_name(package: &str) -> Result<(), String> {
+        if package.is_empty() || package.len() > 255 {
+            return Err("package name must be 1..255 characters".into());
+        }
+        for segment in package.split('.') {
+            if segment.is_empty() || segment.len() > 64 {
+                return Err(format!("invalid package name {package:?}"));
+            }
+            let mut chars = segment.chars();
+            let Some(first) = chars.next() else {
+                return Err(format!("invalid package name {package:?}"));
+            };
+            if !(first.is_ascii_alphabetic() || first == '_') {
+                return Err(format!("invalid package name {package:?}"));
+            }
+            if !chars.all(|c| c.is_ascii_alphanumeric() || c == '_') {
+                return Err(format!("invalid package name {package:?}"));
+            }
+        }
+        Ok(())
+    }
+
+    fn validate_component_arg(activity: &str) -> Result<(), String> {
+        if activity.is_empty()
+            || activity.len() > 255
+            || activity == "."
+            || activity.contains("..")
+            || !activity
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '$' | '/'))
+        {
+            return Err(format!("invalid activity component {activity:?}"));
+        }
+        Ok(())
+    }
+
+    fn compose_component(package: &str, activity: Option<&str>) -> Result<Option<String>, String> {
+        let Some(activity) = activity else {
+            return Ok(None);
+        };
+        Self::validate_component_arg(activity)?;
+        if activity.contains('/') {
+            let Some((left, right)) = activity.split_once('/') else {
+                return Err(format!("invalid activity component {activity:?}"));
+            };
+            if left.is_empty() || right.is_empty() || right == "." {
+                return Err(format!("invalid activity component {activity:?}"));
+            }
+            return Ok(Some(activity.to_string()));
+        }
+        let class = if activity.starts_with('.') || activity.contains('.') {
+            activity.to_string()
+        } else {
+            format!(".{activity}")
+        };
+        Ok(Some(format!("{package}/{class}")))
+    }
+
+    fn handle_install(&mut self, apk_path: &str) -> ControlResponse {
+        if let Err(e) = self.wait_for_session_ready(Duration::from_secs(15)) {
+            return ControlResponse::error(format!("install: {e}"));
+        }
+        let resolved = match fs::canonicalize(apk_path) {
+            Ok(p) => p,
+            Err(e) => return ControlResponse::error(format!("install: {apk_path}: {e}")),
+        };
+        let md = match fs::metadata(&resolved) {
+            Ok(md) => md,
+            Err(e) => return ControlResponse::error(format!("install: stat APK: {e}")),
+        };
+        if !md.is_file() {
+            return ControlResponse::error(format!(
+                "install: {} is not a regular file",
+                resolved.display()
+            ));
+        }
+        let (_info, pf) = match preflight_apk(&resolved) {
+            Ok(v) => v,
+            Err(e) => return ControlResponse::error(format!("install preflight failed: {e}")),
+        };
+        let id = self.allocate_op_id("install");
+        let stage_dir = match self.ensure_staging_dir(&id) {
+            Ok(d) => d,
+            Err(e) => return ControlResponse::error(format!("install: {e}")),
+        };
+        let staged_apk = stage_dir.join("base.apk");
+        if let Err(e) = fs::copy(&resolved, &staged_apk) {
+            self.cleanup_staging_dir(&stage_dir);
+            return ControlResponse::error(format!("install: stage APK: {e}"));
+        }
+        if let Err(e) = fs::set_permissions(&staged_apk, fs::Permissions::from_mode(0o644)) {
+            self.cleanup_staging_dir(&stage_dir);
+            return ControlResponse::error(format!("install: chmod staged APK: {e}"));
+        }
+        let output_host = stage_dir.join("output");
+        let guest_dir = format!("/data/.andlink-staging/{id}");
+        let guest_apk = format!("{guest_dir}/base.apk");
+        let guest_output = format!("{guest_dir}/output");
+        let script = r#"out="$1"; apk="$2"; exec >"$out" 2>&1
+i=0
+while [ "$(/system/bin/getprop sys.boot_completed 2>/dev/null)" != "1" ]; do
+  i=$((i + 1))
+  if [ "$i" -ge 120 ]; then echo "timed out waiting for sys.boot_completed"; exit 1; fi
+  sleep 1
+done
+echo "Installing $apk"
+exec /system/bin/cmd package install -r --user 0 "$apk"
+"#;
+        if let Err(e) = self.spawn_op_task(&id, "install", script, vec![guest_output, guest_apk]) {
+            self.cleanup_staging_dir(&stage_dir);
+            return ControlResponse::error(format!("install: {e}"));
+        }
+        let completion = match self.wait_for_op(&id, Duration::from_secs(140)) {
+            Ok(c) => c,
+            Err(e) => {
+                self.cleanup_staging_dir(&stage_dir);
+                return ControlResponse::error(format!("install: {e}"));
+            }
+        };
+        let output = Self::read_op_output(&output_host);
+        self.cleanup_staging_dir(&stage_dir);
+        let result = OperationResult {
+            action: "install".into(),
+            exit_code: completion.code,
+            signal: completion.signal,
+            output: output.clone(),
+        };
+        let success = completion.code == Some(0)
+            && completion.signal.is_none()
+            && output.contains("Success")
+            && !output.contains("Failure [");
+        if success {
+            let msg = format!("installed package {}", pf.package_name);
+            self.log("INFO", &format!("{msg} from {}", resolved.display()));
+            ControlResponse {
+                ok: true,
+                error: None,
+                message: Some(msg),
+                status: None,
+                result: Some(result),
+            }
+        } else {
+            let summary = Self::summarize_output(&output);
+            let err = if summary.is_empty() {
+                format!(
+                    "package install failed (exit={:?} signal={:?})",
+                    completion.code, completion.signal
+                )
+            } else {
+                format!(
+                    "package install failed (exit={:?} signal={:?}): {summary}",
+                    completion.code, completion.signal
+                )
+            };
+            self.log("ERROR", &format!("{err} for {}", pf.package_name));
+            ControlResponse::failed_operation(err, result)
+        }
+    }
+
+    fn handle_launch(&mut self, package: &str, activity: Option<&str>) -> ControlResponse {
+        if let Err(e) = Self::validate_package_name(package) {
+            return ControlResponse::error(format!("launch: {e}"));
+        }
+        let component = match Self::compose_component(package, activity) {
+            Ok(c) => c,
+            Err(e) => return ControlResponse::error(format!("launch: {e}")),
+        };
+        if let Err(e) = self.wait_for_session_ready(Duration::from_secs(15)) {
+            return ControlResponse::error(format!("launch: {e}"));
+        }
+        let id = self.allocate_op_id("launch");
+        let stage_dir = match self.ensure_staging_dir(&id) {
+            Ok(d) => d,
+            Err(e) => return ControlResponse::error(format!("launch: {e}")),
+        };
+        let output_host = stage_dir.join("output");
+        let guest_dir = format!("/data/.andlink-staging/{id}");
+        let guest_output = format!("{guest_dir}/output");
+        let component_arg = component.clone().unwrap_or_else(|| "-".to_string());
+        let script = r#"out="$1"; pkg="$2"; component="$3"; exec >"$out" 2>&1
+i=0
+while [ "$(/system/bin/getprop sys.boot_completed 2>/dev/null)" != "1" ]; do
+  i=$((i + 1))
+  if [ "$i" -ge 120 ]; then echo "timed out waiting for sys.boot_completed"; exit 1; fi
+  sleep 1
+done
+if [ "$component" = "-" ]; then
+  component=$(/system/bin/cmd package resolve-activity --brief --user 0 -c android.intent.category.LAUNCHER "$pkg" | tail -n 1)
+  if [ -z "$component" ] || [ "$component" = "No activity found" ]; then
+    echo "no launcher activity found for package $pkg"; exit 1
+  fi
+fi
+echo "Launching $component"
+exec /system/bin/cmd activity start-activity -W -n "$component"
+"#;
+        if let Err(e) = self.spawn_op_task(
+            &id,
+            "launch",
+            script,
+            vec![guest_output, package.to_string(), component_arg],
+        ) {
+            self.cleanup_staging_dir(&stage_dir);
+            return ControlResponse::error(format!("launch: {e}"));
+        }
+        let completion = match self.wait_for_op(&id, Duration::from_secs(80)) {
+            Ok(c) => c,
+            Err(e) => {
+                self.cleanup_staging_dir(&stage_dir);
+                return ControlResponse::error(format!("launch: {e}"));
+            }
+        };
+        let output = Self::read_op_output(&output_host);
+        self.cleanup_staging_dir(&stage_dir);
+        let result = OperationResult {
+            action: "launch".into(),
+            exit_code: completion.code,
+            signal: completion.signal,
+            output: output.clone(),
+        };
+        let success = completion.code == Some(0)
+            && completion.signal.is_none()
+            && output.contains("Status: ok");
+        if success {
+            let target = component.unwrap_or_else(|| package.to_string());
+            let msg = format!("launched {target}");
+            self.log("INFO", &msg);
+            ControlResponse {
+                ok: true,
+                error: None,
+                message: Some(msg),
+                status: None,
+                result: Some(result),
+            }
+        } else {
+            let summary = Self::summarize_output(&output);
+            let err = if summary.is_empty() {
+                format!(
+                    "activity launch failed (exit={:?} signal={:?})",
+                    completion.code, completion.signal
+                )
+            } else {
+                format!(
+                    "activity launch failed (exit={:?} signal={:?}): {summary}",
+                    completion.code, completion.signal
+                )
+            };
+            self.log("ERROR", &format!("{err} for {package}"));
+            ControlResponse::failed_operation(err, result)
+        }
+    }
+
     fn begin_shutdown(&mut self) {
         if self.shutting_down {
             return;
@@ -707,6 +1208,10 @@ impl Daemon {
                 shutdown_after = true;
                 ControlResponse::message("shutting down")
             }
+            Ok(ControlRequest::Install { apk_path }) => self.handle_install(&apk_path),
+            Ok(ControlRequest::Launch { package, activity }) => {
+                self.handle_launch(&package, activity.as_deref())
+            }
             Err(e) => ControlResponse::error(format!("invalid request: {e}")),
         };
         if let Ok(mut s) = serde_json::to_string(&resp) {
@@ -728,6 +1233,7 @@ impl Daemon {
                 self.cfg.bundle_dir.display()
             ),
         );
+        self.clean_staging_root();
         self.start_session();
         loop {
             if STOP_REQUESTED.load(Ordering::Relaxed) {
@@ -919,6 +1425,8 @@ fn main() {
         session_backoff_ms: 500,
         session_error: None,
         tasks,
+        pending_ops: HashMap::new(),
+        next_op_seq: 0,
         shutting_down: false,
         shutdown_deadline: None,
         clean_shutdown: false,
@@ -926,4 +1434,76 @@ fn main() {
     };
     let code = daemon.run();
     std::process::exit(code);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validates_package_names() {
+        assert!(Daemon::validate_package_name("com.example.andlinktest").is_ok());
+        assert!(Daemon::validate_package_name("a.b_c._d1").is_ok());
+        for bad in [
+            "",
+            "com..app",
+            ".com.app",
+            "com.app.",
+            "1com.app",
+            "com.ex-app",
+        ] {
+            assert!(
+                Daemon::validate_package_name(bad).is_err(),
+                "expected {bad:?} to be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn composes_activity_components() {
+        assert_eq!(
+            Daemon::compose_component("com.example.app", None).unwrap(),
+            None
+        );
+        assert_eq!(
+            Daemon::compose_component("com.example.app", Some(".MainActivity"))
+                .unwrap()
+                .as_deref(),
+            Some("com.example.app/.MainActivity")
+        );
+        assert_eq!(
+            Daemon::compose_component("com.example.app", Some("MainActivity"))
+                .unwrap()
+                .as_deref(),
+            Some("com.example.app/.MainActivity")
+        );
+        assert_eq!(
+            Daemon::compose_component("com.example.app", Some("com.example.app.Other"))
+                .unwrap()
+                .as_deref(),
+            Some("com.example.app/com.example.app.Other")
+        );
+        assert_eq!(
+            Daemon::compose_component("com.example.app", Some("com.example.app/.Other"))
+                .unwrap()
+                .as_deref(),
+            Some("com.example.app/.Other")
+        );
+        for bad in ["", ".", "/", "com.example.app/", "../Main", "a b"] {
+            assert!(
+                Daemon::compose_component("com.example.app", Some(bad)).is_err(),
+                "expected {bad:?} to be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn summarizes_last_nonempty_output_line() {
+        assert_eq!(Daemon::summarize_output("one\n  two  \n\n"), "two");
+        assert_eq!(Daemon::summarize_output(""), "");
+        let long = "x".repeat(305);
+        let summary = Daemon::summarize_output(&long);
+        assert_eq!(summary.len(), 303);
+        assert!(summary.ends_with("..."));
+    }
 }

@@ -10,6 +10,19 @@ pub enum ControlRequest {
     Ping,
     Status,
     Shutdown,
+    /// Install a host APK into the running Android session through the
+    /// genuine PackageManager/installd pipeline.
+    Install {
+        apk_path: String,
+    },
+    /// Launch an installed package through ActivityManager/Zygote. When
+    /// activity is omitted the package's launcher activity is resolved by
+    /// PackageManager.
+    Launch {
+        package: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        activity: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -58,6 +71,15 @@ pub struct StatusReport {
     pub tasks: Vec<TaskStatusReport>,
 }
 
+/// Result of a one-shot runtime operation (install or launch).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OperationResult {
+    pub action: String,
+    pub exit_code: Option<i32>,
+    pub signal: Option<i32>,
+    pub output: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ControlResponse {
     pub ok: bool,
@@ -67,6 +89,8 @@ pub struct ControlResponse {
     pub message: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub status: Option<StatusReport>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub result: Option<OperationResult>,
 }
 
 impl ControlResponse {
@@ -76,6 +100,7 @@ impl ControlResponse {
             error: None,
             message: None,
             status: None,
+            result: None,
         }
     }
     pub fn message(msg: impl Into<String>) -> Self {
@@ -84,6 +109,7 @@ impl ControlResponse {
             error: None,
             message: Some(msg.into()),
             status: None,
+            result: None,
         }
     }
     pub fn status(status: StatusReport) -> Self {
@@ -92,6 +118,7 @@ impl ControlResponse {
             error: None,
             message: None,
             status: Some(status),
+            result: None,
         }
     }
     pub fn error(msg: impl Into<String>) -> Self {
@@ -100,6 +127,25 @@ impl ControlResponse {
             error: Some(msg.into()),
             message: None,
             status: None,
+            result: None,
+        }
+    }
+    pub fn operation(result: OperationResult) -> Self {
+        Self {
+            ok: true,
+            error: None,
+            message: None,
+            status: None,
+            result: Some(result),
+        }
+    }
+    pub fn failed_operation(msg: impl Into<String>, result: OperationResult) -> Self {
+        Self {
+            ok: false,
+            error: Some(msg.into()),
+            message: None,
+            status: None,
+            result: Some(result),
         }
     }
 }
@@ -111,8 +157,14 @@ pub fn send_request(
     let path = layout.socket_path();
     let mut stream = UnixStream::connect(&path)
         .map_err(|e| format!("connect {}: {e} (is andlinkd running?)", path.display()))?;
+    // One-shot install/launch requests wait for the Android task to finish.
+    let read_timeout = match request {
+        ControlRequest::Install { .. } => Duration::from_secs(150),
+        ControlRequest::Launch { .. } => Duration::from_secs(90),
+        _ => Duration::from_secs(5),
+    };
     stream
-        .set_read_timeout(Some(Duration::from_secs(5)))
+        .set_read_timeout(Some(read_timeout))
         .map_err(|e| format!("set read timeout: {e}"))?;
     stream
         .set_write_timeout(Some(Duration::from_secs(5)))
@@ -149,6 +201,32 @@ mod tests {
         );
         let status: ControlRequest = serde_json::from_str(r#"{"cmd":"status"}"#).unwrap();
         assert!(matches!(status, ControlRequest::Status));
+        assert_eq!(
+            serde_json::to_string(&ControlRequest::Install {
+                apk_path: "/tmp/app.apk".into()
+            })
+            .unwrap(),
+            r#"{"cmd":"install","apk_path":"/tmp/app.apk"}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&ControlRequest::Launch {
+                package: "com.example.app".into(),
+                activity: None
+            })
+            .unwrap(),
+            r#"{"cmd":"launch","package":"com.example.app"}"#
+        );
+        let launch: ControlRequest = serde_json::from_str(
+            r#"{"cmd":"launch","package":"com.example.app","activity":".MainActivity"}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            launch,
+            ControlRequest::Launch {
+                activity: Some(_),
+                ..
+            }
+        ));
         assert!(serde_json::from_str::<ControlRequest>(r#"{"cmd":"bogus"}"#).is_err());
     }
 
@@ -195,6 +273,26 @@ mod tests {
         let decoded: ControlResponse = serde_json::from_str(&text).unwrap();
         assert!(decoded.ok);
         assert_eq!(decoded.status.unwrap().tasks[0].id, "app");
+        let op = ControlResponse::operation(OperationResult {
+            action: "install".into(),
+            exit_code: Some(0),
+            signal: None,
+            output: "Success\n".into(),
+        });
+        let text = serde_json::to_string(&op).unwrap();
+        let decoded: ControlResponse = serde_json::from_str(&text).unwrap();
+        assert_eq!(decoded.result.unwrap().output, "Success\n");
+        let failed = ControlResponse::failed_operation(
+            "install failed",
+            OperationResult {
+                action: "install".into(),
+                exit_code: Some(1),
+                signal: None,
+                output: "Failure\n".into(),
+            },
+        );
+        assert!(!failed.ok);
+        assert_eq!(failed.result.unwrap().exit_code, Some(1));
         let err = ControlResponse::error("boom");
         let text = serde_json::to_string(&err).unwrap();
         assert!(text.contains("\"ok\":false"));

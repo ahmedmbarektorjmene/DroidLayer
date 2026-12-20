@@ -1,6 +1,6 @@
 use andlink_runtime::apk::{inspect_apk, preflight_apk, ApkInfo};
 use andlink_runtime::config::{self, default_config_path, render_initial_config, ResolvedConfig};
-use andlink_runtime::control::{send_request, ControlRequest, StatusReport};
+use andlink_runtime::control::{send_request, ControlRequest, ControlResponse, StatusReport};
 use andlink_runtime::hostcheck;
 use andlink_runtime::layout::RuntimeLayout;
 use std::fs;
@@ -16,6 +16,8 @@ fn usage() -> ! {
     );
     eprintln!("  status [--config PATH]                         query andlinkd status");
     eprintln!("  shutdown [--config PATH]                       request graceful daemon shutdown");
+    eprintln!("  install <FILE.apk> [--config PATH]             install APK via Android PackageManager/installd");
+    eprintln!("  launch <PACKAGE> [ACTIVITY] [--config PATH]    launch installed app via ActivityManager/Zygote");
     eprintln!("  apk inspect <FILE.apk> [--json]                inspect APK metadata and install preflight");
     eprintln!("  apk check <FILE.apk> [--json]                  validate APK install preflight (exit 1 if unsupported)");
     eprintln!("  version                                        print version");
@@ -159,6 +161,27 @@ fn print_status(s: &StatusReport) {
         println!(
             "task {}: state={} profile={} uid={:?} gid={:?} pid={:?} restarts={} last_exit={:?}",
             t.id, t.state, t.profile, t.uid, t.gid, t.pid, t.restarts, t.last_exit
+        );
+    }
+}
+
+fn report_operation(label: &str, resp: ControlResponse) {
+    if let Some(result) = &resp.result {
+        if !result.output.is_empty() {
+            print!("{}", result.output);
+            if !result.output.ends_with('\n') {
+                println!();
+            }
+        }
+    }
+    if resp.ok {
+        if let Some(msg) = resp.message {
+            println!("{msg}");
+        }
+    } else {
+        eprintln!(
+            "andlink {label}: {}",
+            resp.error.unwrap_or_else(|| "request failed".into())
         );
     }
 }
@@ -309,6 +332,87 @@ fn main() {
                 }
                 Err(e) => {
                     eprintln!("andlink shutdown: {e}");
+                    exit(1);
+                }
+            }
+        }
+        "install" => {
+            let Some(apk) = positional.get(1) else {
+                eprintln!("andlink install: APK path is required");
+                exit(2);
+            };
+            if positional.len() > 2 {
+                eprintln!("andlink install: too many arguments");
+                exit(2);
+            }
+            let apk_path = match fs::canonicalize(apk) {
+                Ok(p) => p,
+                Err(e) => {
+                    eprintln!("andlink install: {apk}: {e}");
+                    exit(1);
+                }
+            };
+            if let Err(e) = preflight_apk(&apk_path) {
+                eprintln!("andlink install: preflight failed: {e}");
+                exit(1);
+            }
+            let cfg = match ResolvedConfig::load(&config_path) {
+                Ok(c) => c,
+                Err(e) => {
+                    eprintln!("andlink install: {e}");
+                    exit(2);
+                }
+            };
+            let layout = RuntimeLayout::from_config(&cfg);
+            let request = ControlRequest::Install {
+                apk_path: apk_path.display().to_string(),
+            };
+            match send_request(&layout, &request) {
+                Ok(resp) => {
+                    let ok = resp.ok;
+                    report_operation("install", resp);
+                    if !ok {
+                        exit(1);
+                    }
+                }
+                Err(e) => {
+                    eprintln!("andlink install: {e}");
+                    exit(1);
+                }
+            }
+        }
+        "launch" => {
+            let Some(package) = positional.get(1) else {
+                eprintln!("andlink launch: package name is required");
+                exit(2);
+            };
+            if positional.len() > 3 {
+                eprintln!("andlink launch: too many arguments");
+                exit(2);
+            }
+            let activity = positional.get(2).cloned();
+            let cfg = match ResolvedConfig::load(&config_path) {
+                Ok(c) => c,
+                Err(e) => {
+                    eprintln!("andlink launch: {e}");
+                    exit(2);
+                }
+            };
+            let layout = RuntimeLayout::from_config(&cfg);
+            let request = ControlRequest::Launch {
+                package: package.clone(),
+                activity,
+            };
+            match send_request(&layout, &request) {
+                Ok(resp) => {
+                    let ok = resp.ok;
+                    report_operation("launch", resp);
+                    if !ok {
+                        exit(1);
+                    }
+                }
+                Err(e) => {
+                    eprintln!("andlink launch: {e}");
                     exit(1);
                 }
             }
