@@ -70,6 +70,28 @@ patches = (
         [(0x155B0, bytes.fromhex("554889"), bytes.fromhex("31c0c3"))],
         "libnetd_updatable_init",
     ),
+    (
+        "apex/com.android.tethering/lib64/libnetd_resolv.so",
+        [(0x1BFDB4, bytes.fromhex("756d"), bytes.fromhex("9090"))],
+        "DnsProxyListener missing-BPF abort branch",
+    ),
+    (
+        "apex/com.android.tethering/lib64/libservice-connectivity.so",
+        [(0xBB17, bytes.fromhex("0f8416010000"), bytes.fromhex("909090909090"))],
+        "ClatCoordinator required-file abort branch",
+    ),
+    (
+        # Without a SELinux LSM the binder driver cannot produce a security
+        # context for FLAT_BINDER_FLAG_TXN_SECURITY_CTX nodes; every call to a
+        # service that requested SID attribution (keystore2) fails with
+        # BR_FAILED_REPLY (-EOPNOTSUPP). The host has no SELinux, so ignore
+        # BBinder::setRequestingSid() in the dev overlay. Production replaces
+        # this with a frameworks/native source patch gated on
+        # is_selinux_enabled().
+        "system/lib64/libbinder.so",
+        [(0xB8260, bytes.fromhex("55"), bytes.fromhex("c3"))],
+        "BBinder::setRequestingSid without SELinux",
+    ),
 )
 
 for rel, edits, label in patches:
@@ -101,23 +123,12 @@ patch_dev_netd
 
 # The sandbox cannot mount APEX payload images (no CAP_SYS_ADMIN outside its
 # user namespace), so the prepared payload exposes the pre-extracted APEX
-# payloads under /apex. ApexManager only scans APKs reportet by apexd; because
-# apexd cannot mount in the sandbox, expose the same APEX APK directories in
-# the system app scan paths so PackageManager still parses the genuine APKs.
-expose_apex_apps() {
-  local kind src dir name rel
-  for kind in priv-app app; do
-    mkdir -p "$OUT/system/$kind"
-    for src in "$OUT"/apex/*/"$kind"/*; do
-      [ -d "$src" ] || continue
-      dir="$(basename "$src")"
-      name="${dir%%@*}"
-      rel="../../apex/${src#"$OUT"/apex/}"
-      ln -sfn "$rel" "$OUT/system/$kind/$name"
-    done
-  done
-}
-expose_apex_apps
+# payloads under /apex. PackageManager scans APEX apps through the genuine
+# /apex/<module> paths reported by apexd; earlier development builds staged
+# symlinks from /system/app and /system/priv-app into /apex, which caused
+# duplicate-package skips against the genuine APEX scan. Remove those obsolete
+# links so only the real APEX locations are scanned.
+find "$OUT/system/app" "$OUT/system/priv-app" -maxdepth 1 -type l   -lname '../../apex/*' -delete 2>/dev/null || true
 cat > "$OUT/manifest.toml" <<'EOM'
 schema = 1
 android_version = "17"

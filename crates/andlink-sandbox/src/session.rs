@@ -1384,13 +1384,16 @@ fn provision_boot_data() -> Result<(), String> {
         ("/data/dalvik-cache/x86_64", 0o771, None, None),
         ("/data/misc", 0o1771, Some(1000), Some(9997)),
         ("/data/misc/installd", 0o700, None, None),
+        ("/data/misc/keystore", 0o700, Some(0), Some(0)),
         ("/data/misc/net", 0o750, Some(0), Some(2000)),
+        ("/data/misc/adb", 0o770, Some(0), Some(2000)),
         (
             "/data/misc/network_watchlist",
             0o774,
             Some(1000),
             Some(1000),
         ),
+        ("/data/media", 0o770, Some(1023), Some(1023)),
         ("/data/misc/user", 0o771, None, None),
         ("/data/misc/user/0", 0o750, Some(1000), Some(9997)),
         ("/data/misc_ce", 0o551, Some(1000), Some(9997)),
@@ -1419,6 +1422,11 @@ fn provision_boot_data() -> Result<(), String> {
         ("/data/misc/profiles/ref/0", 0o771, Some(1000), Some(1000)),
         ("/data/resource-cache", 0o771, Some(1000), Some(1000)),
         ("/data/system", 0o771, Some(1000), Some(1000)),
+        ("/data/system_ce", 0o771, Some(1000), Some(1000)),
+        ("/data/system_de", 0o550, Some(1000), Some(1000)),
+        ("/data/system_de/0", 0o771, Some(1000), Some(1000)),
+        ("/data/vendor_ce", 0o771, Some(1000), Some(1000)),
+        ("/data/vendor_de", 0o771, Some(1000), Some(1000)),
         ("/data/system/environ", 0o700, Some(1000), Some(1000)),
         ("/data/system/users", 0o775, Some(1000), Some(1000)),
         ("/data/tombstones", 0o775, Some(1000), Some(1000)),
@@ -1463,6 +1471,23 @@ fn provision_boot_data() -> Result<(), String> {
                 return Err(format!("chown {path}: {}", std::io::Error::last_os_error()));
             }
         }
+    }
+    // File-backed persistent data block used by GSI-style sessions where
+    // ro.frp.pst points at a regular file instead of a dedicated partition.
+    let pdb = "/data/gsi_persistent_data";
+    if !Path::new(pdb).exists() {
+        fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(pdb)
+            .map_err(|e| format!("create {pdb}: {e}"))?;
+    }
+    fs::set_permissions(pdb, fs::Permissions::from_mode(0o600))
+        .map_err(|e| format!("chmod {pdb}: {e}"))?;
+    let c = cpath(Path::new(pdb))?;
+    if unsafe { libc::chown(c.as_ptr(), 1000, 1000) } != 0 {
+        return Err(format!("chown {pdb}: {}", std::io::Error::last_os_error()));
     }
     Ok(())
 }

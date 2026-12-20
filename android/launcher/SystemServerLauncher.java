@@ -63,21 +63,46 @@ public final class SystemServerLauncher {
     }
 
     /**
+     * Mirror ZygoteInit.getOrCreateSystemServerClassLoader(). The genuine
+     * Zygote creates this loader with ClassLoaderFactory.createClassLoader so
+     * nativeloader attaches the shared system-server linker namespace (which
+     * exposes APEX public libraries such as libartservice.so) to it.
+     */
+    private static ClassLoader createSystemServerClassLoader() throws Exception {
+        String classpath = System.getenv("SYSTEMSERVERCLASSPATH");
+        if (classpath == null || classpath.isEmpty()) {
+            return SystemServerLauncher.class.getClassLoader();
+        }
+        Class<?> factory = Class.forName("com.android.internal.os.ClassLoaderFactory");
+        Class<?> vmRuntime = Class.forName("dalvik.system.VMRuntime");
+        int sdk = vmRuntime.getField("SDK_VERSION_CUR_DEVELOPMENT").getInt(null);
+        String libraryPath = System.getProperty("java.library.path");
+        ClassLoader parent = ClassLoader.getSystemClassLoader().getParent();
+        Method createLoader = factory.getMethod("createClassLoader",
+                String.class, String.class, String.class, ClassLoader.class,
+                int.class, boolean.class, String.class);
+        createLoader.setAccessible(true);
+        return (ClassLoader) createLoader.invoke(null, classpath,
+                libraryPath, libraryPath, parent, sdk, true, null);
+    }
+
+    /**
      * Mirror ZygoteInit.prefetchStandaloneSystemServerJars() before SystemServer
      * starts. Standalone APEX jars must be cached here because ZygoteInit is not
      * executing in this standalone development launch.
      */
-    private static void prefetchStandaloneSystemServerJars() throws Exception {
+    private static void prefetchStandaloneSystemServerJars(ClassLoader parent)
+            throws Exception {
         String jars = System.getenv("STANDALONE_SYSTEMSERVER_JARS");
         if (jars == null || jars.isEmpty()) {
             return;
         }
-        Class<?> factory =
-                Class.forName("com.android.internal.os.SystemServerClassLoaderFactory");
+        Class<?> factory = Class.forName(
+                "com.android.internal.os.SystemServerClassLoaderFactory",
+                true, parent);
         Method createLoader = factory.getDeclaredMethod(
                 "createClassLoader", String.class, ClassLoader.class);
         createLoader.setAccessible(true);
-        ClassLoader parent = SystemServerLauncher.class.getClassLoader();
         for (String jar : jars.split(":")) {
             if (!jar.isEmpty()) {
                 createLoader.invoke(null, jar, parent);
@@ -90,8 +115,11 @@ public final class SystemServerLauncher {
         System.loadLibrary("jnigraphics");
         System.loadLibrary("perfetto_framework_jni");
         installWtfGuard();
-        prefetchStandaloneSystemServerJars();
-        Class<?> server = Class.forName("com.android.server.SystemServer");
+        ClassLoader systemServerClassLoader = createSystemServerClassLoader();
+        Thread.currentThread().setContextClassLoader(systemServerClassLoader);
+        prefetchStandaloneSystemServerJars(systemServerClassLoader);
+        Class<?> server = Class.forName(
+                "com.android.server.SystemServer", true, systemServerClassLoader);
         server.getMethod("main", String[].class).invoke(null, (Object) args);
     }
 }
