@@ -19,6 +19,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 const CLONE_NEWUSER: libc::c_int = 0x10000000;
 const CLONE_NEWNS: libc::c_int = 0x00020000;
 const CLONE_NEWPID: libc::c_int = 0x20000000;
+const CLONE_NEWNET: libc::c_int = 0x40000000;
 
 const BINDERFS_MAX_NAME: usize = 255;
 const BINDER_CTL_ADD: libc::c_ulong = 0xc108_6201;
@@ -172,6 +173,36 @@ fn binderfs_add_device(bdir: &Path, name: &str, rootfs: &Path) -> Result<(), Str
             "binderfs node {} not visible after BINDER_CTL_ADD",
             name
         ));
+    }
+    Ok(())
+}
+
+fn bring_up_loopback() -> Result<(), String> {
+    const SIOCGIFFLAGS: libc::c_ulong = 0x8913;
+    const SIOCSIFFLAGS: libc::c_ulong = 0x8914;
+    const IFF_UP: i16 = 0x1;
+    let fd = unsafe { libc::socket(libc::AF_INET, libc::SOCK_DGRAM | libc::SOCK_CLOEXEC, 0) };
+    if fd < 0 {
+        return Err(format!("lo socket: {}", std::io::Error::last_os_error()));
+    }
+    let mut ifr = [0u8; 40];
+    ifr[..2].copy_from_slice(b"lo");
+    let rc = unsafe { libc::ioctl(fd, SIOCGIFFLAGS, ifr.as_mut_ptr()) };
+    if rc != 0 {
+        let e = std::io::Error::last_os_error();
+        unsafe { libc::close(fd) };
+        return Err(format!("SIOCGIFFLAGS lo: {e}"));
+    }
+    let flags = i16::from_ne_bytes([ifr[16], ifr[17]]);
+    let flags = flags | IFF_UP;
+    let bytes = flags.to_ne_bytes();
+    ifr[16] = bytes[0];
+    ifr[17] = bytes[1];
+    let rc = unsafe { libc::ioctl(fd, SIOCSIFFLAGS, ifr.as_ptr()) };
+    let err = std::io::Error::last_os_error();
+    unsafe { libc::close(fd) };
+    if rc != 0 {
+        return Err(format!("SIOCSIFFLAGS lo up: {err}"));
     }
     Ok(())
 }
@@ -532,6 +563,15 @@ pub fn run_session(spec: SandboxSpec, control_fd: RawFd) -> i32 {
                 "unshare(CLONE_NEWNS): {}",
                 std::io::Error::last_os_error()
             ));
+        }
+        if unsafe { libc::unshare(CLONE_NEWNET) } != 0 {
+            fail(format!(
+                "unshare(CLONE_NEWNET): {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+        if let Err(e) = bring_up_loopback() {
+            fail(e);
         }
         if let Err(e) = do_mount(
             None,
@@ -1344,6 +1384,13 @@ fn provision_boot_data() -> Result<(), String> {
         ("/data/dalvik-cache/x86_64", 0o771, None, None),
         ("/data/misc", 0o1771, Some(1000), Some(9997)),
         ("/data/misc/installd", 0o700, None, None),
+        ("/data/misc/net", 0o750, Some(0), Some(2000)),
+        (
+            "/data/misc/network_watchlist",
+            0o774,
+            Some(1000),
+            Some(1000),
+        ),
         ("/data/misc/user", 0o771, None, None),
         ("/data/misc/user/0", 0o750, Some(1000), Some(9997)),
         ("/data/misc_ce", 0o551, Some(1000), Some(9997)),
