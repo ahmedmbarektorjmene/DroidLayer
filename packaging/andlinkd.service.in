@@ -1,0 +1,16 @@
+[Unit]
+Description=Android-Linux runtime host daemon
+Documentation=https://github.com/andlink/andlink
+After=graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=@BINDIR@/andlinkd
+Restart=on-failure
+RestartSec=2
+TimeoutStopSec=15
+KillMode=mixed
+
+[Install]
+WantedBy=default.target

@@ -71,6 +71,8 @@ pub struct ApkInfo {
     pub package_name: String,
     pub version_code: Option<u64>,
     pub version_name: Option<String>,
+    /// Resolved application label used for host desktop shortcuts.
+    pub application_label: Option<String>,
     pub min_sdk: Option<u32>,
     pub target_sdk: Option<u32>,
     pub permissions: Vec<String>,
@@ -315,11 +317,18 @@ fn parse_string_pool(chunk: &[u8]) -> Result<StringPool, ApkError> {
     Ok(StringPool { strings })
 }
 
+#[derive(Debug, Clone)]
+enum ManifestText {
+    Literal(String),
+    Resource(u32),
+}
+
 #[derive(Debug, Default)]
 struct ManifestData {
     package_name: String,
     version_code: Option<u64>,
     version_name: Option<String>,
+    application_label: Option<ManifestText>,
     min_sdk: Option<u32>,
     target_sdk: Option<u32>,
     permissions: Vec<String>,
@@ -425,6 +434,7 @@ fn parse_axml_manifest(data: &[u8]) -> Result<ManifestData, ApkError> {
                     ["manifest", "application"] => {
                         manifest.extract_native_libs =
                             attr_bool(&attrs, &pool, "extractNativeLibs");
+                        manifest.application_label = attr_text(&attrs, "label");
                     }
                     ["manifest", "application", "meta-data"] => {
                         if attr_str(&attrs, "name").as_deref()
@@ -604,6 +614,18 @@ fn resolve_attrs(attrs: Vec<Attr>, pool: &StringPool) -> Result<Vec<Attr>, ApkEr
     Ok(out)
 }
 
+fn attr_text(attrs: &[Attr], name: &str) -> Option<ManifestText> {
+    let attr = attrs.iter().find(|a| a.name == name)?;
+    if attr.data_type == TYPE_REFERENCE && attr.data != 0 {
+        return Some(ManifestText::Resource(attr.data));
+    }
+    attr.raw_value
+        .as_ref()
+        .filter(|s| !s.is_empty())
+        .cloned()
+        .map(ManifestText::Literal)
+}
+
 fn attr_str(attrs: &[Attr], name: &str) -> Option<String> {
     // String attributes are resolved without the pool because raw strings are
     // already decoded; typed strings are uncommon in these manifest fields.
@@ -625,6 +647,245 @@ fn attr_bool(attrs: &[Attr], pool: &StringPool, name: &str) -> Option<bool> {
         .iter()
         .find(|a| a.name == name)
         .and_then(|a| a.as_bool(pool))
+}
+
+const RES_TABLE_TYPE: u16 = 0x0002;
+const RES_TABLE_PACKAGE_TYPE: u16 = 0x0200;
+const RES_TABLE_TYPE_TYPE: u16 = 0x0201;
+const TYPE_NULL: u8 = 0x00;
+const TYPE_DYNAMIC_REFERENCE: u8 = 0x07;
+const RES_TABLE_TYPE_FLAG_SPARSE: u8 = 0x01;
+const RES_TABLE_TYPE_FLAG_OFFSET16: u8 = 0x02;
+
+#[derive(Debug)]
+struct ResTypeChunk {
+    type_id: u8,
+    flags: u8,
+    entry_count: u32,
+    header_size: usize,
+    entries_start: usize,
+    chunk_offset: usize,
+    is_default_config: bool,
+}
+
+#[derive(Debug)]
+struct ResPackage {
+    id: u32,
+    type_chunks: Vec<ResTypeChunk>,
+}
+
+#[derive(Debug, Default)]
+struct ResourceTable {
+    data: Vec<u8>,
+    global_strings: Vec<String>,
+    packages: Vec<ResPackage>,
+}
+
+enum ResolvedValue {
+    String(String),
+    Reference(u32),
+    Other,
+}
+
+impl ResourceTable {
+    fn parse(data: Vec<u8>) -> Option<Self> {
+        if data.len() < 12 || rd_u16(&data, 0)? != RES_TABLE_TYPE {
+            return None;
+        }
+        let header_size = rd_u16(&data, 2)? as usize;
+        let total_size = rd_u32(&data, 4)? as usize;
+        if header_size < 12 || header_size > data.len() || total_size > data.len() {
+            return None;
+        }
+        let mut table = ResourceTable {
+            data,
+            global_strings: Vec::new(),
+            packages: Vec::new(),
+        };
+        let mut off = header_size;
+        while off + 8 <= total_size {
+            let chunk_type = rd_u16(&table.data, off)?;
+            let chunk_header = rd_u16(&table.data, off + 2)? as usize;
+            let chunk_size = rd_u32(&table.data, off + 4)? as usize;
+            if chunk_header < 8 || chunk_size < chunk_header || off + chunk_size > total_size {
+                break;
+            }
+            match chunk_type {
+                RES_STRING_POOL_TYPE => {
+                    if table.global_strings.is_empty() {
+                        if let Ok(pool) = parse_string_pool(&table.data[off..off + chunk_size]) {
+                            table.global_strings = pool.strings;
+                        }
+                    }
+                }
+                RES_TABLE_PACKAGE_TYPE => {
+                    if let Some(pkg) = parse_resource_package(&table.data, off, chunk_size) {
+                        table.packages.push(pkg);
+                    }
+                }
+                _ => {}
+            }
+            off += chunk_size;
+        }
+        Some(table)
+    }
+
+    fn resolve_string(&self, res_id: u32) -> Option<String> {
+        let mut current = res_id;
+        for _ in 0..8 {
+            match self.lookup(current)? {
+                ResolvedValue::String(s) => return Some(s),
+                ResolvedValue::Reference(next) if next != 0 && next != current => {
+                    current = next;
+                }
+                _ => return None,
+            }
+        }
+        None
+    }
+
+    fn lookup(&self, res_id: u32) -> Option<ResolvedValue> {
+        let pkg_id = (res_id >> 24) & 0xff;
+        let type_id = ((res_id >> 16) & 0xff) as u8;
+        let entry_idx = (res_id & 0xffff) as u16;
+        let pkg = self.packages.iter().find(|p| p.id == pkg_id)?;
+        let mut selected: Option<&ResTypeChunk> = None;
+        for chunk in &pkg.type_chunks {
+            if chunk.type_id != type_id {
+                continue;
+            }
+            if chunk.is_default_config {
+                selected = Some(chunk);
+                break;
+            }
+            if selected.is_none() {
+                selected = Some(chunk);
+            }
+        }
+        let chunk = selected?;
+        let entry_off = self.entry_offset(chunk, entry_idx)?;
+        let base = chunk
+            .chunk_offset
+            .checked_add(chunk.entries_start)?
+            .checked_add(entry_off)?;
+        let entry_size = rd_u16(&self.data, base)? as usize;
+        let entry_flags = rd_u16(&self.data, base + 2)?;
+        if entry_flags & 0x0001 != 0 || entry_flags & 0x0008 != 0 || entry_size < 8 {
+            return None;
+        }
+        let value_pos = base.checked_add(entry_size)?;
+        if value_pos + 8 > self.data.len() {
+            return None;
+        }
+        let data_type = self.data[value_pos + 3];
+        let data = rd_u32(&self.data, value_pos + 4)?;
+        match data_type {
+            TYPE_STRING => self
+                .global_strings
+                .get(data as usize)
+                .cloned()
+                .map(ResolvedValue::String),
+            TYPE_REFERENCE | TYPE_DYNAMIC_REFERENCE => Some(ResolvedValue::Reference(data)),
+            TYPE_NULL => Some(ResolvedValue::Other),
+            _ => Some(ResolvedValue::Other),
+        }
+    }
+
+    fn entry_offset(&self, chunk: &ResTypeChunk, entry_idx: u16) -> Option<usize> {
+        let offsets_pos = chunk.chunk_offset.checked_add(chunk.header_size)?;
+        let entries_pos = chunk.chunk_offset.checked_add(chunk.entries_start)?;
+        if chunk.flags & RES_TABLE_TYPE_FLAG_SPARSE != 0 {
+            let mut p = offsets_pos;
+            for _ in 0..chunk.entry_count {
+                let idx = rd_u16(&self.data, p)?;
+                let off = rd_u16(&self.data, p + 2)?;
+                if idx == entry_idx {
+                    if off == 0xffff {
+                        return None;
+                    }
+                    return Some((off as usize) * 4);
+                }
+                p += 4;
+            }
+            return None;
+        }
+        if entry_idx as u32 >= chunk.entry_count {
+            return None;
+        }
+        if chunk.flags & RES_TABLE_TYPE_FLAG_OFFSET16 != 0 {
+            let upos = offsets_pos.checked_add((entry_idx as usize) * 2)?;
+            let off = rd_u16(&self.data, upos)?;
+            if off == 0xffff {
+                return None;
+            }
+            return Some((off as usize) * 4);
+        }
+        let upos = offsets_pos.checked_add((entry_idx as usize) * 4)?;
+        let off = rd_u32(&self.data, upos)?;
+        if off == 0xffff_ffff || (upos + 4) > entries_pos {
+            return None;
+        }
+        Some(off as usize)
+    }
+}
+
+fn parse_resource_package(data: &[u8], pkg_off: usize, pkg_size: usize) -> Option<ResPackage> {
+    let header_size = rd_u16(data, pkg_off + 2)? as usize;
+    if header_size < 284 || header_size > pkg_size {
+        return None;
+    }
+    let id = rd_u32(data, pkg_off + 8)?;
+    let mut type_chunks = Vec::new();
+    let mut off = pkg_off + header_size;
+    let end = pkg_off + pkg_size;
+    while off + 8 <= end {
+        let chunk_type = rd_u16(data, off)?;
+        let chunk_header = rd_u16(data, off + 2)? as usize;
+        let chunk_size = rd_u32(data, off + 4)? as usize;
+        if chunk_header < 8 || chunk_size < chunk_header || off + chunk_size > end {
+            break;
+        }
+        if chunk_type == RES_TABLE_TYPE_TYPE {
+            if let Some(chunk) = parse_res_type_chunk(data, off, chunk_header, chunk_size) {
+                type_chunks.push(chunk);
+            }
+        }
+        off += chunk_size;
+    }
+    Some(ResPackage { id, type_chunks })
+}
+
+fn parse_res_type_chunk(
+    data: &[u8],
+    off: usize,
+    header_size: usize,
+    chunk_size: usize,
+) -> Option<ResTypeChunk> {
+    if chunk_size < 24 || off + chunk_size > data.len() {
+        return None;
+    }
+    let type_id = data[off + 8];
+    let flags = data[off + 9];
+    let entry_count = rd_u32(data, off + 12)?;
+    let entries_start = rd_u32(data, off + 16)? as usize;
+    if entries_start > chunk_size || header_size > entries_start {
+        return None;
+    }
+    let config_size = rd_u32(data, off + 20)? as usize;
+    let config_end = 20usize.checked_add(config_size)?;
+    if config_size < 4 || config_end > header_size {
+        return None;
+    }
+    let is_default_config = data[off + 24..off + config_end].iter().all(|b| *b == 0);
+    Some(ResTypeChunk {
+        type_id,
+        flags,
+        entry_count,
+        header_size,
+        entries_start,
+        chunk_offset: off,
+        is_default_config,
+    })
 }
 
 fn resolve_component(package: &str, raw: &str) -> String {
@@ -725,6 +986,34 @@ pub fn inspect_apk(path: &Path) -> Result<ApkInfo, ApkError> {
     };
     let manifest = parse_axml_manifest(&manifest_bytes)?;
 
+    let application_label = match &manifest.application_label {
+        Some(ManifestText::Literal(s)) => Some(s.clone()),
+        Some(ManifestText::Resource(id)) => {
+            let resources = archive
+                .by_name("resources.arsc")
+                .ok()
+                .and_then(|mut entry| {
+                    let mut out = Vec::new();
+                    let limit = 256 * 1024 * 1024usize;
+                    let mut chunk = [0u8; 16 * 1024];
+                    loop {
+                        let n = entry.read(&mut chunk).ok()?;
+                        if n == 0 {
+                            break;
+                        }
+                        if out.len() + n > limit {
+                            return None;
+                        }
+                        out.extend_from_slice(&chunk[..n]);
+                    }
+                    Some(out)
+                })
+                .and_then(ResourceTable::parse);
+            resources.and_then(|r| r.resolve_string(*id))
+        }
+        None => None,
+    };
+
     let mut native_libs = Vec::new();
     let mut abi_set = std::collections::BTreeSet::new();
     for name in &names {
@@ -778,6 +1067,7 @@ pub fn inspect_apk(path: &Path) -> Result<ApkInfo, ApkError> {
         package_name: manifest.package_name,
         version_code: manifest.version_code,
         version_name: manifest.version_name,
+        application_label,
         min_sdk: manifest.min_sdk,
         target_sdk: manifest.target_sdk,
         permissions: manifest.permissions,
@@ -1003,6 +1293,13 @@ mod tests {
                         a.push(TYPE_INT_BOOLEAN);
                         a.extend_from_slice(&(if *v { 1u32 } else { 0u32 }).to_le_bytes());
                     }
+                    AttrVal::Ref(v) => {
+                        a.extend_from_slice(&u32::MAX.to_le_bytes());
+                        a.extend_from_slice(&8u16.to_le_bytes());
+                        a.push(0);
+                        a.push(TYPE_REFERENCE);
+                        a.extend_from_slice(&v.to_le_bytes());
+                    }
                 }
                 attrs_enc.extend_from_slice(&a);
             }
@@ -1095,6 +1392,7 @@ mod tests {
         Str(&'a str),
         Int(u32),
         Bool(bool),
+        Ref(u32),
     }
 
     fn sample_axml(pkg: &str, with_activity: bool, split: Option<&str>) -> Vec<u8> {
@@ -1122,7 +1420,7 @@ mod tests {
             &[("name", AttrVal::Str("android.permission.INTERNET"))],
         );
         x.end("uses-permission");
-        x.start("application", &[]);
+        x.start("application", &[("label", AttrVal::Str("Demo App"))]);
         if with_activity {
             x.start(
                 "activity",
@@ -1181,6 +1479,7 @@ mod tests {
         assert_eq!(info.package_name, "com.example.andlinktest");
         assert_eq!(info.version_code, Some(42));
         assert_eq!(info.version_name.as_deref(), Some("1.2.3"));
+        assert_eq!(info.application_label.as_deref(), Some("Demo App"));
         assert_eq!(info.min_sdk, Some(28));
         assert_eq!(info.target_sdk, Some(37));
         assert_eq!(info.permissions, vec!["android.permission.INTERNET"]);
@@ -1194,6 +1493,103 @@ mod tests {
         let pf = info.preflight().unwrap();
         assert_eq!(pf.package_name, "com.example.andlinktest");
         assert_eq!(pf.apk_sha256.len(), 64);
+    }
+
+    fn minimal_string_resource_table(label: &str) -> Vec<u8> {
+        // UTF-8 string pool containing one string.
+        let bytes = label.as_bytes();
+        let mut data = Vec::new();
+        data.push(label.chars().count() as u8);
+        data.push(bytes.len() as u8);
+        data.extend_from_slice(bytes);
+        data.push(0);
+        let header_size = 28u32;
+        let strings_start = header_size + 4;
+        let pool_size = strings_start as usize + data.len();
+        let mut pool = Vec::new();
+        pool.extend_from_slice(&RES_STRING_POOL_TYPE.to_le_bytes());
+        pool.extend_from_slice(&28u16.to_le_bytes());
+        pool.extend_from_slice(&(pool_size as u32).to_le_bytes());
+        pool.extend_from_slice(&1u32.to_le_bytes());
+        pool.extend_from_slice(&0u32.to_le_bytes());
+        pool.extend_from_slice(&0x100u32.to_le_bytes());
+        pool.extend_from_slice(&strings_start.to_le_bytes());
+        pool.extend_from_slice(&0u32.to_le_bytes());
+        pool.extend_from_slice(&0u32.to_le_bytes());
+        pool.extend_from_slice(&data);
+
+        // ResTable_type with one entry at type id 3, entry 0, default config.
+        let entries_start = 28u32;
+        let mut type_chunk = Vec::new();
+        type_chunk.extend_from_slice(&RES_TABLE_TYPE_TYPE.to_le_bytes());
+        type_chunk.extend_from_slice(&24u16.to_le_bytes());
+        type_chunk.extend_from_slice(&44u32.to_le_bytes());
+        type_chunk.push(3); // type id
+        type_chunk.push(0); // flags
+        type_chunk.extend_from_slice(&0u16.to_le_bytes());
+        type_chunk.extend_from_slice(&1u32.to_le_bytes()); // entryCount
+        type_chunk.extend_from_slice(&entries_start.to_le_bytes());
+        type_chunk.extend_from_slice(&4u32.to_le_bytes()); // config.size
+        type_chunk.extend_from_slice(&0u32.to_le_bytes()); // entry offset
+        type_chunk.extend_from_slice(&8u16.to_le_bytes()); // entry size
+        type_chunk.extend_from_slice(&0u16.to_le_bytes()); // flags
+        type_chunk.extend_from_slice(&0u32.to_le_bytes()); // key
+        type_chunk.extend_from_slice(&8u16.to_le_bytes()); // value size
+        type_chunk.push(0);
+        type_chunk.push(TYPE_STRING);
+        type_chunk.extend_from_slice(&0u32.to_le_bytes()); // string index
+
+        let header_size = 288u32;
+        let pkg_size = header_size as usize + type_chunk.len();
+        let mut pkg = Vec::new();
+        pkg.extend_from_slice(&RES_TABLE_PACKAGE_TYPE.to_le_bytes());
+        pkg.extend_from_slice(&(header_size as u16).to_le_bytes());
+        pkg.extend_from_slice(&(pkg_size as u32).to_le_bytes());
+        pkg.extend_from_slice(&0x7fu32.to_le_bytes());
+        pkg.resize(12 + 256, 0); // package name UTF-16
+        pkg.resize(header_size as usize, 0);
+        pkg.extend_from_slice(&type_chunk);
+
+        let total = 12 + pool.len() + pkg.len();
+        let mut table = Vec::new();
+        table.extend_from_slice(&RES_TABLE_TYPE.to_le_bytes());
+        table.extend_from_slice(&12u16.to_le_bytes());
+        table.extend_from_slice(&(total as u32).to_le_bytes());
+        table.extend_from_slice(&1u32.to_le_bytes());
+        table.extend_from_slice(&pool);
+        table.extend_from_slice(&pkg);
+        table
+    }
+
+    #[test]
+    fn resolves_string_resource_application_label() {
+        let path = tmp_path("reslabel");
+        let mut x = Axml::new();
+        x.start(
+            "manifest",
+            &[
+                ("package", AttrVal::Str("com.example.reslabel")),
+                ("versionCode", AttrVal::Int(1)),
+            ],
+        );
+        x.start("application", &[("label", AttrVal::Ref(0x7f03_0000))]);
+        x.end("application");
+        x.end("manifest");
+        let res = minimal_string_resource_table("Resource App");
+        write_apk(
+            &path,
+            x.finish(),
+            &[
+                ("resources.arsc", &res),
+                ("META-INF/CERT.SF", b"sig"),
+                ("META-INF/CERT.RSA", b"cert"),
+            ],
+        );
+        let info = inspect_apk(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(info.application_label.as_deref(), Some("Resource App"));
+        assert_eq!(info.package_name, "com.example.reslabel");
+        assert!(info.preflight().is_ok());
     }
 
     #[test]

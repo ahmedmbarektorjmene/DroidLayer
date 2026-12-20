@@ -24,16 +24,19 @@ by it.
   accept/present/vsync/virtual-display checks against the development payload.
 - **SwiftShader:** genuine Bionic x86_64 SwiftShader Vulkan ICD built
   reproducibly from pinned source and staged into the development bundle.
-- **APK preflight and install/launch (dev payload):** host-side `andlink apk
-  inspect/check` validates ZIP/manifest metadata, signature scheme presence,
+- **APK preflight, install/uninstall/launch (dev payload):** host-side `andlink
+  apk inspect/check` validates ZIP/manifest metadata, signature scheme presence,
   x86_64 ABI policy and split rejection; signed test APK source is under
   `tests/apk/`. `andlink install <FILE.apk>` stages the APK inside the session
-  `/data` and installs it through genuine `cmd package install` ->
-  PackageManager/installd. `andlink launch <PACKAGE> [ACTIVITY]` resolves the
-  launcher activity through PackageManager and starts it through genuine
-  `cmd activity start-activity -W` -> ActivityManager/Zygote. Verified on the
-  development payload with the test APK: install reports `Success`, Zygote
-  forks the app process, and `MainActivity` is created and resumed.
+  `/data`, installs it through genuine `cmd package install` ->
+  PackageManager/installd, and adds/updates an XDG host desktop shortcut.
+  `andlink uninstall <PACKAGE>` removes it through genuine `cmd package
+  uninstall` and deletes the shortcut. `andlink launch <PACKAGE> [ACTIVITY]`
+  resolves the launcher activity through PackageManager and starts it through
+  genuine `cmd activity start-activity -W` -> ActivityManager/Zygote. Verified
+  on the development payload with the test APK: install/uninstall report
+  `Success`, the shortcut is added/updated/removed, Zygote forks the app
+  process, and `MainActivity` is created and resumed.
 
 **Not yet achieved:** complete framework/desktop bring-up (SystemUI/Bluetooth
 property permissions, SELinux gaps, SurfaceFlinger/DisplayManager), ANGLE GLES
@@ -47,13 +50,13 @@ as desktop windows.
       andlink-sandbox/      session namespace sandbox + in-session supervisor
       andlink-runtime/      config, layout, bundle contract, ID maps, doctor, IPC
       andlinkd/             host daemon: supervision, restarts, state, control
-      andlink-cli/          `andlink` CLI (init, doctor, status, shutdown, install, launch, apk)
+      andlink-cli/          `andlink` CLI (init, doctor, status, shutdown, install, uninstall, launch, apk)
     android/                pinned upstream source lock, forks and patches
       graphics/             project-owned host-backed allocator/mapper/composer HAL
       patches/              minimal ordered upstream patch series
     build/                  toolchain pins and remote AOSP build contract
-    packaging/              future distribution packaging (not release-ready)
-    scripts/                payload bootstrap, dev builds and acceptance scripts
+    packaging/              systemd unit template and future distribution packaging
+    scripts/                payload bootstrap, system installer, dev builds and acceptance scripts
     tests/                  APK test project and C/payload probes
     .phase1-work/           staged official Android 17 payload (ignored, not in git)
     .phase2-work/           dev build/overlay/run scratch (ignored, not in git)
@@ -67,6 +70,31 @@ recommended), and a network-free Cargo cache or network access.
 
     cargo build --workspace --offline
     cargo test --workspace --offline
+
+## Install the host runtime
+
+Use the system installer to build/install `andlink`, `andlinkd` and
+`andlink-sandbox`, install the `andlinkd.service` systemd user unit, and
+optionally initialize a per-user config:
+
+    # Regular user install into ~/.local/bin (with user systemd unit)
+    scripts/install-system.sh --bundle /path/to/runtime-bundle
+
+    # System-wide install (run as root, /usr/local prefix)
+    sudo scripts/install-system.sh
+
+    # Stage packaging files without touching the live system
+    scripts/install-system.sh --prefix /usr/local --destdir /tmp/stage --no-build
+
+    # Remove installed binaries and unit (config, data and APKs are preserved)
+    scripts/install-system.sh --uninstall
+
+Installed APKs get a managed desktop entry under
+`$XDG_DATA_HOME/applications/andlink-<package>.desktop` (default
+`~/.local/share/applications`). Installing/updating a package rewrites the
+entry with its current label and launcher activity; uninstalling removes it.
+Shortcut launches use the installed `andlink --config ... launch <package>`
+command, so the daemon must be running (`systemctl --user start andlinkd`).
 
 Development payload and graphics HAL:
 

@@ -5,6 +5,7 @@ use andlink_runtime::control::{
     ControlRequest, ControlResponse, DaemonStatus, ExitReport, OperationResult, SessionStatus,
     StatusReport, TaskStatusReport,
 };
+use andlink_runtime::desktop;
 use andlink_runtime::idmap;
 use andlink_runtime::layout::{InstanceLock, RuntimeLayout};
 use andlink_sandbox::{
@@ -878,25 +879,7 @@ impl Daemon {
     }
 
     fn validate_package_name(package: &str) -> Result<(), String> {
-        if package.is_empty() || package.len() > 255 {
-            return Err("package name must be 1..255 characters".into());
-        }
-        for segment in package.split('.') {
-            if segment.is_empty() || segment.len() > 64 {
-                return Err(format!("invalid package name {package:?}"));
-            }
-            let mut chars = segment.chars();
-            let Some(first) = chars.next() else {
-                return Err(format!("invalid package name {package:?}"));
-            };
-            if !(first.is_ascii_alphabetic() || first == '_') {
-                return Err(format!("invalid package name {package:?}"));
-            }
-            if !chars.all(|c| c.is_ascii_alphanumeric() || c == '_') {
-                return Err(format!("invalid package name {package:?}"));
-            }
-        }
-        Ok(())
+        desktop::validate_package_name(package)
     }
 
     fn validate_component_arg(activity: &str) -> Result<(), String> {
@@ -953,7 +936,7 @@ impl Daemon {
                 resolved.display()
             ));
         }
-        let (_info, pf) = match preflight_apk(&resolved) {
+        let (info, pf) = match preflight_apk(&resolved) {
             Ok(v) => v,
             Err(e) => return ControlResponse::error(format!("install preflight failed: {e}")),
         };
@@ -1009,7 +992,37 @@ exec /system/bin/cmd package install -r --user 0 "$apk"
             && output.contains("Success")
             && !output.contains("Failure [");
         if success {
-            let msg = format!("installed package {}", pf.package_name);
+            let executable = match std::env::current_exe()
+                .map_err(|e| format!("current_exe: {e}"))
+                .and_then(|p| desktop::resolve_cli_executable(&p))
+            {
+                Ok(p) => p,
+                Err(e) => {
+                    let err = format!(
+                        "installed package {} but cannot resolve andlink CLI executable: {e}",
+                        pf.package_name
+                    );
+                    self.log("ERROR", &err);
+                    return ControlResponse::failed_operation(err, result);
+                }
+            };
+            let shortcut =
+                match desktop::sync_installed_app(&info, &self.cfg.config_path, &executable) {
+                    Ok(outcome) => outcome,
+                    Err(e) => {
+                        let err = format!(
+                            "installed package {} but failed to synchronize desktop shortcut: {e}",
+                            pf.package_name
+                        );
+                        self.log("ERROR", &err);
+                        return ControlResponse::failed_operation(err, result);
+                    }
+                };
+            let msg = format!(
+                "installed package {} ({})",
+                pf.package_name,
+                shortcut.describe()
+            );
             self.log("INFO", &format!("{msg} from {}", resolved.display()));
             ControlResponse {
                 ok: true,
@@ -1128,6 +1141,97 @@ exec /system/bin/cmd activity start-activity -W -n "$component"
         }
     }
 
+    fn handle_uninstall(&mut self, package: &str) -> ControlResponse {
+        if let Err(e) = Self::validate_package_name(package) {
+            return ControlResponse::error(format!("uninstall: {e}"));
+        }
+        if let Err(e) = self.wait_for_session_ready(Duration::from_secs(15)) {
+            return ControlResponse::error(format!("uninstall: {e}"));
+        }
+        let id = self.allocate_op_id("uninstall");
+        let stage_dir = match self.ensure_staging_dir(&id) {
+            Ok(d) => d,
+            Err(e) => return ControlResponse::error(format!("uninstall: {e}")),
+        };
+        let output_host = stage_dir.join("output");
+        let guest_dir = format!("/data/.andlink-staging/{id}");
+        let guest_output = format!("{guest_dir}/output");
+        let script = r#"out="$1"; pkg="$2"; exec >"$out" 2>&1
+i=0
+while [ "$(/system/bin/getprop sys.boot_completed 2>/dev/null)" != "1" ]; do
+  i=$((i + 1))
+  if [ "$i" -ge 120 ]; then echo "timed out waiting for sys.boot_completed"; exit 1; fi
+  sleep 1
+done
+echo "Uninstalling $pkg"
+exec /system/bin/cmd package uninstall --user 0 "$pkg"
+"#;
+        if let Err(e) = self.spawn_op_task(
+            &id,
+            "uninstall",
+            script,
+            vec![guest_output, package.to_string()],
+        ) {
+            self.cleanup_staging_dir(&stage_dir);
+            return ControlResponse::error(format!("uninstall: {e}"));
+        }
+        let completion = match self.wait_for_op(&id, Duration::from_secs(80)) {
+            Ok(c) => c,
+            Err(e) => {
+                self.cleanup_staging_dir(&stage_dir);
+                return ControlResponse::error(format!("uninstall: {e}"));
+            }
+        };
+        let output = Self::read_op_output(&output_host);
+        self.cleanup_staging_dir(&stage_dir);
+        let result = OperationResult {
+            action: "uninstall".into(),
+            exit_code: completion.code,
+            signal: completion.signal,
+            output: output.clone(),
+        };
+        let pm_success = completion.code == Some(0)
+            && completion.signal.is_none()
+            && output.contains("Success")
+            && !output.contains("Failure [");
+        if pm_success {
+            let shortcut = match desktop::remove_app(package) {
+                Ok(outcome) => outcome,
+                Err(e) => {
+                    let err = format!(
+                        "uninstalled package {package} but failed to remove desktop shortcut: {e}"
+                    );
+                    self.log("ERROR", &err);
+                    return ControlResponse::failed_operation(err, result);
+                }
+            };
+            let msg = format!("uninstalled package {package} ({})", shortcut.describe());
+            self.log("INFO", &msg);
+            ControlResponse {
+                ok: true,
+                error: None,
+                message: Some(msg),
+                status: None,
+                result: Some(result),
+            }
+        } else {
+            let summary = Self::summarize_output(&output);
+            let err = if summary.is_empty() {
+                format!(
+                    "package uninstall failed (exit={:?} signal={:?})",
+                    completion.code, completion.signal
+                )
+            } else {
+                format!(
+                    "package uninstall failed (exit={:?} signal={:?}): {summary}",
+                    completion.code, completion.signal
+                )
+            };
+            self.log("ERROR", &format!("{err} for {package}"));
+            ControlResponse::failed_operation(err, result)
+        }
+    }
+
     fn begin_shutdown(&mut self) {
         if self.shutting_down {
             return;
@@ -1212,6 +1316,7 @@ exec /system/bin/cmd activity start-activity -W -n "$component"
             Ok(ControlRequest::Launch { package, activity }) => {
                 self.handle_launch(&package, activity.as_deref())
             }
+            Ok(ControlRequest::Uninstall { package }) => self.handle_uninstall(&package),
             Err(e) => ControlResponse::error(format!("invalid request: {e}")),
         };
         if let Ok(mut s) = serde_json::to_string(&resp) {

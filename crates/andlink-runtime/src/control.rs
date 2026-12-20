@@ -23,6 +23,11 @@ pub enum ControlRequest {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         activity: Option<String>,
     },
+    /// Uninstall a package through PackageManager and remove its host desktop
+    /// shortcut.
+    Uninstall {
+        package: String,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -161,6 +166,7 @@ pub fn send_request(
     let read_timeout = match request {
         ControlRequest::Install { .. } => Duration::from_secs(150),
         ControlRequest::Launch { .. } => Duration::from_secs(90),
+        ControlRequest::Uninstall { .. } => Duration::from_secs(90),
         _ => Duration::from_secs(5),
     };
     stream
@@ -215,6 +221,13 @@ mod tests {
             })
             .unwrap(),
             r#"{"cmd":"launch","package":"com.example.app"}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&ControlRequest::Uninstall {
+                package: "com.example.app".into()
+            })
+            .unwrap(),
+            r#"{"cmd":"uninstall","package":"com.example.app"}"#
         );
         let launch: ControlRequest = serde_json::from_str(
             r#"{"cmd":"launch","package":"com.example.app","activity":".MainActivity"}"#,

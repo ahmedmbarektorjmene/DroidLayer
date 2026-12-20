@@ -16,7 +16,8 @@ fn usage() -> ! {
     );
     eprintln!("  status [--config PATH]                         query andlinkd status");
     eprintln!("  shutdown [--config PATH]                       request graceful daemon shutdown");
-    eprintln!("  install <FILE.apk> [--config PATH]             install APK via Android PackageManager/installd");
+    eprintln!("  install <FILE.apk> [--config PATH]             install APK and synchronize its desktop shortcut");
+    eprintln!("  uninstall <PACKAGE> [--config PATH]            uninstall APK and remove its desktop shortcut");
     eprintln!("  launch <PACKAGE> [ACTIVITY] [--config PATH]    launch installed app via ActivityManager/Zygote");
     eprintln!("  apk inspect <FILE.apk> [--json]                inspect APK metadata and install preflight");
     eprintln!("  apk check <FILE.apk> [--json]                  validate APK install preflight (exit 1 if unsupported)");
@@ -31,6 +32,7 @@ fn print_apk_info(info: &ApkInfo) {
         "package: {}  versionCode: {:?}  versionName: {:?}",
         info.package_name, info.version_code, info.version_name
     );
+    println!("application label: {:?}", info.application_label);
     println!(
         "sdk: min={:?} target={:?}  extractNativeLibs={:?}",
         info.min_sdk, info.target_sdk, info.extract_native_libs
@@ -377,6 +379,40 @@ fn main() {
                 }
                 Err(e) => {
                     eprintln!("andlink install: {e}");
+                    exit(1);
+                }
+            }
+        }
+        "uninstall" => {
+            let Some(package) = positional.get(1) else {
+                eprintln!("andlink uninstall: package name is required");
+                exit(2);
+            };
+            if positional.len() > 2 {
+                eprintln!("andlink uninstall: too many arguments");
+                exit(2);
+            }
+            let cfg = match ResolvedConfig::load(&config_path) {
+                Ok(c) => c,
+                Err(e) => {
+                    eprintln!("andlink uninstall: {e}");
+                    exit(2);
+                }
+            };
+            let layout = RuntimeLayout::from_config(&cfg);
+            let request = ControlRequest::Uninstall {
+                package: package.clone(),
+            };
+            match send_request(&layout, &request) {
+                Ok(resp) => {
+                    let ok = resp.ok;
+                    report_operation("uninstall", resp);
+                    if !ok {
+                        exit(1);
+                    }
+                }
+                Err(e) => {
+                    eprintln!("andlink uninstall: {e}");
                     exit(1);
                 }
             }

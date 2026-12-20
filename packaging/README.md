@@ -1,7 +1,17 @@
-# Packaging (future)
+# Packaging
 
-This directory is reserved for release packaging of the host runtime and the
-Android 17 runtime bundle. No release package exists yet.
+This directory contains the systemd user unit template used by
+`scripts/install-system.sh`. Release packages for the host runtime and the
+Android 17 runtime bundle are not built yet.
+
+Current host installer capabilities:
+
+- `scripts/install-system.sh` atomically installs `andlink`, `andlinkd` and
+  `andlink-sandbox` into `$PREFIX/bin`, renders `packaging/andlinkd.service.in`
+  into the systemd user unit directory, and can initialize the per-user config
+  from `--bundle PATH`.
+- Supports `--prefix`, `--destdir` for packaging/tests, `--no-build`, and
+  `--uninstall` (which preserves user config, runtime data and APKs).
 
 Planned separation:
 
