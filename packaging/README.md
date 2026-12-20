@@ -10,8 +10,12 @@ Current host installer capabilities:
   `andlink-sandbox` into `$PREFIX/bin`, renders `packaging/andlinkd.service.in`
   into the systemd user unit directory, and can initialize the per-user config
   from `--bundle PATH`.
-- Supports `--prefix`, `--destdir` for packaging/tests, `--no-build`, and
-  `--uninstall` (which preserves user config, runtime data and APKs).
+- `packaging/andlink-config.toml.in` is the canonical runtime task list and
+  boot-property template embedded by `andlink init`.
+- Supports `--prefix`, `--destdir` for packaging/tests, `--no-build`,
+  `--force-config`, and `--uninstall` (which preserves user config, runtime
+  data and APKs). `--enable-service` restarts the unit so reinstallations
+  activate the new binaries and config.
 
 Planned separation:
 

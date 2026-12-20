@@ -523,6 +523,37 @@ restart_backoff_ms = 200
         );
         let _ = fs::remove_dir_all(dir);
     }
+
+    #[test]
+    fn default_config_contains_android_system_tasks_and_boot_properties() {
+        let dir = tmp_dir("default-template");
+        let bundle = dir.join("bundle");
+        let cfg_path = dir.join("config.toml");
+        fs::write(&cfg_path, render_default_config(&bundle)).unwrap();
+        let cfg = ResolvedConfig::load(&cfg_path).unwrap();
+        assert_eq!(cfg.bundle_dir, bundle);
+        for id in [
+            "servicemanager",
+            "installd",
+            "surfaceflinger",
+            "zygote",
+            "system_server",
+        ] {
+            assert!(
+                cfg.tasks.iter().any(|t| t.id == id),
+                "default config is missing task {id}"
+            );
+        }
+        assert_eq!(
+            cfg.session
+                .boot_properties
+                .get("ro.hardware.vulkan")
+                .map(String::as_str),
+            Some("pastel")
+        );
+        assert!(cfg.tasks.iter().all(|t| t.id != "logstream"));
+        let _ = fs::remove_dir_all(dir);
+    }
 }
 
 /// Config path used when --config is not supplied.
@@ -530,6 +561,16 @@ pub fn default_config_path() -> PathBuf {
     xdg_dir("XDG_CONFIG_HOME", ".config")
         .join("andlink")
         .join("config.toml")
+}
+
+/// Canonical Android runtime task configuration shipped with the host.
+const DEFAULT_CONFIG_TEMPLATE: &str = include_str!("../../../packaging/andlink-config.toml.in");
+
+/// Render the default working Android runtime configuration for a bundle.
+pub fn render_default_config(bundle: &Path) -> String {
+    let bundle = serde_json::to_string(&bundle.to_string_lossy())
+        .unwrap_or_else(|_| format!("{:?}", bundle.to_string_lossy()));
+    DEFAULT_CONFIG_TEMPLATE.replace("@BUNDLE@", &bundle)
 }
 
 /// Render a minimal version-1 config file.

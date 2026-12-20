@@ -89,6 +89,11 @@ optionally initialize a per-user config:
     # Remove installed binaries and unit (config, data and APKs are preserved)
     scripts/install-system.sh --uninstall
 
+`andlink init --bundle PATH` writes the canonical Android runtime task list
+and boot properties from `packaging/andlink-config.toml.in`, so a fresh
+install starts a working session. Use `--force-config` with the installer to
+replace an existing config (for example a config created by an older build).
+
 Installed APKs get a managed desktop entry under
 `$XDG_DATA_HOME/applications/andlink-<package>.desktop` (default
 `~/.local/share/applications`). Installing/updating a package rewrites the

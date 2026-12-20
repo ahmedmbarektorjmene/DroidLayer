@@ -148,6 +148,9 @@ reload_user_systemd() {
 }
 
 if [ "$UNINSTALL" -eq 1 ]; then
+  if [ -z "$DEST" ] && [ -n "${XDG_RUNTIME_DIR:-}" ] && command -v systemctl >/dev/null 2>&1; then
+    systemctl --user disable --now andlinkd.service >/dev/null 2>&1 || true
+  fi
   for bin in andlink andlinkd andlink-sandbox; do
     rm -f "$BIN_DIR/$bin"
   done
@@ -233,6 +236,7 @@ if [ "$ENABLE_SERVICE" -eq 1 ]; then
   [ -z "$DEST" ] || die "--enable-service cannot be combined with --destdir"
   command -v systemctl >/dev/null 2>&1 || die "systemctl not found"
   systemctl --user daemon-reload
-  systemctl --user enable --now andlinkd.service
-  echo "install-system: enabled and started andlinkd.service"
+  systemctl --user enable andlinkd.service
+  systemctl --user restart andlinkd.service
+  echo "install-system: enabled and (re)started andlinkd.service"
 fi

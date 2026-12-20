@@ -1,5 +1,5 @@
 use andlink_runtime::apk::{inspect_apk, preflight_apk, ApkInfo};
-use andlink_runtime::config::{self, default_config_path, render_initial_config, ResolvedConfig};
+use andlink_runtime::config::{self, default_config_path, render_default_config, ResolvedConfig};
 use andlink_runtime::control::{send_request, ControlRequest, ControlResponse, StatusReport};
 use andlink_runtime::hostcheck;
 use andlink_runtime::layout::RuntimeLayout;
@@ -261,7 +261,7 @@ fn main() {
                     }
                 }
             };
-            let text = render_initial_config(&bundle_abs, &[]);
+            let text = render_default_config(&bundle_abs);
             if let Err(e) = fs::write(&config_path, text) {
                 eprintln!("andlink init: write {}: {e}", config_path.display());
                 exit(1);
