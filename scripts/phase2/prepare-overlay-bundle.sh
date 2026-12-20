@@ -32,9 +32,72 @@ copy_tree "$W/root/system/system" "$OUT/system"
 copy_tree "$W/root/system_ext" "$OUT/system_ext"
 copy_tree "$W/root/product" "$OUT/product"
 copy_tree "$W/root/vendor" "$OUT/vendor"
-ln -sfn "$W/apexroot" "$OUT/apex"
+# Keep /apex as a hardlinked copy rather than a symlink: extracted APEX payloads
+# contain absolute symlinks that must resolve inside the sandbox's bind-mounted
+# /apex after pivot_root, not against the host path of the extraction directory.
+if [ -L "$OUT/apex" ]; then
+  rm -f "$OUT/apex"
+fi
+copy_tree "$W/apexroot" "$OUT/apex"
 ln -sfn "$W/rootfs/linkerconfig" "$OUT/linkerconfig"
 ln -sfn "$W/extra/property_info" "$OUT/property_info"
+
+# Apply minimal development-only host compatibility patches. The sandbox host
+# does not expose the kernel BPF or legacy iptables interfaces that netd
+# initializes at startup, so skip those host-dependent initializations while
+# keeping the genuine netd service and its Binder interface intact. Always
+# unlink a hardlinked payload file before replacing it.
+patch_dev_netd() {
+  python3 - "$OUT" <<'PY'
+import stat
+import sys
+from pathlib import Path
+
+out = Path(sys.argv[1])
+patches = (
+    (
+        "system/bin/netd",
+        [
+            (0x555D4, bytes.fromhex("0f851e010000"), bytes.fromhex("909090909090")),
+            (0x555F3, bytes.fromhex("0f851e010000"), bytes.fromhex("909090909090")),
+            (0x55640, bytes.fromhex("0f85fc000000"), bytes.fromhex("909090909090")),
+            (0x5568F, bytes.fromhex("0f85d8000000"), bytes.fromhex("909090909090")),
+        ],
+        "netd controller-init exit branches",
+    ),
+    (
+        "apex/com.android.tethering/lib64/libnetd_updatable.so",
+        [(0x155B0, bytes.fromhex("554889"), bytes.fromhex("31c0c3"))],
+        "libnetd_updatable_init",
+    ),
+)
+
+for rel, edits, label in patches:
+    path = out / rel
+    data = path.read_bytes()
+    mode = stat.S_IMODE(path.stat().st_mode)
+    changed = False
+    for off, old, new in edits:
+        width = len(old)
+        assert width == len(new)
+        current = data[off : off + width]
+        if current == old:
+            data = data[:off] + new + data[off + width :]
+            changed = True
+        elif current == new:
+            continue
+        else:
+            raise SystemExit(
+                f"prepare-overlay-bundle: unexpected {label} bytes at {off:#x} in {rel}: {current.hex()}"
+            )
+    if changed:
+        path.unlink()
+        path.write_bytes(data)
+        path.chmod(mode)
+        print(f"prepare-overlay-bundle: patched {label} in {rel}")
+PY
+}
+patch_dev_netd
 
 # The sandbox cannot mount APEX payload images (no CAP_SYS_ADMIN outside its
 # user namespace), so the prepared payload exposes the pre-extracted APEX
