@@ -1247,10 +1247,7 @@ impl PropertyService {
                 | "ctl.interface_stop"
                 | "ctl.interface_restart"
         );
-        if (name.starts_with("ctl.") && !is_control)
-            || name == "sys.powerctl"
-            || name == "selinux.restorecon_recursive"
-        {
+        if (name.starts_with("ctl.") && !is_control) || name == "sys.powerctl" {
             self.log_deny(cred, task, name, "control properties are not enabled");
             return PROP_ERROR_HANDLE_CONTROL_MESSAGE;
         }
@@ -1299,6 +1296,34 @@ impl PropertyService {
                 value
             );
             return PROP_SUCCESS;
+        }
+        if name == "selinux.restorecon_recursive" && !value.is_empty() {
+            // AOSP init treats a non-empty write to this property as a request
+            // to recursively restore SELinux labels, then publishes the
+            // completed path so callers such as vold's RestoreconRecursive()
+            // can proceed. The host has no SELinux LSM (tracked gap B2/B11),
+            // so no labels can be applied here; complete the property protocol
+            // under the same explicit per-task ACL instead of hanging vold.
+            eprintln!(
+                "[andlink-property] task={} pid={} uid={} restorecon {} (host has no SELinux; no relabel)",
+                task.map(|t| t.id.as_str()).unwrap_or("?"),
+                cred.pid,
+                cred.uid,
+                value
+            );
+            let res = self.set_internal(name, value, Some(&info));
+            if res == PROP_SUCCESS {
+                eprintln!(
+                    "[andlink-property] task={} pid={} uid={} set {}={} (context {})",
+                    task.map(|t| t.id.as_str()).unwrap_or("?"),
+                    cred.pid,
+                    cred.uid,
+                    name,
+                    value,
+                    info.context
+                );
+            }
+            return res;
         }
         let res = self.set_internal(name, value, Some(&info));
         if res == PROP_SUCCESS {
@@ -2021,6 +2046,7 @@ mod tests {
                 "ctl.start",
                 "ctl.stop",
                 "ctl.interface_start",
+                "selinux.restorecon_recursive",
             ],
         );
         let denied = test_task("denied", TaskProfile::System, &[]);
@@ -2111,6 +2137,53 @@ mod tests {
         assert_eq!(
             request_v2(&mut svc, &socket, &system, "sys.powerctl", "x"),
             PROP_ERROR_HANDLE_CONTROL_MESSAGE
+        );
+        // selinux.restorecon_recursive follows init's request/completion
+        // protocol, gated by an explicit ACL grant.
+        assert_eq!(
+            request_v2(
+                &mut svc,
+                &socket,
+                &denied,
+                "selinux.restorecon_recursive",
+                "/data/system_ce/0"
+            ),
+            PROP_ERROR_PERMISSION_DENIED
+        );
+        assert_eq!(
+            request_v2(
+                &mut svc,
+                &socket,
+                &app,
+                "selinux.restorecon_recursive",
+                "/data/system_ce/0"
+            ),
+            PROP_ERROR_PERMISSION_DENIED
+        );
+        assert_eq!(
+            request_v2(
+                &mut svc,
+                &socket,
+                &system,
+                "selinux.restorecon_recursive",
+                ""
+            ),
+            PROP_SUCCESS
+        );
+        assert_eq!(svc.get("selinux.restorecon_recursive").as_deref(), Some(""));
+        assert_eq!(
+            request_v2(
+                &mut svc,
+                &socket,
+                &system,
+                "selinux.restorecon_recursive",
+                "/data/system_ce/0"
+            ),
+            PROP_SUCCESS
+        );
+        assert_eq!(
+            svc.get("selinux.restorecon_recursive").as_deref(),
+            Some("/data/system_ce/0")
         );
         let mut bad_cmd = UnixStream::connect(&socket).unwrap();
         bad_cmd.write_all(&0xdead_beefu32.to_le_bytes()).unwrap();
