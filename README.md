@@ -97,9 +97,13 @@ replace an existing config (for example a config created by an older build).
 Installed APKs get a managed desktop entry under
 `$XDG_DATA_HOME/applications/andlink-<package>.desktop` (default
 `~/.local/share/applications`). Installing/updating a package rewrites the
-entry with its current label and launcher activity; uninstalling removes it.
-Shortcut launches use the installed `andlink --config ... launch <package>`
-command, so the daemon must be running (`systemctl --user start andlinkd`).
+entry with its current label, launcher activity, and the APK's best raster
+application icon (extracted to
+`$XDG_DATA_HOME/icons/hicolor/256x256/apps/andlink-<package>.*`, with a
+theme fallback when the APK has no raster icon); uninstalling removes both the
+entry and its icon. Shortcut launches use the installed
+`andlink --config ... launch <package>` command, so the daemon must be
+running (`systemctl --user start andlinkd`).
 
 Development payload and graphics HAL:
 

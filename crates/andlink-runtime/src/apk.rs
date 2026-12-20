@@ -73,6 +73,8 @@ pub struct ApkInfo {
     pub version_name: Option<String>,
     /// Resolved application label used for host desktop shortcuts.
     pub application_label: Option<String>,
+    /// Resolved application icon ZIP entry path (best available raster density).
+    pub application_icon: Option<String>,
     pub min_sdk: Option<u32>,
     pub target_sdk: Option<u32>,
     pub permissions: Vec<String>,
@@ -329,6 +331,7 @@ struct ManifestData {
     version_code: Option<u64>,
     version_name: Option<String>,
     application_label: Option<ManifestText>,
+    application_icon: Option<ManifestText>,
     min_sdk: Option<u32>,
     target_sdk: Option<u32>,
     permissions: Vec<String>,
@@ -435,6 +438,8 @@ fn parse_axml_manifest(data: &[u8]) -> Result<ManifestData, ApkError> {
                         manifest.extract_native_libs =
                             attr_bool(&attrs, &pool, "extractNativeLibs");
                         manifest.application_label = attr_text(&attrs, "label");
+                        manifest.application_icon =
+                            attr_text(&attrs, "icon").or_else(|| attr_text(&attrs, "roundIcon"));
                     }
                     ["manifest", "application", "meta-data"] => {
                         if attr_str(&attrs, "name").as_deref()
@@ -666,6 +671,7 @@ struct ResTypeChunk {
     entries_start: usize,
     chunk_offset: usize,
     is_default_config: bool,
+    density: u16,
 }
 
 #[derive(Debug)]
@@ -744,6 +750,54 @@ impl ResourceTable {
         None
     }
 
+    /// Resolve a resource to the best raster file path in the APK. Android
+    /// ships legacy launcher icons per density alongside anydpi adaptive XML
+    /// icons; pick the highest-density raster (PNG/WebP/JPEG) and fall back to
+    /// resource references if needed.
+    fn resolve_file(&self, res_id: u32) -> Option<String> {
+        let mut current = res_id;
+        for _ in 0..8 {
+            let pkg_id = (current >> 24) & 0xff;
+            let type_id = ((current >> 16) & 0xff) as u8;
+            let entry_idx = (current & 0xffff) as u16;
+            let Some(pkg) = self.packages.iter().find(|p| p.id == pkg_id) else {
+                return None;
+            };
+            let mut best: Option<(u32, String)> = None;
+            let mut reference = None;
+            for chunk in &pkg.type_chunks {
+                if chunk.type_id != type_id {
+                    continue;
+                }
+                let Some(value) = self.value_at(chunk, entry_idx) else {
+                    continue;
+                };
+                match value {
+                    ResolvedValue::String(s) => {
+                        let Some(rank) = raster_extension_rank(&s) else {
+                            continue;
+                        };
+                        let score = rank * 1_000_000 + chunk.density as u32;
+                        if best.as_ref().map_or(true, |(b, _)| score > *b) {
+                            best = Some((score, s));
+                        }
+                    }
+                    ResolvedValue::Reference(next)
+                        if next != 0 && next != current && reference.is_none() =>
+                    {
+                        reference = Some(next);
+                    }
+                    _ => {}
+                }
+            }
+            if let Some((_, path)) = best {
+                return Some(path);
+            }
+            current = reference?;
+        }
+        None
+    }
+
     fn lookup(&self, res_id: u32) -> Option<ResolvedValue> {
         let pkg_id = (res_id >> 24) & 0xff;
         let type_id = ((res_id >> 16) & 0xff) as u8;
@@ -763,6 +817,10 @@ impl ResourceTable {
             }
         }
         let chunk = selected?;
+        self.value_at(chunk, entry_idx)
+    }
+
+    fn value_at(&self, chunk: &ResTypeChunk, entry_idx: u16) -> Option<ResolvedValue> {
         let entry_off = self.entry_offset(chunk, entry_idx)?;
         let base = chunk
             .chunk_offset
@@ -877,6 +935,12 @@ fn parse_res_type_chunk(
         return None;
     }
     let is_default_config = data[off + 24..off + config_end].iter().all(|b| *b == 0);
+    // ResTable_config::density is a u16 at offset 14 of the config struct.
+    let density = if config_size >= 16 {
+        rd_u16(data, off + 20 + 14).unwrap_or(0)
+    } else {
+        0
+    };
     Some(ResTypeChunk {
         type_id,
         flags,
@@ -885,7 +949,21 @@ fn parse_res_type_chunk(
         entries_start,
         chunk_offset: off,
         is_default_config,
+        density,
     })
+}
+
+fn raster_extension_rank(path: &str) -> Option<u32> {
+    let lower = path.to_ascii_lowercase();
+    if lower.ends_with(".png") {
+        Some(3)
+    } else if lower.ends_with(".webp") {
+        Some(2)
+    } else if lower.ends_with(".jpg") || lower.ends_with(".jpeg") {
+        Some(1)
+    } else {
+        None
+    }
 }
 
 fn resolve_component(package: &str, raw: &str) -> String {
@@ -986,32 +1064,46 @@ pub fn inspect_apk(path: &Path) -> Result<ApkInfo, ApkError> {
     };
     let manifest = parse_axml_manifest(&manifest_bytes)?;
 
+    let needs_resources = matches!(manifest.application_label, Some(ManifestText::Resource(_)))
+        || matches!(manifest.application_icon, Some(ManifestText::Resource(_)));
+    let resources = if needs_resources {
+        archive
+            .by_name("resources.arsc")
+            .ok()
+            .and_then(|mut entry| {
+                let mut out = Vec::new();
+                let limit = 256 * 1024 * 1024usize;
+                let mut chunk = [0u8; 16 * 1024];
+                loop {
+                    let n = entry.read(&mut chunk).ok()?;
+                    if n == 0 {
+                        break;
+                    }
+                    if out.len() + n > limit {
+                        return None;
+                    }
+                    out.extend_from_slice(&chunk[..n]);
+                }
+                Some(out)
+            })
+            .and_then(ResourceTable::parse)
+    } else {
+        None
+    };
+
     let application_label = match &manifest.application_label {
         Some(ManifestText::Literal(s)) => Some(s.clone()),
-        Some(ManifestText::Resource(id)) => {
-            let resources = archive
-                .by_name("resources.arsc")
-                .ok()
-                .and_then(|mut entry| {
-                    let mut out = Vec::new();
-                    let limit = 256 * 1024 * 1024usize;
-                    let mut chunk = [0u8; 16 * 1024];
-                    loop {
-                        let n = entry.read(&mut chunk).ok()?;
-                        if n == 0 {
-                            break;
-                        }
-                        if out.len() + n > limit {
-                            return None;
-                        }
-                        out.extend_from_slice(&chunk[..n]);
-                    }
-                    Some(out)
-                })
-                .and_then(ResourceTable::parse);
-            resources.and_then(|r| r.resolve_string(*id))
-        }
+        Some(ManifestText::Resource(id)) => resources
+            .as_ref()
+            .and_then(|table| table.resolve_string(*id)),
         None => None,
+    };
+    let application_icon = match &manifest.application_icon {
+        Some(ManifestText::Resource(id)) => resources
+            .as_ref()
+            .and_then(|table| table.resolve_file(*id))
+            .filter(|entry| names.iter().any(|name| name == entry)),
+        _ => None,
     };
 
     let mut native_libs = Vec::new();
@@ -1068,6 +1160,7 @@ pub fn inspect_apk(path: &Path) -> Result<ApkInfo, ApkError> {
         version_code: manifest.version_code,
         version_name: manifest.version_name,
         application_label,
+        application_icon,
         min_sdk: manifest.min_sdk,
         target_sdk: manifest.target_sdk,
         permissions: manifest.permissions,

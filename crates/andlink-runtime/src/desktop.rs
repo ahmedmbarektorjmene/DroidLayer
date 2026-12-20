@@ -7,8 +7,8 @@
 
 use crate::apk::ApkInfo;
 use std::env;
-use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::fs::{self, File, OpenOptions};
+use std::io::{Read, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
@@ -76,6 +76,19 @@ impl DesktopPaths {
     pub fn entry_path(&self, package: &str) -> PathBuf {
         self.applications_dir()
             .join(format!("{ENTRY_PREFIX}{package}.desktop"))
+    }
+
+    pub fn icons_dir(&self) -> PathBuf {
+        self.data_home
+            .join("icons")
+            .join("hicolor")
+            .join("256x256")
+            .join("apps")
+    }
+
+    pub fn icon_path(&self, package: &str, extension: &str) -> PathBuf {
+        self.icons_dir()
+            .join(format!("{ENTRY_PREFIX}{package}.{extension}"))
     }
 }
 
@@ -217,6 +230,7 @@ pub fn render_entry(
     info: &ApkInfo,
     config_path: &Path,
     executable: &Path,
+    icon: Option<&Path>,
 ) -> Result<String, String> {
     validate_package_name(&info.package_name)?;
     let name = info
@@ -236,7 +250,13 @@ pub fn render_entry(
     entry.push_str(&format!("Name={name}\n"));
     entry.push_str(&format!("Comment={comment}\n"));
     entry.push_str(&format!("Exec={exec}\n"));
-    entry.push_str(&format!("Icon={FALLBACK_ICON}\n"));
+    match icon {
+        Some(icon) => entry.push_str(&format!(
+            "Icon={}\n",
+            escape_desktop_value(&icon.display().to_string())
+        )),
+        None => entry.push_str(&format!("Icon={FALLBACK_ICON}\n")),
+    }
     entry.push_str("Terminal=false\n");
     entry.push_str("Categories=Utility;\n");
     entry.push_str("StartupNotify=true\n");
@@ -254,16 +274,16 @@ pub fn render_entry(
     Ok(entry)
 }
 
-fn write_entry_atomic(path: &Path, content: &str) -> Result<(), String> {
+fn write_bytes_atomic(path: &Path, content: &[u8]) -> Result<(), String> {
     let dir = path
         .parent()
-        .ok_or_else(|| format!("desktop entry {} has no parent directory", path.display()))?;
+        .ok_or_else(|| format!("{} has no parent directory", path.display()))?;
     fs::create_dir_all(dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
     let tmp_name = format!(
         ".{}.tmp.{}",
         path.file_name()
             .and_then(|n| n.to_str())
-            .unwrap_or("andlink.desktop"),
+            .unwrap_or("andlink.tmp"),
         std::process::id()
     );
     let tmp = dir.join(tmp_name);
@@ -275,7 +295,7 @@ fn write_entry_atomic(path: &Path, content: &str) -> Result<(), String> {
         .open(&tmp)
         .map_err(|e| format!("open {}: {e}", tmp.display()))?;
     let result = (|| -> Result<(), String> {
-        file.write_all(content.as_bytes())
+        file.write_all(content)
             .map_err(|e| format!("write {}: {e}", tmp.display()))?;
         file.sync_all()
             .map_err(|e| format!("sync {}: {e}", tmp.display()))?;
@@ -287,6 +307,105 @@ fn write_entry_atomic(path: &Path, content: &str) -> Result<(), String> {
     result
 }
 
+fn write_entry_atomic(path: &Path, content: &str) -> Result<(), String> {
+    write_bytes_atomic(path, content.as_bytes())
+}
+
+const ICON_EXTENSIONS: [&str; 4] = ["png", "webp", "jpg", "jpeg"];
+
+fn icon_extension(entry: &str) -> Option<&'static str> {
+    let lower = entry.to_ascii_lowercase();
+    if lower.ends_with(".png") {
+        Some("png")
+    } else if lower.ends_with(".webp") {
+        Some("webp")
+    } else if lower.ends_with(".jpg") || lower.ends_with(".jpeg") {
+        Some("jpg")
+    } else {
+        None
+    }
+}
+
+fn icon_bytes_valid(bytes: &[u8], extension: &str) -> bool {
+    match extension {
+        "png" => bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]),
+        "jpg" => bytes.starts_with(&[0xff, 0xd8, 0xff]),
+        "webp" => bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP",
+        _ => false,
+    }
+}
+
+fn read_apk_entry(apk_path: &Path, entry: &str) -> Result<Vec<u8>, String> {
+    let file = File::open(apk_path).map_err(|e| format!("open APK {}: {e}", apk_path.display()))?;
+    let mut archive =
+        zip::ZipArchive::new(file).map_err(|e| format!("read APK {}: {e}", apk_path.display()))?;
+    let mut member = archive
+        .by_name(entry)
+        .map_err(|e| format!("APK entry {entry}: {e}"))?;
+    let limit = 8 * 1024 * 1024u64;
+    let mut bytes = Vec::new();
+    member
+        .by_ref()
+        .take(limit + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("read APK entry {entry}: {e}"))?;
+    if bytes.len() as u64 > limit {
+        return Err(format!("APK icon entry {entry} exceeds {limit} bytes"));
+    }
+    Ok(bytes)
+}
+
+fn remove_icon_files(paths: &DesktopPaths, package: &str) -> Result<bool, String> {
+    let mut removed = false;
+    for extension in ICON_EXTENSIONS {
+        let path = paths.icon_path(package, extension);
+        match fs::remove_file(&path) {
+            Ok(()) => removed = true,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("remove {}: {e}", path.display())),
+        }
+    }
+    Ok(removed)
+}
+
+/// Extract the APK's best raster application icon into the user's XDG icon
+/// directory. Returns None and removes stale managed icons when the APK has no
+/// usable raster icon, in which case the desktop entry uses a theme fallback.
+fn sync_icon_at(paths: &DesktopPaths, info: &ApkInfo) -> Result<Option<PathBuf>, String> {
+    validate_package_name(&info.package_name)?;
+    let Some(entry) = info.application_icon.as_deref() else {
+        remove_icon_files(paths, &info.package_name)?;
+        return Ok(None);
+    };
+    let Some(extension) = icon_extension(entry) else {
+        remove_icon_files(paths, &info.package_name)?;
+        return Ok(None);
+    };
+    let bytes = match read_apk_entry(Path::new(&info.path), entry) {
+        Ok(bytes) if icon_bytes_valid(&bytes, extension) => bytes,
+        _ => {
+            remove_icon_files(paths, &info.package_name)?;
+            return Ok(None);
+        }
+    };
+    let target = paths.icon_path(&info.package_name, extension);
+    if fs::read(&target).ok().as_deref() != Some(bytes.as_slice()) {
+        write_bytes_atomic(&target, &bytes)?;
+    }
+    for other in ICON_EXTENSIONS {
+        if other == extension {
+            continue;
+        }
+        let stale = paths.icon_path(&info.package_name, other);
+        match fs::remove_file(&stale) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("remove {}: {e}", stale.display())),
+        }
+    }
+    Ok(Some(target))
+}
+
 fn sync_installed_app_at(
     paths: &DesktopPaths,
     info: &ApkInfo,
@@ -296,13 +415,19 @@ fn sync_installed_app_at(
     validate_package_name(&info.package_name)?;
     let path = paths.entry_path(&info.package_name);
     if info.launcher_activity.is_none() {
+        let icon_removed = remove_icon_files(paths, &info.package_name)?;
         if path.exists() {
             fs::remove_file(&path).map_err(|e| format!("remove {}: {e}", path.display()))?;
             return Ok(ShortcutOutcome::Removed(path));
         }
-        return Ok(ShortcutOutcome::Absent);
+        return Ok(if icon_removed {
+            ShortcutOutcome::Removed(paths.icon_path(&info.package_name, "png"))
+        } else {
+            ShortcutOutcome::Absent
+        });
     }
-    let content = render_entry(info, config_path, executable)?;
+    let icon = sync_icon_at(paths, info)?;
+    let content = render_entry(info, config_path, executable, icon.as_deref())?;
     match fs::read_to_string(&path) {
         Ok(existing) if existing == content => return Ok(ShortcutOutcome::Unchanged(path)),
         Ok(_) => {
@@ -331,10 +456,18 @@ pub fn sync_installed_app(
 fn remove_app_at(paths: &DesktopPaths, package: &str) -> Result<ShortcutOutcome, String> {
     validate_package_name(package)?;
     let path = paths.entry_path(package);
-    match fs::remove_file(&path) {
-        Ok(()) => Ok(ShortcutOutcome::Removed(path)),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(ShortcutOutcome::Absent),
-        Err(e) => Err(format!("remove {}: {e}", path.display())),
+    let entry_removed = match fs::remove_file(&path) {
+        Ok(()) => true,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+        Err(e) => return Err(format!("remove {}: {e}", path.display())),
+    };
+    let icon_removed = remove_icon_files(paths, package)?;
+    if entry_removed {
+        Ok(ShortcutOutcome::Removed(path))
+    } else if icon_removed {
+        Ok(ShortcutOutcome::Removed(paths.icon_path(package, "png")))
+    } else {
+        Ok(ShortcutOutcome::Absent)
     }
 }
 
@@ -368,6 +501,7 @@ mod tests {
             version_code: Some(1),
             version_name: Some("1.0".into()),
             application_label: Some("Example App".into()),
+            application_icon: None,
             min_sdk: Some(28),
             target_sdk: Some(37),
             permissions: vec![],
@@ -391,12 +525,22 @@ mod tests {
             &info,
             Path::new("/home/user/My Config/config.toml"),
             Path::new("/opt/andlink/bin/andlink"),
+            None,
         )
         .unwrap();
         assert!(entry.contains("Name=Example App\n"));
         assert!(entry.contains("Exec=/opt/andlink/bin/andlink --config \"/home/user/My Config/config.toml\" launch com.example.app com.example.app.MainActivity\n"));
         assert!(entry.contains("X-Andlink-Package=com.example.app\n"));
+        assert!(entry.contains("Icon=application-x-executable\n"));
         assert!(entry.contains("X-Andlink-Activity=com.example.app.MainActivity\n"));
+        let with_icon = render_entry(
+            &info,
+            Path::new("/tmp/config.toml"),
+            Path::new("/opt/andlink/bin/andlink"),
+            Some(Path::new("/home/user/.local/share/icons/andlink-app.png")),
+        )
+        .unwrap();
+        assert!(with_icon.contains("Icon=/home/user/.local/share/icons/andlink-app.png\n"));
     }
 
     #[test]
@@ -421,9 +565,13 @@ mod tests {
         assert_ne!(first, second);
         assert!(second.contains("Name=Renamed App\n"));
 
+        let icon = paths.icon_path(&info.package_name, "png");
+        fs::create_dir_all(icon.parent().unwrap()).unwrap();
+        fs::write(&icon, b"icon").unwrap();
         let removed = remove_app_at(&paths, &info.package_name).unwrap();
         assert!(matches!(removed, ShortcutOutcome::Removed(_)));
         assert!(!path.exists());
+        assert!(!icon.exists());
         let absent = remove_app_at(&paths, &info.package_name).unwrap();
         assert_eq!(absent, ShortcutOutcome::Absent);
         let _ = fs::remove_dir_all(&paths.data_home);
@@ -443,6 +591,40 @@ mod tests {
         let stale = sync_installed_app_at(&paths, &info, config, exe).unwrap();
         assert!(matches!(stale, ShortcutOutcome::Removed(_)));
         assert!(!paths.entry_path(&info.package_name).exists());
+        let _ = fs::remove_dir_all(&paths.data_home);
+    }
+
+    #[test]
+    fn extracts_apk_icon_and_removes_it_on_uninstall() {
+        let paths = temp_paths();
+        fs::create_dir_all(&paths.data_home).unwrap();
+        let apk = paths.data_home.join("icon-app.apk");
+        let png = b"\x89PNG\r\n\x1a\nicon-bytes";
+        {
+            let file = File::create(&apk).unwrap();
+            let mut zw = zip::ZipWriter::new(file);
+            let opts = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Deflated);
+            zw.start_file("res/icon.png", opts).unwrap();
+            zw.write_all(png).unwrap();
+            zw.finish().unwrap();
+        }
+        let config = Path::new("/tmp/andlink/config.toml");
+        let exe = Path::new("/usr/local/bin/andlink");
+        let mut info = sample_info();
+        info.path = apk.display().to_string();
+        info.application_icon = Some("res/icon.png".into());
+
+        let added = sync_installed_app_at(&paths, &info, config, exe).unwrap();
+        assert!(matches!(added, ShortcutOutcome::Added(_)));
+        let icon = paths.icon_path(&info.package_name, "png");
+        assert_eq!(fs::read(&icon).unwrap(), png);
+        let entry = fs::read_to_string(paths.entry_path(&info.package_name)).unwrap();
+        assert!(entry.contains(&format!("Icon={}\n", icon.display())));
+
+        let removed = remove_app_at(&paths, &info.package_name).unwrap();
+        assert!(matches!(removed, ShortcutOutcome::Removed(_)));
+        assert!(!icon.exists());
         let _ = fs::remove_dir_all(&paths.data_home);
     }
 
