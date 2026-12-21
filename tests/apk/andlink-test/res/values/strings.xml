@@ -2,5 +2,6 @@
 <resources>
     <string name="app_name">Andlink Test</string>
     <string name="status_initial">Ready</string>
+    <string name="edit_hint">Type here</string>
     <string name="button_click">Click me</string>
 </resources>

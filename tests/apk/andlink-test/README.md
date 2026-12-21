@@ -5,8 +5,11 @@ installation, launch and Wayland interaction acceptance tests.
 
 - Package: `com.example.andlinktest`
 - Launcher activity: `com.example.andlinktest.MainActivity`
-- UI: title, status text (`Ready`), button (`Click me`) that updates the status
-  text to `Button clicked! Clicks: N` and logs `AndlinkTest: button click N`.
+- UI: title, status text (`Ready`), text field (`Type here`) that updates the
+  status text to `Text: ...` and logs `AndlinkTest: Text: ...`, and button
+  (`Click me`) that updates the status text to `Button clicked! Clicks: N` and
+  logs `AndlinkTest: button click N`. Used to verify mouse clicks and keyboard
+  layout/character translation through the native Wayland input pipeline.
 - Pure Java + Android framework resources; no native libraries, so it is
   x86_64-compatible without an ABI-specific native library.
 

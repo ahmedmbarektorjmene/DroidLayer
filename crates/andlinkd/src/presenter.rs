@@ -6,15 +6,25 @@
 //! xdg-shell toplevel on the host's native Wayland compositor. It never uses
 //! X11/XWayland.
 
+#[path = "presenter_input.rs"]
+mod input;
+
 use std::fs::{self, File};
+use std::io::Write;
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{fence, Ordering};
 use std::time::{Duration, Instant};
 use wayland_client::protocol::{
-    wl_buffer, wl_compositor, wl_registry, wl_shm, wl_shm_pool, wl_surface,
+    wl_buffer, wl_compositor, wl_keyboard, wl_pointer, wl_registry, wl_seat, wl_shm, wl_shm_pool,
+    wl_surface,
 };
-use wayland_client::{delegate_noop, Connection, Dispatch, QueueHandle};
+use wayland_client::{delegate_noop, Connection, Dispatch, QueueHandle, WEnum};
+use wayland_protocols::wp::cursor_shape::v1::client::{
+    wp_cursor_shape_device_v1, wp_cursor_shape_manager_v1,
+};
 use wayland_protocols::xdg::decoration::zv1::client::{
     zxdg_decoration_manager_v1, zxdg_toplevel_decoration_v1,
 };
@@ -49,6 +59,45 @@ fn density_for_size(width: u32, height: u32) -> u32 {
         dpi
     } else {
         dpi + 1
+    }
+}
+
+/// Map pointer coordinates from the presented surface to the current Android
+/// display size, clamping outside points to the display edges.
+fn map_pointer_to_display(
+    surface_x: f64,
+    surface_y: f64,
+    target_width: u32,
+    target_height: u32,
+    display_width: u32,
+    display_height: u32,
+) -> (f32, f32) {
+    let sw = target_width.max(1) as f64;
+    let sh = target_height.max(1) as f64;
+    let dw = if display_width > 0 {
+        display_width
+    } else {
+        target_width.max(1)
+    } as f64;
+    let dh = if display_height > 0 {
+        display_height
+    } else {
+        target_height.max(1)
+    } as f64;
+    let x = (surface_x.clamp(0.0, sw) / sw * dw) as f32;
+    let y = (surface_y.clamp(0.0, sh) / sh * dh) as f32;
+    (x, y)
+}
+
+/// Translate Linux evdev mouse button codes into Android BUTTON_* bit masks.
+fn mouse_button_mask(button: u32) -> Option<i32> {
+    match button {
+        0x110 => Some(1),
+        0x111 => Some(2),
+        0x112 => Some(4),
+        0x113 => Some(8),
+        0x114 => Some(16),
+        _ => None,
     }
 }
 
@@ -321,6 +370,29 @@ struct State {
     title: String,
     app_id: String,
     control_path: PathBuf,
+    input_path: PathBuf,
+    input_listener: Option<UnixListener>,
+    input_client: Option<UnixStream>,
+    input_pending: Vec<u8>,
+    key_translator: input::KeyTranslator,
+    seat: Option<wl_seat::WlSeat>,
+    pointer: Option<wl_pointer::WlPointer>,
+    keyboard: Option<wl_keyboard::WlKeyboard>,
+    cursor_shape_manager: Option<wp_cursor_shape_manager_v1::WpCursorShapeManagerV1>,
+    cursor_shape_device: Option<wp_cursor_shape_device_v1::WpCursorShapeDeviceV1>,
+    pointer_surface_x: f64,
+    pointer_surface_y: f64,
+    pointer_enter_serial: Option<u32>,
+    pointer_entered: bool,
+    pointer_hovering: bool,
+    pointer_buttons: i32,
+    pointer_axis120_seen: bool,
+    pointer_axis_v120: f64,
+    pointer_axis_h120: f64,
+    pointer_axis_v: f64,
+    pointer_axis_h: f64,
+    display_width: u32,
+    display_height: u32,
     compositor: Option<wl_compositor::WlCompositor>,
     shm: Option<wl_shm::WlShm>,
     wm_base: Option<xdg_wm_base::XdgWmBase>,
@@ -350,11 +422,40 @@ struct State {
 }
 
 impl State {
-    fn new(title: String, app_id: String, control_path: PathBuf) -> Self {
+    fn new(
+        title: String,
+        app_id: String,
+        control_path: PathBuf,
+        input_path: PathBuf,
+        input_listener: Option<UnixListener>,
+    ) -> Self {
         Self {
             title,
             app_id,
             control_path,
+            input_path,
+            input_listener,
+            input_client: None,
+            input_pending: Vec::new(),
+            key_translator: input::KeyTranslator::new(),
+            seat: None,
+            pointer: None,
+            keyboard: None,
+            cursor_shape_manager: None,
+            cursor_shape_device: None,
+            pointer_surface_x: 0.0,
+            pointer_surface_y: 0.0,
+            pointer_enter_serial: None,
+            pointer_entered: false,
+            pointer_hovering: false,
+            pointer_buttons: 0,
+            pointer_axis120_seen: false,
+            pointer_axis_v120: 0.0,
+            pointer_axis_h120: 0.0,
+            pointer_axis_v: 0.0,
+            pointer_axis_h: 0.0,
+            display_width: 0,
+            display_height: 0,
             compositor: None,
             shm: None,
             wm_base: None,
@@ -382,6 +483,258 @@ impl State {
             publish_seq: 0,
             settle_since: None,
         }
+    }
+
+    fn send_input(&mut self, command: String) {
+        if self.input_client.is_none() {
+            return;
+        }
+        if self.input_pending.len() > 262144 {
+            self.input_pending.clear();
+        }
+        self.input_pending.extend_from_slice(command.as_bytes());
+    }
+
+    fn flush_input(&mut self) {
+        if self.input_client.is_none() {
+            self.input_pending.clear();
+            return;
+        }
+        let mut written = 0usize;
+        let mut failed = false;
+        if let Some(client) = self.input_client.as_mut() {
+            while written < self.input_pending.len() {
+                match client.write(&self.input_pending[written..]) {
+                    Ok(0) => {
+                        failed = true;
+                        break;
+                    }
+                    Ok(n) => written += n,
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(_) => {
+                        failed = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if written > 0 {
+            self.input_pending.drain(..written);
+        }
+        if failed {
+            eprintln!("andlink-presenter: input bridge disconnected");
+            self.input_client = None;
+            self.input_pending.clear();
+        }
+    }
+
+    fn handle_input_io(&mut self) {
+        loop {
+            let accepted = match self.input_listener.as_ref() {
+                Some(listener) => match listener.accept() {
+                    Ok((stream, _)) => Some(stream),
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => None,
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(e) => {
+                        eprintln!("andlink-presenter: input accept: {e}");
+                        None
+                    }
+                },
+                None => None,
+            };
+            let Some(stream) = accepted else {
+                break;
+            };
+            let _ = stream.set_nonblocking(true);
+            self.input_client = Some(stream);
+            self.input_pending.clear();
+            eprintln!("andlink-presenter: input bridge connected");
+        }
+        self.flush_input();
+    }
+
+    fn try_init_cursor_device(&mut self, qh: &QueueHandle<Self>) {
+        if self.cursor_shape_device.is_some() {
+            return;
+        }
+        let (Some(manager), Some(pointer)) =
+            (self.cursor_shape_manager.as_ref(), self.pointer.as_ref())
+        else {
+            return;
+        };
+        let device = manager.get_pointer(pointer, qh, ());
+        if let Some(serial) = self.pointer_enter_serial {
+            device.set_shape(serial, wp_cursor_shape_device_v1::Shape::Default);
+        }
+        self.cursor_shape_device = Some(device);
+    }
+
+    fn push_motion(
+        &mut self,
+        action: i32,
+        action_button: i32,
+        hscroll: f32,
+        vscroll: f32,
+        button_state: Option<i32>,
+    ) {
+        let (x, y) = map_pointer_to_display(
+            self.pointer_surface_x,
+            self.pointer_surface_y,
+            self.target_width,
+            self.target_height,
+            self.display_width,
+            self.display_height,
+        );
+        let buttons = button_state.unwrap_or(self.pointer_buttons);
+        let meta = self.key_translator.meta();
+        let command = format!(
+            "M {action} {x:.2} {y:.2} {meta} {buttons} {action_button} {} {hscroll:.6} {vscroll:.6}
+",
+            input::SOURCE_MOUSE
+        );
+        self.send_input(command);
+    }
+
+    fn pointer_enter(&mut self, x: f64, y: f64) {
+        self.pointer_surface_x = x;
+        self.pointer_surface_y = y;
+        if self.pointer_entered {
+            return;
+        }
+        self.pointer_entered = true;
+        if self.pointer_buttons == 0 {
+            self.pointer_hovering = true;
+            self.push_motion(input::ACTION_HOVER_ENTER, 0, 0.0, 0.0, None);
+        }
+    }
+
+    fn pointer_motion(&mut self, x: f64, y: f64) {
+        self.pointer_surface_x = x;
+        self.pointer_surface_y = y;
+        if !self.pointer_entered {
+            return;
+        }
+        if self.pointer_buttons != 0 {
+            self.push_motion(input::ACTION_MOVE, 0, 0.0, 0.0, None);
+        } else {
+            self.pointer_hovering = true;
+            self.push_motion(input::ACTION_HOVER_MOVE, 0, 0.0, 0.0, None);
+        }
+    }
+
+    fn pointer_leave(&mut self) {
+        if !self.pointer_entered {
+            return;
+        }
+        if self.pointer_buttons != 0 {
+            let mut mask = 1;
+            while mask <= 16 {
+                if self.pointer_buttons & mask != 0 {
+                    let old = self.pointer_buttons;
+                    let new = old & !mask;
+                    self.pointer_buttons = new;
+                    self.push_motion(input::ACTION_BUTTON_RELEASE, mask, 0.0, 0.0, Some(new));
+                }
+                mask <<= 1;
+            }
+            self.push_motion(input::ACTION_UP, 0, 0.0, 0.0, Some(0));
+            self.pointer_hovering = true;
+            self.push_motion(input::ACTION_HOVER_MOVE, 0, 0.0, 0.0, Some(0));
+        }
+        if self.pointer_hovering {
+            self.push_motion(
+                input::ACTION_HOVER_EXIT,
+                0,
+                0.0,
+                0.0,
+                Some(self.pointer_buttons),
+            );
+            self.pointer_hovering = false;
+        }
+        self.pointer_entered = false;
+    }
+
+    fn pointer_button(&mut self, button: u32, pressed: bool) {
+        let Some(mask) = mouse_button_mask(button) else {
+            return;
+        };
+        if pressed {
+            if self.pointer_buttons & mask != 0 {
+                return;
+            }
+            let was_down = self.pointer_buttons != 0;
+            let new_state = self.pointer_buttons | mask;
+            self.pointer_buttons = new_state;
+            if !was_down {
+                self.pointer_hovering = false;
+                self.push_motion(input::ACTION_DOWN, 0, 0.0, 0.0, Some(new_state));
+            }
+            self.push_motion(input::ACTION_BUTTON_PRESS, mask, 0.0, 0.0, Some(new_state));
+        } else {
+            if self.pointer_buttons & mask == 0 {
+                return;
+            }
+            let old_state = self.pointer_buttons;
+            let new_state = old_state & !mask;
+            self.pointer_buttons = new_state;
+            self.push_motion(
+                input::ACTION_BUTTON_RELEASE,
+                mask,
+                0.0,
+                0.0,
+                Some(new_state),
+            );
+            if old_state != 0 && new_state == 0 {
+                self.push_motion(input::ACTION_UP, 0, 0.0, 0.0, Some(0));
+                self.pointer_hovering = true;
+                self.push_motion(input::ACTION_HOVER_MOVE, 0, 0.0, 0.0, Some(0));
+            }
+        }
+    }
+
+    fn pointer_axis_value120(&mut self, vertical: bool, value120: i32) {
+        self.pointer_axis120_seen = true;
+        if vertical {
+            self.pointer_axis_v120 += value120 as f64;
+        } else {
+            self.pointer_axis_h120 += value120 as f64;
+        }
+    }
+
+    fn pointer_axis_legacy(&mut self, vertical: bool, value: f64) {
+        if vertical {
+            self.pointer_axis_v += value;
+        } else {
+            self.pointer_axis_h += value;
+        }
+    }
+
+    fn pointer_frame(&mut self) {
+        let (v, h) = if self.pointer_axis120_seen {
+            (
+                self.pointer_axis_v120 / 120.0,
+                self.pointer_axis_h120 / 120.0,
+            )
+        } else {
+            (self.pointer_axis_v / 15.0, self.pointer_axis_h / 15.0)
+        };
+        self.pointer_axis120_seen = false;
+        self.pointer_axis_v120 = 0.0;
+        self.pointer_axis_h120 = 0.0;
+        self.pointer_axis_v = 0.0;
+        self.pointer_axis_h = 0.0;
+        if v == 0.0 && h == 0.0 {
+            return;
+        }
+        if !self.pointer_entered {
+            return;
+        }
+        if self.pointer_buttons == 0 {
+            self.pointer_hovering = true;
+            self.push_motion(input::ACTION_HOVER_MOVE, 0, 0.0, 0.0, None);
+        }
+        self.push_motion(input::ACTION_SCROLL, 0, h as f32, (-v) as f32, None);
     }
 
     fn maybe_publish_display_control(&mut self) {
@@ -544,6 +897,8 @@ impl State {
             self.target_height = hdr.height;
             self.settle_since = Some(Instant::now());
         }
+        self.display_width = hdr.width;
+        self.display_height = hdr.height;
         let target_width = self.target_width;
         let target_height = self.target_height;
         if !self.ensure_buffers(target_width, target_height, qh) {
@@ -584,6 +939,9 @@ impl State {
 
 impl Drop for State {
     fn drop(&mut self) {
+        self.input_listener = None;
+        self.input_client = None;
+        let _ = fs::remove_file(&self.input_path);
         for b in self.buffers.drain(..) {
             b.buffer.destroy();
         }
@@ -648,6 +1006,20 @@ impl Dispatch<wl_registry::WlRegistry, ()> for State {
                     state.decoration_manager = Some(manager);
                     state.try_create_decoration(qh);
                 }
+                "wl_seat" => {
+                    let seat = registry.bind::<wl_seat::WlSeat, _, _>(name, version.min(8), qh, ());
+                    state.seat = Some(seat);
+                }
+                "wp_cursor_shape_manager_v1" => {
+                    let manager = registry
+                        .bind::<wp_cursor_shape_manager_v1::WpCursorShapeManagerV1, _, _>(
+                            name,
+                            version.min(1),
+                            qh,
+                            (),
+                        );
+                    state.cursor_shape_manager = Some(manager);
+                }
                 _ => {}
             }
         }
@@ -659,6 +1031,187 @@ delegate_noop!(State: ignore wl_surface::WlSurface);
 delegate_noop!(State: ignore wl_shm::WlShm);
 delegate_noop!(State: ignore wl_shm_pool::WlShmPool);
 delegate_noop!(State: ignore zxdg_decoration_manager_v1::ZxdgDecorationManagerV1);
+delegate_noop!(State: ignore wp_cursor_shape_manager_v1::WpCursorShapeManagerV1);
+delegate_noop!(State: ignore wp_cursor_shape_device_v1::WpCursorShapeDeviceV1);
+
+impl Dispatch<wl_seat::WlSeat, ()> for State {
+    fn event(
+        state: &mut Self,
+        seat: &wl_seat::WlSeat,
+        event: wl_seat::Event,
+        _: &(),
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+    ) {
+        if let wl_seat::Event::Capabilities { capabilities } = event {
+            let caps = match capabilities {
+                WEnum::Value(caps) => caps,
+                WEnum::Unknown(_) => return,
+            };
+            if caps.contains(wl_seat::Capability::Pointer) && state.pointer.is_none() {
+                state.pointer = Some(seat.get_pointer(qh, ()));
+                state.pointer_entered = false;
+                state.pointer_hovering = false;
+                state.pointer_buttons = 0;
+                state.try_init_cursor_device(qh);
+            }
+            if caps.contains(wl_seat::Capability::Keyboard) && state.keyboard.is_none() {
+                state.keyboard = Some(seat.get_keyboard(qh, ()));
+            }
+        }
+    }
+}
+
+impl Dispatch<wl_pointer::WlPointer, ()> for State {
+    fn event(
+        state: &mut Self,
+        _pointer: &wl_pointer::WlPointer,
+        event: wl_pointer::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            wl_pointer::Event::Enter {
+                serial,
+                surface_x,
+                surface_y,
+                ..
+            } => {
+                state.pointer_enter_serial = Some(serial);
+                state.pointer_enter(surface_x, surface_y);
+                if let Some(device) = state.cursor_shape_device.as_ref() {
+                    device.set_shape(serial, wp_cursor_shape_device_v1::Shape::Default);
+                }
+            }
+            wl_pointer::Event::Leave { .. } => state.pointer_leave(),
+            wl_pointer::Event::Motion {
+                surface_x,
+                surface_y,
+                ..
+            } => {
+                state.pointer_motion(surface_x, surface_y);
+            }
+            wl_pointer::Event::Button {
+                button,
+                state: button_state,
+                ..
+            } => {
+                if let WEnum::Value(button_state) = button_state {
+                    state.pointer_button(button, button_state == wl_pointer::ButtonState::Pressed);
+                }
+            }
+            wl_pointer::Event::Axis { axis, value, .. } => {
+                if let WEnum::Value(axis) = axis {
+                    let vertical = match axis {
+                        wl_pointer::Axis::VerticalScroll => true,
+                        wl_pointer::Axis::HorizontalScroll => false,
+                        _ => return,
+                    };
+                    state.pointer_axis_legacy(vertical, value);
+                }
+            }
+            wl_pointer::Event::AxisValue120 { axis, value120 } => {
+                if let WEnum::Value(axis) = axis {
+                    let vertical = match axis {
+                        wl_pointer::Axis::VerticalScroll => true,
+                        wl_pointer::Axis::HorizontalScroll => false,
+                        _ => return,
+                    };
+                    state.pointer_axis_value120(vertical, value120);
+                }
+            }
+            wl_pointer::Event::Frame => state.pointer_frame(),
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<wl_keyboard::WlKeyboard, ()> for State {
+    fn event(
+        state: &mut Self,
+        _keyboard: &wl_keyboard::WlKeyboard,
+        event: wl_keyboard::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            wl_keyboard::Event::Keymap { format, fd, size } => {
+                if let WEnum::Value(wl_keyboard::KeymapFormat::XkbV1) = format {
+                    let size = size as usize;
+                    if size > 0 {
+                        let ptr = unsafe {
+                            libc::mmap(
+                                std::ptr::null_mut(),
+                                size,
+                                libc::PROT_READ,
+                                libc::MAP_PRIVATE,
+                                fd.as_raw_fd(),
+                                0,
+                            )
+                        };
+                        if ptr != libc::MAP_FAILED {
+                            let bytes =
+                                unsafe { std::slice::from_raw_parts(ptr.cast::<u8>(), size) };
+                            let text = String::from_utf8_lossy(bytes).into_owned();
+                            unsafe { libc::munmap(ptr, size) };
+                            if state.key_translator.set_keymap(&text) {
+                                eprintln!(
+                                    "andlink-presenter: installed XKB keymap from compositor"
+                                );
+                            } else {
+                                eprintln!("andlink-presenter: failed to compile XKB keymap");
+                            }
+                        }
+                    }
+                }
+            }
+            wl_keyboard::Event::Modifiers {
+                mods_depressed,
+                mods_latched,
+                mods_locked,
+                group,
+                ..
+            } => {
+                state.key_translator.set_modifiers(
+                    mods_depressed,
+                    mods_latched,
+                    mods_locked,
+                    group,
+                );
+            }
+            wl_keyboard::Event::Key {
+                key,
+                state: key_state,
+                ..
+            } => {
+                if let WEnum::Value(key_state) = key_state {
+                    let command = match key_state {
+                        wl_keyboard::KeyState::Pressed => {
+                            state.key_translator.key_press(key, Instant::now())
+                        }
+                        wl_keyboard::KeyState::Released => state.key_translator.key_release(key),
+                        _ => None,
+                    };
+                    if let Some(command) = command {
+                        state.send_input(command);
+                    }
+                }
+            }
+            wl_keyboard::Event::RepeatInfo { rate, delay } => {
+                state.key_translator.set_repeat_info(rate, delay);
+            }
+            wl_keyboard::Event::Leave { .. } => {
+                let releases = state.key_translator.release_all();
+                if !releases.is_empty() {
+                    state.send_input(releases);
+                }
+            }
+            _ => {}
+        }
+    }
+}
 
 impl Dispatch<zxdg_toplevel_decoration_v1::ZxdgToplevelDecorationV1, ()> for State {
     fn event(
@@ -760,6 +1313,7 @@ struct Args {
     title: String,
     app_id: String,
     control: PathBuf,
+    input_socket: PathBuf,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -767,6 +1321,7 @@ fn parse_args() -> Result<Args, String> {
     let mut title = None;
     let mut app_id = None;
     let mut control = None;
+    let mut input_socket = None;
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
         let value = it
@@ -777,16 +1332,25 @@ fn parse_args() -> Result<Args, String> {
             "--title" => title = Some(value),
             "--app-id" => app_id = Some(value),
             "--control" => control = Some(PathBuf::from(value)),
+            "--input-socket" => input_socket = Some(PathBuf::from(value)),
             other => return Err(format!("unknown argument: {other}")),
         }
     }
     let frame = frame.ok_or("--frame is required")?;
     let control = control.unwrap_or_else(|| frame.with_file_name("display.cfg"));
+    let input_socket = input_socket.unwrap_or_else(|| {
+        frame
+            .parent()
+            .and_then(|p| p.parent())
+            .map(|p| p.join(".andlink-input.sock"))
+            .unwrap_or_else(|| PathBuf::from("/data/.andlink-input.sock"))
+    });
     Ok(Args {
         frame,
         title: title.unwrap_or_else(|| "Android app".into()),
         app_id: app_id.unwrap_or_else(|| "andlink".into()),
         control,
+        input_socket,
     })
 }
 
@@ -816,12 +1380,48 @@ fn run() -> Result<(), String> {
         std::thread::sleep(Duration::from_millis(10));
     }
 
+    if let Some(parent) = args.input_socket.parent() {
+        if let Err(e) = fs::create_dir_all(parent) {
+            eprintln!("andlink-presenter: create input socket dir: {e}");
+        }
+    }
+    let _ = fs::remove_file(&args.input_socket);
+    let input_listener = match UnixListener::bind(&args.input_socket) {
+        Ok(listener) => {
+            if let Err(e) =
+                fs::set_permissions(&args.input_socket, fs::Permissions::from_mode(0o666))
+            {
+                eprintln!("andlink-presenter: chmod input socket: {e}");
+            }
+            match listener.set_nonblocking(true) {
+                Ok(()) => Some(listener),
+                Err(e) => {
+                    eprintln!("andlink-presenter: input socket nonblocking: {e}");
+                    None
+                }
+            }
+        }
+        Err(e) => {
+            eprintln!(
+                "andlink-presenter: bind input socket {}: {e}",
+                args.input_socket.display()
+            );
+            None
+        }
+    };
+
     let conn = Connection::connect_to_env().map_err(|e| format!("Wayland connect: {e}"))?;
     let mut queue = conn.new_event_queue();
     let qh = queue.handle();
     let display = conn.display();
     display.get_registry(&qh, ());
-    let mut state = State::new(args.title, args.app_id, args.control);
+    let mut state = State::new(
+        args.title,
+        args.app_id,
+        args.control,
+        args.input_socket,
+        input_listener,
+    );
     queue
         .roundtrip(&mut state)
         .map_err(|e| format!("Wayland registry roundtrip: {e}"))?;
@@ -836,14 +1436,37 @@ fn run() -> Result<(), String> {
     while state.running {
         conn.flush().map_err(|e| format!("Wayland flush: {e}"))?;
         if let Some(guard) = conn.prepare_read() {
-            let fd = guard.connection_fd().as_raw_fd();
-            let mut pfd = libc::pollfd {
-                fd,
-                events: libc::POLLIN,
-                revents: 0,
-            };
-            let rc = unsafe { libc::poll(&mut pfd, 1, 8) };
-            if rc > 0 && (pfd.revents & libc::POLLIN) != 0 {
+            let wayland_fd = guard.connection_fd().as_raw_fd();
+            let listener_fd = state
+                .input_listener
+                .as_ref()
+                .map(|listener| listener.as_raw_fd())
+                .unwrap_or(-1);
+            let client_fd = state
+                .input_client
+                .as_ref()
+                .map(|client| client.as_raw_fd())
+                .unwrap_or(-1);
+            let client_wants_write = !state.input_pending.is_empty() && client_fd >= 0;
+            let mut pfds = [
+                libc::pollfd {
+                    fd: wayland_fd,
+                    events: libc::POLLIN,
+                    revents: 0,
+                },
+                libc::pollfd {
+                    fd: listener_fd,
+                    events: if listener_fd >= 0 { libc::POLLIN } else { 0 },
+                    revents: 0,
+                },
+                libc::pollfd {
+                    fd: client_fd,
+                    events: if client_wants_write { libc::POLLOUT } else { 0 },
+                    revents: 0,
+                },
+            ];
+            let rc = unsafe { libc::poll(pfds.as_mut_ptr(), pfds.len() as libc::nfds_t, 8) };
+            if rc > 0 && (pfds[0].revents & libc::POLLIN) != 0 {
                 match guard.read() {
                     Ok(_) => {}
                     Err(wayland_client::backend::WaylandError::Io(e))
@@ -852,9 +1475,16 @@ fn run() -> Result<(), String> {
                 }
             }
         }
+        state.handle_input_io();
+        let repeat_now = Instant::now();
+        if let Some(command) = state.key_translator.repeat_due(repeat_now) {
+            state.send_input(command);
+            state.flush_input();
+        }
         queue
             .dispatch_pending(&mut state)
             .map_err(|e| format!("Wayland dispatch: {e}"))?;
+        state.flush_input();
         if !state.running {
             break;
         }
@@ -871,6 +1501,12 @@ fn run() -> Result<(), String> {
             }
         }
     }
+    state.pointer_leave();
+    let releases = state.key_translator.release_all();
+    if !releases.is_empty() {
+        state.send_input(releases);
+    }
+    state.flush_input();
     Ok(())
 }
 
@@ -909,6 +1545,33 @@ mod tests {
         assert_eq!(density_for_size(640, 360), 120);
         assert_eq!(density_for_size(3840, 2160), 480);
         assert_eq!(density_for_size(0, 720), 160);
+    }
+
+    #[test]
+    fn pointer_maps_surface_coordinates_to_display() {
+        assert_eq!(
+            map_pointer_to_display(0.0, 0.0, 1000, 500, 1000, 500),
+            (0.0, 0.0)
+        );
+        let (x, y) = map_pointer_to_display(500.0, 250.0, 746, 1116, 946, 1116);
+        assert!((x - 634.0483).abs() < 0.01);
+        assert!((y - 250.0).abs() < 0.01);
+        assert_eq!(
+            map_pointer_to_display(1200.0, 2000.0, 746, 1116, 946, 1116),
+            (946.0, 1116.0)
+        );
+        assert_eq!(map_pointer_to_display(-5.0, 10.0, 0, 0, 0, 0), (0.0, 1.0));
+    }
+
+    #[test]
+    fn mouse_buttons_map_to_android_masks() {
+        assert_eq!(mouse_button_mask(0x110), Some(1));
+        assert_eq!(mouse_button_mask(0x111), Some(2));
+        assert_eq!(mouse_button_mask(0x112), Some(4));
+        assert_eq!(mouse_button_mask(0x113), Some(8));
+        assert_eq!(mouse_button_mask(0x114), Some(16));
+        assert_eq!(mouse_button_mask(0x115), None);
+        assert_eq!(mouse_button_mask(0x110 * 2), None);
     }
 
     #[test]

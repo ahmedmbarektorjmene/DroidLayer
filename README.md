@@ -51,6 +51,24 @@ by it.
   the window size, and exits cleanly on the titlebar close request. Verified
   with F-Droid on KWin Wayland rendering a non-blank app frame that resizes
   with the window.
+- **Native Wayland mouse and keyboard input (dev payload):** the host
+  `andlink-presenter` also owns `/data/.andlink-input.sock` and translates
+  native Wayland pointer and keyboard events into compact commands for the
+  guest-side `android/input/InputBridge.java` helper. Keyboard translation uses
+  the compositor's active XKB keymap (including layout changes, modifiers, dead
+  keys through compose, and host-side key repeat), maps characters through
+  Android's `Virtual.kcm` reverse table, and falls back to
+  `ACTION_MULTIPLE` text for characters that cannot be represented as a
+  keycode. Mouse translation emits hover, button, motion, and scroll events
+  with coordinates mapped from the presented window to the current Android
+  display geometry. `InputBridge` reconstructs genuine Android
+  `KeyEvent`/`MotionEvent` objects and injects them through
+  `InputManagerGlobal.injectInputEvent` into the real
+  InputManager/InputDispatcher/WindowManager path as the system UID; it never
+  changes the host keyboard layout. Verified on KWin Wayland with the test APK:
+  mouse clicks activate the UI button, typed text matches the active host
+  layout for both configured `fr` and `us` layouts, and the host `kxkbrc` is
+  left unchanged.
 - **Desktop screensaver removal (pinned source patch):**
   `android/patches/frameworks-base/0001-disable-dreams-screensaver.patch`
   disables Android dream/screensaver policy and non-doze dream starts while
@@ -76,8 +94,8 @@ by it.
 
 **Not yet achieved:** complete framework/desktop bring-up (SystemUI/Bluetooth
 property permissions, SELinux gaps, DisplayManager integration), ANGLE GLES
-rendering validation, Wayland input/touch injection, audio/network, and
-production r2 payload rebuild.
+rendering validation, Wayland touch injection, audio/network, and production
+r2 payload rebuild.
 
 ## Repository layout
 
@@ -152,6 +170,9 @@ Development payload and graphics HAL:
 
     # Host-backed graphics HAL (allocator/mapper/composer) + probe
     scripts/build-graphics-hal.sh --stage
+
+    # Guest input bridge jar (used by the input_bridge task in the default config)
+    scripts/phase2/build-input-bridge.sh
 
 The staged bundle is a development view of the official prebuilt Android 17
 system image `CE2A.260420.051.A3` (revision 6), not a pinned-source AOSP build.

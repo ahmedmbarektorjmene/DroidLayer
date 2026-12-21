@@ -18,4 +18,5 @@ andlink-sandbox = { path = "../andlink-sandbox" }
 libc = "0.2"
 serde_json = "1"
 wayland-client = "0.31"
-wayland-protocols = { version = "0.32", features = ["client", "unstable"] }
+wayland-protocols = { version = "0.32", features = ["client", "unstable", "staging"] }
+xkbcommon = { version = "0.9", default-features = false }

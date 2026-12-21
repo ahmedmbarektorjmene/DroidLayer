@@ -1401,6 +1401,7 @@ exec /system/bin/cmd package uninstall --user 0 "$pkg"
             }
         };
         let app_id = format!("andlink-{package}");
+        let input_socket = self.layout.data_dir.join(".andlink-input.sock");
         let mut command = Command::new(&bin);
         command
             .arg("--frame")
@@ -1409,6 +1410,8 @@ exec /system/bin/cmd package uninstall --user 0 "$pkg"
             .arg(&title)
             .arg("--app-id")
             .arg(&app_id)
+            .arg("--input-socket")
+            .arg(&input_socket)
             .stdin(Stdio::null())
             .stdout(Stdio::from(stdout))
             .stderr(Stdio::from(stderr));
