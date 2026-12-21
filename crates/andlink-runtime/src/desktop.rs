@@ -177,19 +177,30 @@ fn quote_exec_arg(arg: &str) -> String {
     out
 }
 
+fn is_default_config_path(config_path: &Path) -> bool {
+    let default = crate::config::default_config_path();
+    if config_path == default {
+        return true;
+    }
+    match (fs::canonicalize(config_path), fs::canonicalize(&default)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    }
+}
+
 fn build_exec(
     executable: &Path,
     config_path: &Path,
     package: &str,
     activity: Option<&str>,
 ) -> String {
-    let mut args: Vec<String> = vec![
-        executable.display().to_string(),
-        "--config".to_string(),
-        config_path.display().to_string(),
-        "launch".to_string(),
-        package.to_string(),
-    ];
+    let mut args: Vec<String> = vec![executable.display().to_string()];
+    if !is_default_config_path(config_path) {
+        args.push("--config".to_string());
+        args.push(config_path.display().to_string());
+    }
+    args.push("launch".to_string());
+    args.push(package.to_string());
     if let Some(activity) = activity {
         args.push(activity.to_string());
     }
@@ -599,6 +610,19 @@ mod tests {
         )
         .unwrap();
         assert!(with_icon.contains("Icon=/home/user/.local/share/icons/andlink-app.png\n"));
+
+        let default_config = crate::config::default_config_path();
+        let default_entry = render_entry(
+            &info,
+            &default_config,
+            Path::new("/opt/andlink/bin/andlink"),
+            None,
+        )
+        .unwrap();
+        assert!(default_entry.contains(
+            "Exec=/opt/andlink/bin/andlink launch com.example.app com.example.app.MainActivity\n"
+        ));
+        assert!(!default_entry.contains("--config"));
     }
 
     #[test]

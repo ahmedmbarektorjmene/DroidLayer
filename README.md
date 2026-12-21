@@ -150,13 +150,17 @@ replace an existing config (for example a config created by an older build).
 
 Installed APKs get a managed desktop entry under
 `$XDG_DATA_HOME/applications/andlink-<package>.desktop` (default
-`~/.local/share/applications`). Installing/updating a package rewrites the
+`~/.local/share/applications`). The default config path is
+`$XDG_CONFIG_HOME/andlink/config.toml` (normally
+`~/.config/andlink/config.toml`), used automatically by the CLI and daemon
+without `--config`; shortcuts omit `--config` when they use that default.
+Installing/updating a package rewrites the
 entry with its current label, launcher activity, and the APK's best raster
 application icon (extracted to
 `$XDG_DATA_HOME/icons/hicolor/256x256/apps/andlink-<package>.*`, with a
 theme fallback when the APK has no raster icon); uninstalling removes both the
 entry and its icon. Shortcut launches use the installed
-`andlink --config ... launch <package>` command, so the daemon must be
+`andlink launch <package>` command, so the daemon must be
 running (`systemctl --user start andlinkd`). Launching an app also starts
 `andlink-presenter`, which opens its native Wayland window on the host
 compositor and closes when the app is uninstalled or the daemon stops.
