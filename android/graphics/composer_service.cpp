@@ -63,7 +63,15 @@
 #include <android/binder_process.h>
 #include <android/binder_status.h>
 
+#include "common.h"
+
+#include <cerrno>
 #include <chrono>
+#include <cstring>
+#include <fcntl.h>
+#include <poll.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
 #include <condition_variable>
 #include <cstdint>
 #include <sys/eventfd.h>
@@ -158,10 +166,98 @@ constexpr int64_t kFirstVirtualDisplayId = 2;
 constexpr int64_t kMaxLayersPerDisplay = 4096;
 constexpr int32_t kMaxDimension = 16384;
 
+struct LayerBufferInfo {
+    bool valid = false;
+    uint64_t bufferId = 0;
+    int32_t width = 0;
+    int32_t height = 0;
+    uint32_t format = 0;
+    uint32_t stride = 0;
+    uint64_t nonzeroPixels = 0;
+    uint32_t sample = 0;
+};
+
 struct LayerState {
     int64_t id = 0;
     int32_t bufferSlotCount = 0;
     Composition requestedComposition = Composition::CLIENT;
+    LayerBufferInfo buffer;
+};
+
+static LayerBufferInfo inspectBufferHandle(
+        const ::aidl::android::hardware::common::NativeHandle& handle) {
+    LayerBufferInfo info;
+    using namespace andlink::graphics;
+    if (handle.fds.empty() ||
+        handle.ints.size() < static_cast<size_t>(kHandleNumInts)) {
+        return info;
+    }
+    const int32_t* ints = handle.ints.data();
+    if (ints[INT_MAGIC] != kHandleMagic || ints[INT_VERSION] != kHandleVersion) {
+        return info;
+    }
+    info.width = ints[INT_WIDTH];
+    info.height = ints[INT_HEIGHT];
+    info.format = static_cast<uint32_t>(ints[INT_FORMAT]);
+    info.stride = static_cast<uint32_t>(ints[INT_STRIDE_BYTES]);
+    info.bufferId = getU64(ints, INT_BUFFER_ID_LO, INT_BUFFER_ID_HI);
+    const uint64_t totalSize = static_cast<uint32_t>(ints[INT_TOTAL_SIZE_LO]);
+    const uint64_t dataOffset = getU64(ints, INT_DATA_OFFSET_LO, INT_DATA_OFFSET_HI);
+    if (info.width <= 0 || info.height <= 0 || info.width > kMaxDimension ||
+        info.height > kMaxDimension ||
+        info.stride < static_cast<uint32_t>(info.width) * 4 ||
+        totalSize == 0 || totalSize > (1024ULL * 1024ULL * 1024ULL) ||
+        dataOffset > totalSize ||
+        totalSize - dataOffset < static_cast<uint64_t>(info.stride) * info.height) {
+        return LayerBufferInfo{};
+    }
+    void* mapped = mmap(nullptr, static_cast<size_t>(totalSize), PROT_READ, MAP_SHARED,
+                        handle.fds[0].get(), 0);
+    if (mapped == MAP_FAILED) return LayerBufferInfo{};
+    const uint8_t* src = static_cast<const uint8_t*>(mapped) + dataOffset;
+    uint64_t nonzero = 0;
+    uint32_t sample = 0;
+    for (int32_t y = 0; y < info.height; y++) {
+        const uint32_t* row = reinterpret_cast<const uint32_t*>(
+                src + static_cast<size_t>(y) * info.stride);
+        for (int32_t x = 0; x < info.width; x++) {
+            const uint32_t v = row[x];
+            if (v != 0) {
+                nonzero++;
+                if (sample == 0) sample = v;
+            }
+            if (y == info.height / 2 && x == info.width / 2) sample = v;
+        }
+    }
+    munmap(mapped, static_cast<size_t>(totalSize));
+    info.nonzeroPixels = nonzero;
+    info.sample = sample;
+    info.valid = true;
+    return info;
+}
+
+struct BufferSnapshot {
+    int fd = -1;
+    std::vector<int32_t> ints;
+    ~BufferSnapshot() {
+        if (fd >= 0) ::close(fd);
+    }
+    BufferSnapshot() = default;
+    BufferSnapshot(const BufferSnapshot&) = delete;
+    BufferSnapshot& operator=(const BufferSnapshot&) = delete;
+    BufferSnapshot(BufferSnapshot&& other) noexcept : fd(other.fd), ints(std::move(other.ints)) {
+        other.fd = -1;
+    }
+    BufferSnapshot& operator=(BufferSnapshot&& other) noexcept {
+        if (this != &other) {
+            if (fd >= 0) ::close(fd);
+            fd = other.fd;
+            other.fd = -1;
+            ints = std::move(other.ints);
+        }
+        return *this;
+    }
+    bool valid() const { return fd >= 0 && ints.size() >= andlink::graphics::kHandleNumInts; }
 };
 
 struct DisplayState {
@@ -174,10 +270,200 @@ struct DisplayState {
     PixelFormat format = PixelFormat::RGBA_8888;
     int32_t vsyncPeriodNs = kVsyncPeriodNs;
     int32_t clientTargetSlotCount = 0;
+    std::map<int32_t, BufferSnapshot> clientTargetSlots;
     int64_t nextLayerId = 1;
     std::map<int64_t, LayerState> layers;
     int64_t lastVsyncNs = 0;
     bool validated = false;
+};
+
+// Host-visible display frame published over shared memory under /data (which
+// is bind-mounted from the host runtime data directory). The host Wayland
+// presenter maps the same file and turns it into a native wl_surface window.
+constexpr uint32_t kFrameFileMagic = 0x414c464d;  // "ALFM"
+constexpr uint32_t kFrameFileVersion = 1;
+constexpr uint32_t kFrameHeaderSize = 4096;
+constexpr uint32_t kFrameFormatBgra8888 = 1;
+
+struct FrameFileHeader {
+    uint32_t magic;
+    uint32_t version;
+    uint64_t seq;
+    uint32_t width;
+    uint32_t height;
+    uint32_t stride;
+    uint32_t format;
+    uint32_t data_offset;
+    uint32_t reserved;
+};
+static_assert(sizeof(FrameFileHeader) <= kFrameHeaderSize);
+
+class FramePublisher {
+public:
+    void publish(const ::aidl::android::hardware::common::NativeHandle& handle) {
+        if (handle.fds.empty()) {
+            traceOnce("bad handle");
+            return;
+        }
+        publishRaw(handle.fds[0].get(), handle.ints.data(), handle.ints.size(), -1, 0);
+    }
+
+    void publishRaw(int srcFd, const int32_t* ints, size_t intsCount, int fenceFd,
+                    int32_t slot) {
+        if (srcFd < 0 || !ints ||
+            intsCount < static_cast<size_t>(andlink::graphics::kHandleNumInts)) {
+            traceOnce("bad handle");
+            return;
+        }
+        if (fenceFd >= 0) {
+            struct pollfd pfd {};
+            pfd.fd = fenceFd;
+            pfd.events = POLLIN;
+            const int pr = ::poll(&pfd, 1, 100);
+            if (mPublishCount < 20) {
+                HAL_TRACE("clientTarget fence poll rc=%d revents=%d slot=%d", pr, pfd.revents,
+                          slot);
+            }
+        }
+        using namespace andlink::graphics;
+        if (ints[INT_MAGIC] != kHandleMagic || ints[INT_VERSION] != kHandleVersion) {
+            traceOnce("unexpected handle magic");
+            return;
+        }
+        const int32_t width = ints[INT_WIDTH];
+        const int32_t height = ints[INT_HEIGHT];
+        const uint32_t srcStride = static_cast<uint32_t>(ints[INT_STRIDE_BYTES]);
+        const uint32_t format = static_cast<uint32_t>(ints[INT_FORMAT]);
+        const uint64_t totalSize = static_cast<uint32_t>(ints[INT_TOTAL_SIZE_LO]);
+        const uint64_t dataOffset = getU64(ints, INT_DATA_OFFSET_LO, INT_DATA_OFFSET_HI);
+        if (width <= 0 || height <= 0 || width > kMaxDimension || height > kMaxDimension ||
+            srcStride < static_cast<uint32_t>(width) * 4 ||
+            totalSize == 0 || totalSize > (1024ULL * 1024ULL * 1024ULL) ||
+            dataOffset > totalSize ||
+            totalSize - dataOffset < static_cast<uint64_t>(srcStride) * height) {
+            traceOnce("invalid target buffer geometry");
+            return;
+        }
+        if (format != static_cast<uint32_t>(PixelFormat::RGBA_8888) &&
+            format != static_cast<uint32_t>(PixelFormat::RGBX_8888) &&
+            format != static_cast<uint32_t>(PixelFormat::BGRA_8888) &&
+            format != static_cast<uint32_t>(PixelFormat::IMPLEMENTATION_DEFINED)) {
+            traceOnce("unsupported target pixel format");
+            return;
+        }
+        const uint32_t dstStride = static_cast<uint32_t>(width) * 4;
+        const size_t frameBytes = static_cast<size_t>(dstStride) * height;
+        if (!ensureOutput(kFrameHeaderSize + frameBytes)) return;
+
+        void* mapped = mmap(nullptr, static_cast<size_t>(totalSize), PROT_READ, MAP_SHARED, srcFd,
+                            0);
+        if (mapped == MAP_FAILED) {
+            traceOnce("map client target failed");
+            return;
+        }
+        const uint8_t* src = static_cast<const uint8_t*>(mapped) + dataOffset;
+        auto* header = reinterpret_cast<FrameFileHeader*>(mMap);
+        uint64_t seq = __atomic_load_n(&header->seq, __ATOMIC_RELAXED);
+        if (seq & 1) seq++;
+        __atomic_store_n(&header->seq, seq + 1, __ATOMIC_RELEASE);
+        header->magic = kFrameFileMagic;
+        header->version = kFrameFileVersion;
+        header->width = static_cast<uint32_t>(width);
+        header->height = static_cast<uint32_t>(height);
+        header->stride = dstStride;
+        header->format = kFrameFormatBgra8888;
+        header->data_offset = kFrameHeaderSize;
+        uint8_t* dst = mMap + kFrameHeaderSize;
+        uint64_t nonzeroPixels = 0;
+        if (format == static_cast<uint32_t>(PixelFormat::BGRA_8888)) {
+            for (int32_t y = 0; y < height; y++) {
+                const uint8_t* s = src + static_cast<size_t>(y) * srcStride;
+                uint8_t* d = dst + static_cast<size_t>(y) * dstStride;
+                memcpy(d, s, dstStride);
+                for (int32_t x = 0; x < width; x++) {
+                    if (reinterpret_cast<const uint32_t*>(s)[x] != 0) nonzeroPixels++;
+                }
+            }
+        } else {
+            const bool opaque = format == static_cast<uint32_t>(PixelFormat::RGBX_8888);
+            for (int32_t y = 0; y < height; y++) {
+                const uint32_t* srow = reinterpret_cast<const uint32_t*>(
+                        src + static_cast<size_t>(y) * srcStride);
+                uint32_t* drow = reinterpret_cast<uint32_t*>(dst +
+                        static_cast<size_t>(y) * dstStride);
+                for (int32_t x = 0; x < width; x++) {
+                    const uint32_t v = srow[x];
+                    uint32_t out = (v & 0xff00ff00u) | ((v & 0x00ff0000u) >> 16) |
+                                   ((v & 0x000000ffu) << 16);
+                    if (opaque) out |= 0xff000000u;
+                    drow[x] = out;
+                    if (out != 0) nonzeroPixels++;
+                }
+            }
+        }
+        __atomic_store_n(&header->seq, seq + 2, __ATOMIC_RELEASE);
+        munmap(mapped, static_cast<size_t>(totalSize));
+        if (mPublishCount < 20) {
+            HAL_TRACE("published frame #%llu slot=%d %dx%d stride=%u format=%u nonzero=%llu sample=%08x",
+                      (unsigned long long)mPublishCount, slot, width, height, dstStride, format,
+                      (unsigned long long)nonzeroPixels,
+                      reinterpret_cast<const uint32_t*>(dst)[static_cast<size_t>(height / 2) * width + width / 2]);
+        }
+        mPublishCount++;
+    }
+
+private:
+    void traceOnce(const char* what) {
+        if (mWarnCount++ < 4) {
+            fprintf(stderr, "composer: display publisher: %s\n", what);
+            fflush(stderr);
+        }
+    }
+
+    bool ensureOutput(size_t requiredSize) {
+        if (mMap && mMapSize == requiredSize) return true;
+        if (!mFdOpen) {
+            const char* env = getenv("ANDLINK_DISPLAY_FRAME");
+            const char* path = (env && *env) ? env : "/data/.andlink-display/frame.bin";
+            std::string p(path);
+            const size_t slash = p.find_last_of('/');
+            if (slash != std::string::npos && slash > 0) {
+                const std::string dir = p.substr(0, slash);
+                ::mkdir(dir.c_str(), 0775);
+            }
+            mFd = ::open(path, O_RDWR | O_CREAT | O_CLOEXEC, 0664);
+            if (mFd < 0) {
+                traceOnce("open display frame file failed");
+                return false;
+            }
+            mFdOpen = true;
+        }
+        if (mMap) {
+            munmap(mMap, mMapSize);
+            mMap = nullptr;
+            mMapSize = 0;
+        }
+        if (ftruncate(mFd, static_cast<off_t>(requiredSize)) != 0) {
+            traceOnce("truncate display frame file failed");
+            return false;
+        }
+        void* map = mmap(nullptr, requiredSize, PROT_READ | PROT_WRITE, MAP_SHARED, mFd, 0);
+        if (map == MAP_FAILED) {
+            traceOnce("map display frame file failed");
+            return false;
+        }
+        mMap = static_cast<uint8_t*>(map);
+        mMapSize = requiredSize;
+        return true;
+    }
+
+    int mFd = -1;
+    bool mFdOpen = false;
+    uint8_t* mMap = nullptr;
+    size_t mMapSize = 0;
+    uint64_t mPublishCount = 0;
+    uint32_t mWarnCount = 0;
+    uint64_t mPresentTraceCount = 0;
 };
 
 int64_t monotonicNowNs() {
@@ -311,11 +597,6 @@ public:
             const std::vector<DisplayCommand>& in_commands,
             std::vector<CommandResultPayload>* _aidl_return) override {
         if (!_aidl_return) return badParameter();
-        if (traceEnabled()) {
-            for (const auto& c : in_commands) {
-                HAL_TRACE("executeCommands display=%lld layers=%zu validate=%d accept=%d present=%d pov=%d", (long long)c.display, c.layers.size(), c.validateDisplay, c.acceptDisplayChanges, c.presentDisplay, c.presentOrValidateDisplay);
-            }
-        }
         _aidl_return->clear();
         std::lock_guard<std::mutex> lock(mMutex);
                 for (int32_t index = 0; index < static_cast<int32_t>(in_commands.size()); index++) {
@@ -341,6 +622,25 @@ public:
                     it->second.requestedComposition =
                             layerCommand.composition->composition;
                 }
+                if (layerCommand.buffer.has_value() &&
+                    layerCommand.buffer->handle.has_value()) {
+                    LayerBufferInfo info =
+                            inspectBufferHandle(*layerCommand.buffer->handle);
+                    if (info.valid &&
+                        (!it->second.buffer.valid ||
+                         info.bufferId != it->second.buffer.bufferId ||
+                         info.width != it->second.buffer.width ||
+                         info.height != it->second.buffer.height)) {
+                        it->second.buffer = info;
+                        if (mBufferTraceCount++ < 40) {
+                            HAL_TRACE("layerBuffer layer=%lld id=%llu %dx%d fmt=%u stride=%u nonzero=%llu sample=%08x",
+                                      (long long)layerCommand.layer,
+                                      (unsigned long long)info.bufferId, info.width, info.height,
+                                      info.format, info.stride,
+                                      (unsigned long long)info.nonzeroPixels, info.sample);
+                        }
+                    }
+                }
                 if (layerCommand.newBufferSlotCount < 0 ||
                     layerCommand.newBufferSlotCount > 1024) {
                     appendError(_aidl_return, index, IComposerClient::EX_BAD_PARAMETER);
@@ -352,6 +652,42 @@ public:
                 command.activeConfig->configId != display->activeConfig) {
                 appendError(_aidl_return, index, IComposerClient::EX_BAD_CONFIG);
                 continue;
+            }
+            if (display->primary && command.clientTarget.has_value()) {
+                const auto& target = *command.clientTarget;
+                const int32_t slot = target.buffer.slot;
+                if (target.buffer.handle.has_value()) {
+                    const auto& handle = *target.buffer.handle;
+                    if (!handle.fds.empty()) {
+                        BufferSnapshot snap;
+                        snap.fd = fcntl(handle.fds[0].get(), F_DUPFD_CLOEXEC, 0);
+                        snap.ints = handle.ints;
+                        if (snap.valid()) {
+                            display->clientTargetSlots[slot] = std::move(snap);
+                        }
+                    }
+                }
+                if (command.presentDisplay || command.presentOrValidateDisplay) {
+                    auto it = display->clientTargetSlots.find(slot);
+                    if (it != display->clientTargetSlots.end() && it->second.valid()) {
+                        const int fenceFd = target.buffer.fence.get();
+                        mFramePublisher.publishRaw(it->second.fd, it->second.ints.data(),
+                                                   it->second.ints.size(), fenceFd, slot);
+                    } else if (mPresentTraceCount < 20) {
+                        HAL_TRACE("no cached client target for slot=%d", slot);
+                    }
+                }
+            }
+            if ((command.presentDisplay || command.presentOrValidateDisplay) &&
+                mPresentTraceCount++ < 8) {
+                size_t withBuffer = 0;
+                for (const auto& [layerId, layer] : display->layers) {
+                    (void)layerId;
+                    if (layer.buffer.valid) withBuffer++;
+                }
+                HAL_TRACE("present display=%lld layers=%zu withBuffer=%zu layersInCommand=%zu",
+                          (long long)command.display, display->layers.size(), withBuffer,
+                          command.layers.size());
             }
             const bool validate = command.validateDisplay || command.presentOrValidateDisplay;
             if (validate) {
@@ -1112,6 +1448,8 @@ private:
         }
     }
 
+    FramePublisher mFramePublisher;
+
     std::mutex mMutex;
     std::map<int64_t, DisplayState> mDisplays;
     int64_t mNextDisplayId = kFirstVirtualDisplayId;
@@ -1120,6 +1458,8 @@ private:
 
     std::mutex mVsyncMutex;
     std::condition_variable mVsyncCv;
+    uint64_t mPresentTraceCount = 0;
+    int mBufferTraceCount = 0;
     std::set<int64_t> mVsyncDisplays;
     bool mVsyncStop = false;
     std::thread mVsyncThread;

@@ -7,8 +7,8 @@ The baseline is `android-17.0.0_r2` with AOSP manifest commit
 
 Current status:
 
-- Three minimal production forks are pinned and validated locally for the
-  B2/B3 non-SELinux bootstrap and B1 SwiftShader graphics path:
+- Four minimal production forks are pinned for the B2/B3 non-SELinux
+  bootstrap, B1 SwiftShader graphics path and the desktop screensaver removal:
   - `frameworks/native` `cmds/servicemanager`, with three ordered patches
     under `android/patches/frameworks-native/`; built by
     `scripts/phase2/build-servicemanager.sh`.
@@ -19,11 +19,20 @@ Current status:
     `android/patches/external-swiftshader/`; built by
     `scripts/phase2/build-swiftshader.sh` (Bionic x86_64 Vulkan ICD
     `vulkan.pastel.so`).
-  These scripts fetch the locked upstream commits, apply the series, verify the
-  resulting tree hash, build against the dev payload libs with a locally built
-  host `hidl-gen` where needed (dev-only, B8) and record patch/binary SHA-256
-  provenance. No remote fork URL/revision exists yet because no remote is
-  configured; that publication remains part of B8.
+  - `frameworks/base`, with one ordered patch under
+    `android/patches/frameworks-base/` that disables the Android screensaver
+    (dream policy and non-doze dream starts) while retaining doze support. Its
+    patch application and resulting Git tree hash are verified against the
+    locked upstream commit by
+    `scripts/phase2/validate-frameworks-base-patch.sh`; the binary framework
+    build requires the remote AOSP/Soong build server (B8). The dev payload
+    keeps the screen awake via display settings until that production bundle
+    is available.
+  The locally built scripts fetch the locked upstream commits, apply the
+  series, verify the resulting tree hash, build against the dev payload libs
+  with a locally built host `hidl-gen` where needed (dev-only, B8) and record
+  patch/binary SHA-256 provenance. No remote fork URL/revision exists yet
+  because no remote is configured; that publication remains part of B8.
 - Milestone 1 and the B2/B3 servicemanager probe currently use the genuine
   Android 17 binaries from the official SDK system image payload (provenance
   `CE2A.260420.051.A3`) as the development baseline. This is not a
@@ -52,12 +61,13 @@ Current status:
 
 ## Lock entries
 
-`[[projects]]` entries record validated forks. The current entries for
-`frameworks/native` and `system/hwservicemanager` contain the upstream
-URL/commit, the ordered patch files, the expected patched Git tree hash and the
-patch-series/diff SHA-256. `[helper_sources]` records pinned upstream commits
-fetched only for headers, generated HIDL interfaces or the local dev-only
-`hidl-gen` build; they are not forks.
+`[[projects]]` entries record validated forks. The four current entries
+(`frameworks/native`, `system/hwservicemanager`, `external/swiftshader` and
+`frameworks/base`) contain the upstream URL/commit, the ordered patch files,
+the expected patched Git tree hash and the patch-series/diff SHA-256.
+`[helper_sources]` records pinned upstream commits fetched only for headers,
+generated HIDL interfaces or the local dev-only `hidl-gen` build; they are not
+forks.
 Because this workspace has no remote Git host, `fork` and `fork_revision`
 mark the series as unpublished; publishing it and replacing those fields with
 the fork URL and 40-hex fork commit is required when the remote build/CI

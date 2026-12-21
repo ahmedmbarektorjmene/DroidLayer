@@ -117,6 +117,12 @@ struct PendingOp {
     error: Option<String>,
 }
 
+struct PresenterHandle {
+    child: Child,
+    package: String,
+    title: String,
+}
+
 struct Daemon {
     cfg: ResolvedConfig,
     layout: RuntimeLayout,
@@ -134,11 +140,40 @@ struct Daemon {
     session_error: Option<String>,
     tasks: Vec<TaskRuntime>,
     pending_ops: HashMap<String, PendingOp>,
+    presenter: Option<PresenterHandle>,
     next_op_seq: u64,
     shutting_down: bool,
     shutdown_deadline: Option<Instant>,
     clean_shutdown: bool,
     spec: SandboxSpec,
+}
+
+fn find_presenter_bin() -> Result<PathBuf, String> {
+    if let Some(p) = std::env::var_os("ANDLINK_PRESENTER_BIN") {
+        let p = PathBuf::from(p);
+        let md =
+            fs::metadata(&p).map_err(|e| format!("ANDLINK_PRESENTER_BIN {}: {e}", p.display()))?;
+        if !md.is_file() || md.permissions().mode() & 0o111 == 0 {
+            return Err(format!(
+                "ANDLINK_PRESENTER_BIN {} is not executable",
+                p.display()
+            ));
+        }
+        return Ok(p);
+    }
+    let exe = std::env::current_exe().map_err(|e| format!("current_exe: {e}"))?;
+    let dir = exe.parent().unwrap_or_else(|| Path::new("."));
+    let candidate = dir.join("andlink-presenter");
+    let md = fs::metadata(&candidate).map_err(|e| {
+        format!(
+            "cannot find Wayland presenter {} ({e}); build the workspace or set ANDLINK_PRESENTER_BIN",
+            candidate.display()
+        )
+    })?;
+    if !md.is_file() || md.permissions().mode() & 0o111 == 0 {
+        return Err(format!("{} is not executable", candidate.display()));
+    }
+    Ok(candidate)
 }
 
 fn find_sandbox_bin() -> Result<PathBuf, String> {
@@ -430,6 +465,30 @@ impl Daemon {
         }
     }
 
+    fn spawn_display_setup(&mut self) {
+        if self.shutting_down {
+            return;
+        }
+        let id = self.allocate_op_id("display-setup");
+        let script = r#"exec >/dev/null 2>&1
+i=0
+while [ "$(/system/bin/getprop sys.boot_completed 2>/dev/null)" != "1" ]; do
+  i=$((i + 1))
+  if [ "$i" -ge 120 ]; then exit 1; fi
+  sleep 1
+done
+/system/bin/cmd settings put system screen_off_timeout 2147483647
+/system/bin/cmd settings put global stay_on_while_plugged_in 7
+exit 0
+"#;
+        if let Err(e) = self.spawn_op_task(&id, "display-setup", script, Vec::new()) {
+            self.log(
+                "WARN",
+                &format!("failed to request display setup operation: {e}"),
+            );
+        }
+    }
+
     fn handle_session_event(&mut self, ev: SessionEvent) {
         match ev {
             SessionEvent::Ready {
@@ -459,6 +518,7 @@ impl Daemon {
                     }
                 } else {
                     self.spawn_pending_tasks();
+                    self.spawn_display_setup();
                 }
             }
             SessionEvent::Pong => {}
@@ -497,6 +557,9 @@ impl Daemon {
                     None
                 };
                 if let Some(action) = op_done {
+                    if action == "display-setup" {
+                        self.pending_ops.remove(&id);
+                    }
                     self.log(
                         "INFO",
                         &format!("{action} operation {id} exited code={code:?} signal={signal:?}"),
@@ -641,6 +704,7 @@ impl Daemon {
                 &format!("session helper pid={pid} exited status={status}"),
             );
             self.session = None;
+            self.stop_presenter("Android session exited");
             self.session_state = if self.shutting_down {
                 "stopped".into()
             } else {
@@ -1082,6 +1146,9 @@ if [ "$component" = "-" ]; then
     echo "no launcher activity found for package $pkg"; exit 1
   fi
 fi
+/system/bin/cmd settings put system screen_off_timeout 2147483647 >/dev/null 2>&1 || true
+/system/bin/cmd settings put global stay_on_while_plugged_in 7 >/dev/null 2>&1 || true
+/system/bin/cmd power wakeup >/dev/null 2>&1 || true
 echo "Launching $component"
 exec /system/bin/cmd activity start-activity -W -n "$component"
 "#;
@@ -1116,6 +1183,7 @@ exec /system/bin/cmd activity start-activity -W -n "$component"
             let target = component.unwrap_or_else(|| package.to_string());
             let msg = format!("launched {target}");
             self.log("INFO", &msg);
+            self.ensure_presenter(package);
             ControlResponse {
                 ok: true,
                 error: None,
@@ -1205,6 +1273,14 @@ exec /system/bin/cmd package uninstall --user 0 "$pkg"
                     return ControlResponse::failed_operation(err, result);
                 }
             };
+            if self
+                .presenter
+                .as_ref()
+                .map(|presenter| presenter.package == package)
+                .unwrap_or(false)
+            {
+                self.stop_presenter("application uninstalled");
+            }
             let msg = format!("uninstalled package {package} ({})", shortcut.describe());
             self.log("INFO", &msg);
             ControlResponse {
@@ -1232,6 +1308,129 @@ exec /system/bin/cmd package uninstall --user 0 "$pkg"
         }
     }
 
+    fn stop_presenter(&mut self, reason: &str) {
+        if let Some(mut presenter) = self.presenter.take() {
+            let pid = presenter.child.id();
+            let _ = presenter.child.kill();
+            let _ = presenter.child.wait();
+            self.log(
+                "INFO",
+                &format!(
+                    "stopped presenter pid={pid} for {} ({reason})",
+                    presenter.package
+                ),
+            );
+        }
+    }
+
+    fn reap_presenter(&mut self) {
+        let exited = match self.presenter.as_mut() {
+            Some(presenter) => match presenter.child.try_wait() {
+                Ok(Some(status)) => Some((presenter.child.id(), presenter.package.clone(), status)),
+                _ => None,
+            },
+            None => None,
+        };
+        if let Some((pid, package, status)) = exited {
+            self.presenter = None;
+            self.log(
+                "INFO",
+                &format!("presenter pid={pid} for {package} exited status={status}"),
+            );
+        }
+    }
+
+    fn ensure_presenter(&mut self, package: &str) {
+        let title = match desktop::installed_app_title(package) {
+            Ok(Some(title)) => title,
+            Ok(None) => package.to_string(),
+            Err(e) => {
+                self.log(
+                    "WARN",
+                    &format!("presenter: cannot read desktop entry for {package}: {e}"),
+                );
+                package.to_string()
+            }
+        };
+        if let Some(presenter) = self.presenter.as_ref() {
+            if presenter.package == package && presenter.title == title {
+                return;
+            }
+        }
+        self.stop_presenter("switching application");
+        let bin = match find_presenter_bin() {
+            Ok(bin) => bin,
+            Err(e) => {
+                self.log("ERROR", &format!("presenter unavailable: {e}"));
+                return;
+            }
+        };
+        let frame = self
+            .layout
+            .data_dir
+            .join(".andlink-display")
+            .join("frame.bin");
+        let log_path = self.layout.logs_dir.join("presenter.log");
+        let log = match OpenOptions::new()
+            .create(true)
+            .append(true)
+            .mode(0o640)
+            .open(&log_path)
+        {
+            Ok(file) => file,
+            Err(e) => {
+                self.log(
+                    "ERROR",
+                    &format!("presenter: open {}: {e}", log_path.display()),
+                );
+                return;
+            }
+        };
+        let stdout = match log.try_clone() {
+            Ok(file) => file,
+            Err(e) => {
+                self.log("ERROR", &format!("presenter: clone log handle: {e}"));
+                return;
+            }
+        };
+        let stderr = match log.try_clone() {
+            Ok(file) => file,
+            Err(e) => {
+                self.log("ERROR", &format!("presenter: clone log handle: {e}"));
+                return;
+            }
+        };
+        let app_id = format!("andlink-{package}");
+        let mut command = Command::new(&bin);
+        command
+            .arg("--frame")
+            .arg(&frame)
+            .arg("--title")
+            .arg(&title)
+            .arg("--app-id")
+            .arg(&app_id)
+            .stdin(Stdio::null())
+            .stdout(Stdio::from(stdout))
+            .stderr(Stdio::from(stderr));
+        match command.spawn() {
+            Ok(child) => {
+                let pid = child.id();
+                self.log(
+                    "INFO",
+                    &format!("started presenter pid={pid} for {package} title={title:?}"),
+                );
+                self.presenter = Some(PresenterHandle {
+                    child,
+                    package: package.to_string(),
+                    title,
+                });
+            }
+            Err(e) => {
+                self.log("ERROR", &format!("presenter: spawn {}: {e}", bin.display()));
+            }
+        }
+    }
+
     fn begin_shutdown(&mut self) {
         if self.shutting_down {
             return;
@@ -1239,6 +1438,7 @@ exec /system/bin/cmd package uninstall --user 0 "$pkg"
         self.shutting_down = true;
         self.clean_shutdown = false;
         self.log("INFO", "shutdown requested");
+        self.stop_presenter("daemon shutdown");
         let grace = self.cfg.daemon.shutdown_grace_ms;
         if let Some(session) = self.session.as_mut() {
             if session.ready {
@@ -1371,6 +1571,7 @@ exec /system/bin/cmd package uninstall --user 0 "$pkg"
                 }
             }
             self.reap_session();
+            self.reap_presenter();
 
             if !self.shutting_down {
                 if self.session.is_none() {
@@ -1531,6 +1732,7 @@ fn main() {
         session_error: None,
         tasks,
         pending_ops: HashMap::new(),
+        presenter: None,
         next_op_seq: 0,
         shutting_down: false,
         shutdown_deadline: None,

@@ -6,8 +6,9 @@ Android 17 runtime bundle are not built yet.
 
 Current host installer capabilities:
 
-- `scripts/install-system.sh` atomically installs `andlink`, `andlinkd` and
-  `andlink-sandbox` into `$PREFIX/bin`, renders `packaging/andlinkd.service.in`
+- `scripts/install-system.sh` atomically installs `andlink`, `andlinkd`,
+  `andlink-presenter` and `andlink-sandbox` into `$PREFIX/bin`, renders
+  `packaging/andlinkd.service.in`
   into the systemd user unit directory, and can initialize the per-user config
   from `--bundle PATH`.
 - `packaging/andlink-config.toml.in` is the canonical runtime task list and
@@ -19,7 +20,8 @@ Current host installer capabilities:
 
 Planned separation:
 
-- Host runtime binaries (`andlinkd`, `andlink`, `andlink-sandbox`) packaged
+- Host runtime binaries (`andlinkd`, `andlink`, `andlink-presenter`,
+  `andlink-sandbox`) packaged
   for supported Linux x86_64 distributions (for example an Arch/CachyOS
   PKGBUILD), with a user service definition for `andlinkd` and udev/runtime
   prerequisites documented by `andlink doctor`.

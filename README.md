@@ -37,19 +37,39 @@ by it.
   on the development payload with the test APK: install/uninstall report
   `Success`, the shortcut is added/updated/removed, Zygote forks the app
   process, and `MainActivity` is created and resumed.
+- **Native Wayland presentation (dev payload):** genuine SurfaceFlinger and the
+  composer3 HAL publish the composited primary display frame to a shared
+  header+pixels file under `/data`. `andlinkd` launches the host glibc
+  `andlink-presenter` helper on app launch; it maps that frame and presents it
+  through native Wayland xdg-shell + `wl_shm` on the host compositor (no
+  X11/XWayland), using the installed app label for the title and the managed
+  desktop entry id for window/icon association. It requests server-side
+  decorations so the host compositor draws the titlebar (close, maximize,
+  minimize and resize), aspect-fits each composited frame into the current
+  configured window size including after resizes, and exits cleanly on the
+  titlebar close request. Verified with F-Droid on KWin Wayland rendering a
+  non-blank app frame.
+- **Desktop screensaver removal (pinned source patch):**
+  `android/patches/frameworks-base/0001-disable-dreams-screensaver.patch`
+  disables Android dream/screensaver policy and non-doze dream starts while
+  preserving doze support. The patch series is verified against the pinned
+  `frameworks/base` r2 commit and recorded in `android/upstream.lock.toml`
+  (validated by `scripts/phase2/validate-frameworks-base-patch.sh`); it takes
+  effect in the production pinned-source bundle rebuild (B8). The development
+  bundle keeps the display on and awake through runtime display settings
+  (screen-off timeout, stay-on-while-plugged-in and wake-up).
 
 **Not yet achieved:** complete framework/desktop bring-up (SystemUI/Bluetooth
-property permissions, SELinux gaps, SurfaceFlinger/DisplayManager), ANGLE GLES
-rendering validation, Wayland window presentation/input, audio/network, and
-production r2 payload rebuild. The runtime does not yet present Android apps
-as desktop windows.
+property permissions, SELinux gaps, DisplayManager integration), ANGLE GLES
+rendering validation, Wayland input/touch injection, audio/network, and
+production r2 payload rebuild.
 
 ## Repository layout
 
     crates/                 Rust host runtime (glibc)
       andlink-sandbox/      session namespace sandbox + in-session supervisor
       andlink-runtime/      config, layout, bundle contract, ID maps, doctor, IPC
-      andlinkd/             host daemon: supervision, restarts, state, control
+      andlinkd/             host daemon: supervision, restarts, state, control, Wayland presenter
       andlink-cli/          `andlink` CLI (init, doctor, status, shutdown, install, uninstall, launch, apk)
     android/                pinned upstream source lock, forks and patches
       graphics/             project-owned host-backed allocator/mapper/composer HAL
@@ -73,8 +93,9 @@ recommended), and a network-free Cargo cache or network access.
 
 ## Install the host runtime
 
-Use the system installer to build/install `andlink`, `andlinkd` and
-`andlink-sandbox`, install the `andlinkd.service` systemd user unit, and
+Use the system installer to build/install `andlink`, `andlinkd`,
+`andlink-presenter` and `andlink-sandbox`, install the
+`andlinkd.service` systemd unit, and
 optionally initialize a per-user config:
 
     # Regular user install into ~/.local/bin (with user systemd unit)
@@ -103,7 +124,9 @@ application icon (extracted to
 theme fallback when the APK has no raster icon); uninstalling removes both the
 entry and its icon. Shortcut launches use the installed
 `andlink --config ... launch <package>` command, so the daemon must be
-running (`systemctl --user start andlinkd`).
+running (`systemctl --user start andlinkd`). Launching an app also starts
+`andlink-presenter`, which opens its native Wayland window on the host
+compositor and closes when the app is uninstalled or the daemon stops.
 
 Development payload and graphics HAL:
 

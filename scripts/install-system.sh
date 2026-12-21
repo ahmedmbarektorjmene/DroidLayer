@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Install or remove the Android-Linux host runtime system integration.
 #
-# Installs the host binaries (andlink, andlinkd, andlink-sandbox) into
+# Installs the host binaries (andlink, andlinkd, andlink-presenter, andlink-sandbox) into
 # PREFIX/bin, installs a systemd user unit by default, and can initialize the
 # per-user config with --bundle. Installation is idempotent and replaces
 # binaries atomically. DESTDIR is supported for packaging and tests.
@@ -151,7 +151,7 @@ if [ "$UNINSTALL" -eq 1 ]; then
   if [ -z "$DEST" ] && [ -n "${XDG_RUNTIME_DIR:-}" ] && command -v systemctl >/dev/null 2>&1; then
     systemctl --user disable --now andlinkd.service >/dev/null 2>&1 || true
   fi
-  for bin in andlink andlinkd andlink-sandbox; do
+  for bin in andlink andlinkd andlink-presenter andlink-sandbox; do
     rm -f "$BIN_DIR/$bin"
   done
   if [ "$DO_SYSTEMD" -eq 1 ]; then
@@ -177,15 +177,16 @@ if [ "$DO_BUILD" -eq 1 ]; then
 fi
 
 RELEASE_DIR="${CARGO_TARGET_DIR:-$ROOT/target}/release"
-for bin in andlink andlinkd andlink-sandbox; do
+for bin in andlink andlinkd andlink-presenter andlink-sandbox; do
   [ -x "$RELEASE_DIR/$bin" ] || die "missing $RELEASE_DIR/$bin (run without --no-build or build the workspace first)"
 done
 
-for bin in andlink andlinkd andlink-sandbox; do
+for bin in andlink andlinkd andlink-presenter andlink-sandbox; do
   install_atomic "$RELEASE_DIR/$bin" "$BIN_DIR/$bin" 0755
 done
 "$BIN_DIR/andlink" version >/dev/null || die "installed andlink binary failed to start"
 "$BIN_DIR/andlinkd" --version >/dev/null || die "installed andlinkd binary failed to start"
+"$BIN_DIR/andlink-presenter" --help >/dev/null || die "installed andlink-presenter binary failed to start"
 
 if [ "$DO_SYSTEMD" -eq 1 ]; then
   [ -f "$SERVICE_TEMPLATE" ] || die "missing unit template $SERVICE_TEMPLATE"

@@ -442,6 +442,64 @@ fn sync_installed_app_at(
     }
 }
 
+fn unescape_desktop_value(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    let mut chars = value.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('\\') => out.push('\\'),
+            Some('n') => out.push('\n'),
+            Some('r') => out.push('\r'),
+            Some('t') => out.push('\t'),
+            Some('s') => out.push(' '),
+            Some(other) => {
+                out.push('\\');
+                out.push(other);
+            }
+            None => out.push('\\'),
+        }
+    }
+    out
+}
+
+fn parse_desktop_entry_name(content: &str) -> Option<String> {
+    let mut in_entry = false;
+    for raw in content.lines() {
+        let line = raw.trim();
+        if line.starts_with('[') {
+            in_entry = line == "[Desktop Entry]";
+            continue;
+        }
+        if !in_entry {
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("Name=") {
+            let name = unescape_desktop_value(rest);
+            if !name.trim().is_empty() {
+                return Some(name);
+            }
+        }
+    }
+    None
+}
+
+/// Read the display name from the managed desktop entry for an installed
+/// package. Returns Ok(None) when no managed entry exists.
+pub fn installed_app_title(package: &str) -> Result<Option<String>, String> {
+    validate_package_name(package)?;
+    let paths = DesktopPaths::from_env()?;
+    let path = paths.entry_path(package);
+    match fs::read_to_string(&path) {
+        Ok(content) => Ok(parse_desktop_entry_name(&content)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("read {}: {e}", path.display())),
+    }
+}
+
 /// Add or update the managed desktop shortcut for an installed package. If the
 /// APK no longer declares a launcher activity, any stale shortcut is removed.
 pub fn sync_installed_app(
@@ -634,5 +692,16 @@ mod tests {
             assert!(validate_package_name(bad).is_err(), "accepted {bad:?}");
         }
         assert!(validate_package_name("com.example.andlinktest").is_ok());
+    }
+
+    #[test]
+    fn parses_managed_entry_display_name() {
+        let entry =
+            "[Desktop Entry]\nType=Application\nName=F-Droid\\sClassic\n[Other]\nName=Wrong\n";
+        assert_eq!(
+            parse_desktop_entry_name(entry).as_deref(),
+            Some("F-Droid Classic")
+        );
+        assert_eq!(parse_desktop_entry_name("[Other]\nName=Wrong\n"), None);
     }
 }

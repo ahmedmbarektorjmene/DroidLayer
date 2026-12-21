@@ -1,0 +1,108 @@
+diff --git a/services/core/java/com/android/server/dreams/DreamManagerService.java b/services/core/java/com/android/server/dreams/DreamManagerService.java
+index fcefcfea..9db4e53f 100644
+--- a/services/core/java/com/android/server/dreams/DreamManagerService.java
++++ b/services/core/java/com/android/server/dreams/DreamManagerService.java
+@@ -19,7 +19,6 @@ package com.android.server.dreams;
+ import static android.app.DreamManager.DREAM_START_REASON_PLAYLIST_CHANGED;
+ import static android.app.DreamManager.DREAM_START_REASON_SYSTEM_COMPONENT_CLEARED;
+ import static android.app.DreamManager.DREAM_START_REASON_SYSTEM_COMPONENT_SET;
+-import static android.app.DreamManager.DREAM_START_REASON_TEST_REQUESTED;
+ import static android.app.DreamManager.DREAM_STOP_REASON_ACTIVITY_STARTED;
+ import static android.app.DreamManager.DREAM_STOP_REASON_BINDER_DIED;
+ import static android.app.DreamManager.DREAM_STOP_REASON_DREAM_FINISHED;
+@@ -893,14 +892,15 @@ public final class DreamManagerService extends SystemService {
+     }
+ 
+     private void testDreamInternal(ComponentName dream, int userId) {
+-        synchronized (mLock) {
+-            startDreamLocked(dream, true /*isPreviewMode*/, false /*canDoze*/, userId,
+-                    DREAM_START_REASON_TEST_REQUESTED);
+-        }
++        // Screensaver dreams are disabled for this desktop runtime.
+     }
+ 
+     @VisibleForTesting
+     void startDreamInternal(boolean doze, @DreamStartReason int reason) {
++        // Keep doze support, but never start the screensaver (non-doze dream).
++        if (!doze) {
++            return;
++        }
+         final int userId = mInjector.getCurrentUser();
+         final ComponentName dream = chooseDreamForUser(doze, userId);
+         if (dream != null) {
+diff --git a/services/core/java/com/android/server/dreams/DreamPolicyState.java b/services/core/java/com/android/server/dreams/DreamPolicyState.java
+index 75a90221..15e03fac 100644
+--- a/services/core/java/com/android/server/dreams/DreamPolicyState.java
++++ b/services/core/java/com/android/server/dreams/DreamPolicyState.java
+@@ -367,11 +367,10 @@ final class DreamPolicyState {
+     }
+ 
+     private void updateDreamPolicy() {
+-        boolean newShouldRequestOnScreenTimeout = isNapEnabled() && isDreamConditionActive();
+-        boolean newShouldKeepDreamingWhenUnplugged = shouldKeepDreamingWhenUnplugging();
+-        boolean newIsDreamEnabled = mDreamsSupportedConfig && mDreamsEnabledSetting
+-                && (mIsCharging || mDreamsEnabledOnBatteryConfig)
+-                && (mIsCharging || isBatteryLevelSufficientForDreaming());
++        // Screensaver dreams are disabled for this desktop runtime.
++        boolean newShouldRequestOnScreenTimeout = false;
++        boolean newShouldKeepDreamingWhenUnplugged = false;
++        boolean newIsDreamEnabled = false;
+         int newRestrictions = calculateDreamPolicyRestrictions(newIsDreamEnabled);
+ 
+         // Check if policy has changed before creating a new object to avoid overloading the GC.
+diff --git a/services/core/java/com/android/server/power/PowerManagerDreamPolicy.java b/services/core/java/com/android/server/power/PowerManagerDreamPolicy.java
+index 9a09fc98..6e25c2e5 100644
+--- a/services/core/java/com/android/server/power/PowerManagerDreamPolicy.java
++++ b/services/core/java/com/android/server/power/PowerManagerDreamPolicy.java
+@@ -22,7 +22,6 @@ import android.content.res.Resources;
+ import android.os.BatteryManager;
+ import android.os.UserHandle;
+ import android.provider.Settings;
+-import android.service.dreams.Flags;
+ import android.util.Slog;
+ import android.util.proto.ProtoOutputStream;
+ import java.io.PrintWriter;
+@@ -282,42 +281,7 @@ final class PowerManagerDreamPolicy {
+ 
+     /** Returns true if the device can start dreaming when the user activity timeout has expired. */
+     boolean canNapAtBedTimeLocked() {
+-        boolean napEnabled = !Flags.napWhenDreamEnabled() || mDreamsEnabledSetting;
+-        if (napEnabled
+-                && mDreamsActivateOnDockSetting
+-                && mDockState != Intent.EXTRA_DOCK_STATE_UNDOCKED) {
+-            if (DEBUG) {
+-                Slog.d(TAG, "Nap allowed because device is docked");
+-            }
+-            return true;
+-        }
+-        if (Flags.dreamsV2()
+-                && mSupportDreamWirelessChargingRestrictionConfig
+-                && mDreamsOnlyWhileWirelessChargingSetting
+-                && mPlugType != BatteryManager.BATTERY_PLUGGED_WIRELESS) {
+-            // Only limit dream to wireless charging for dream on sleep or dream on postured, as
+-            // docking (as defined by the dream setting) is mutually exclusive with wireless
+-            // charging.
+-            if (DEBUG) {
+-                Slog.d(TAG, "Cannot nap because of wireless charging restriction");
+-            }
+-            return false;
+-        }
+-        if (napEnabled && mDreamsActivateOnSleepSetting) {
+-            if (DEBUG) {
+-                Slog.d(TAG, "Nap allowed because settings enable dream on sleep");
+-            }
+-            return true;
+-        }
+-        if (napEnabled && mDreamsActivateOnPosturedSetting && mIsDevicePostured) {
+-            if (DEBUG) {
+-                Slog.d(TAG, "Nap allowed because device is postured");
+-            }
+-            return true;
+-        }
+-        if (DEBUG) {
+-            Slog.d(TAG, "Cannot nap");
+-        }
++        // Screensaver dreams are disabled for this desktop runtime.
+         return false;
+     }
+ 

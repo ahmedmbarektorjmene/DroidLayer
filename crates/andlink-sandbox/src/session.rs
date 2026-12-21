@@ -258,6 +258,17 @@ fn setup_mounts(
     // chowned by the in-namespace supervisor before each app is started.
     bind_mount(rootfs, &spec.data_dir, "/data", false)?;
 
+    // Android keeps user 0 CE app data under the legacy /data/data directory
+    // and exposes it through /data/user/0 (packages.list and ActivityManager
+    // use the /data/user/0 path). init/vold normally set up this bind mount;
+    // the sandbox has no vold storage stack, so establish it here in the
+    // private mount namespace without altering the host view of /data.
+    let data_data = spec.data_dir.join("data");
+    fs::create_dir_all(&data_data).map_err(|e| format!("mkdir data/data: {e}"))?;
+    let user_dir = rootfs.join("data/user");
+    fs::create_dir_all(&user_dir).map_err(|e| format!("mkdir /data/user: {e}"))?;
+    bind_mount(rootfs, &data_data, "/data/user/0", false)?;
+
     let tmp = ensure_target(rootfs, "/tmp", false)?;
     do_mount(
         Some(Path::new("tmpfs")),
