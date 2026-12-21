@@ -160,11 +160,88 @@ constexpr int64_t kPrimaryDisplayId = 1;
 constexpr int32_t kPrimaryWidth = 1280;
 constexpr int32_t kPrimaryHeight = 720;
 constexpr int32_t kVsyncPeriodNs = 16666667;  // 60 Hz
-constexpr float kDpi = 160.0f;
+constexpr float kDefaultDpi = 160.0f;
 constexpr int32_t kMaxVirtualDisplayCount = 4;
 constexpr int64_t kFirstVirtualDisplayId = 2;
 constexpr int64_t kMaxLayersPerDisplay = 4096;
 constexpr int32_t kMaxDimension = 16384;
+
+std::string displayFramePath() {
+    const char* env = getenv("ANDLINK_DISPLAY_FRAME");
+    return (env && *env) ? std::string(env) : std::string("/data/.andlink-display/frame.bin");
+}
+
+std::string displayControlPath() {
+    const char* env = getenv("ANDLINK_DISPLAY_CONTROL");
+    if (env && *env) return std::string(env);
+    const std::string frame = displayFramePath();
+    const size_t slash = frame.find_last_of('/');
+    if (slash == std::string::npos) return "display.cfg";
+    return frame.substr(0, slash + 1) + "display.cfg";
+}
+
+// Reads the host presenter's requested primary display geometry. The host
+// presenter writes this file atomically whenever the Wayland window settles at
+// a new size; the composer HAL reports the geometry through the display
+// configuration and hotplug reconnect path so SurfaceFlinger recreates the
+// primary display at the window size.
+bool readDisplayControl(const std::string& path, int32_t* outWidth, int32_t* outHeight,
+                        float* outDpi) {
+    FILE* file = fopen(path.c_str(), "re");
+    if (!file) return false;
+    char buffer[512];
+    const size_t count = fread(buffer, 1, sizeof(buffer) - 1, file);
+    fclose(file);
+    buffer[count] = '\0';
+    int32_t width = 0;
+    int32_t height = 0;
+    float dpi = kDefaultDpi;
+    bool hasWidth = false;
+    bool hasHeight = false;
+    bool hasDpi = false;
+    char* cursor = buffer;
+    while (*cursor) {
+        char* line = cursor;
+        while (*cursor && *cursor != '\n') cursor++;
+        if (*cursor) *cursor++ = '\0';
+        char* eq = strchr(line, '=');
+        if (!eq) continue;
+        *eq = '\0';
+        char* key = line;
+        while (*key == ' ' || *key == '\t') key++;
+        char* keyEnd = key + strlen(key);
+        while (keyEnd > key &&
+               (keyEnd[-1] == ' ' || keyEnd[-1] == '\t' || keyEnd[-1] == '\r')) {
+            *--keyEnd = '\0';
+        }
+        const char* value = eq + 1;
+        while (*value == ' ' || *value == '\t') value++;
+        if (strcmp(key, "width") == 0) {
+            const long v = strtol(value, nullptr, 10);
+            if (v > 0 && v <= kMaxDimension) {
+                width = static_cast<int32_t>(v);
+                hasWidth = true;
+            }
+        } else if (strcmp(key, "height") == 0) {
+            const long v = strtol(value, nullptr, 10);
+            if (v > 0 && v <= kMaxDimension) {
+                height = static_cast<int32_t>(v);
+                hasHeight = true;
+            }
+        } else if (strcmp(key, "dpi") == 0) {
+            const float v = strtof(value, nullptr);
+            if (v >= 72.0f && v <= 1000.0f) {
+                dpi = v;
+                hasDpi = true;
+            }
+        }
+    }
+    if (!hasWidth || !hasHeight || !hasDpi) return false;
+    *outWidth = width;
+    *outHeight = height;
+    *outDpi = dpi;
+    return true;
+}
 
 struct LayerBufferInfo {
     bool valid = false;
@@ -266,6 +343,7 @@ struct DisplayState {
     bool connected = true;
     int32_t width = kPrimaryWidth;
     int32_t height = kPrimaryHeight;
+    float dpi = kDefaultDpi;
     int32_t activeConfig = 0;
     PixelFormat format = PixelFormat::RGBA_8888;
     int32_t vsyncPeriodNs = kVsyncPeriodNs;
@@ -423,15 +501,13 @@ private:
     bool ensureOutput(size_t requiredSize) {
         if (mMap && mMapSize == requiredSize) return true;
         if (!mFdOpen) {
-            const char* env = getenv("ANDLINK_DISPLAY_FRAME");
-            const char* path = (env && *env) ? env : "/data/.andlink-display/frame.bin";
-            std::string p(path);
-            const size_t slash = p.find_last_of('/');
+            const std::string path = displayFramePath();
+            const size_t slash = path.find_last_of('/');
             if (slash != std::string::npos && slash > 0) {
-                const std::string dir = p.substr(0, slash);
+                const std::string dir = path.substr(0, slash);
                 ::mkdir(dir.c_str(), 0775);
             }
-            mFd = ::open(path, O_RDWR | O_CREAT | O_CLOEXEC, 0664);
+            mFd = ::open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0664);
             if (mFd < 0) {
                 traceOnce("open display frame file failed");
                 return false;
@@ -492,13 +568,14 @@ bool isValidPixelFormat(PixelFormat format) {
 
 class ComposerClient final : public BnComposerClient {
 public:
-    ComposerClient() {
+    ComposerClient() : mControlPath(displayControlPath()) {
         DisplayState primary;
         primary.id = kPrimaryDisplayId;
         primary.primary = true;
         primary.connected = true;
         mDisplays.emplace(primary.id, std::move(primary));
         mNextDisplayId = kFirstVirtualDisplayId;
+        mDisplayConfigThread = std::thread([this] { displayConfigThreadMain(); });
     }
 
     ~ComposerClient() override {
@@ -508,7 +585,13 @@ public:
             mVsyncDisplays.clear();
         }
         mVsyncCv.notify_all();
+        {
+            std::lock_guard<std::mutex> lock(mDisplayConfigMutex);
+            mDisplayConfigStop = true;
+        }
+        mDisplayConfigCv.notify_all();
         if (mVsyncThread.joinable()) mVsyncThread.join();
+        if (mDisplayConfigThread.joinable()) mDisplayConfigThread.join();
     }
 
     ::ndk::ScopedAStatus createLayer(int64_t in_display, int32_t in_bufferSlotCount,
@@ -798,7 +881,7 @@ public:
                 break;
             case DisplayAttribute::DPI_X:
             case DisplayAttribute::DPI_Y:
-                *_aidl_return = static_cast<int32_t>(kDpi * 1000.f);
+                *_aidl_return = static_cast<int32_t>(display->dpi * 1000.f);
                 break;
             case DisplayAttribute::CONFIG_GROUP:
                 *_aidl_return = 0;
@@ -1253,7 +1336,7 @@ public:
         config.configId = 0;
         config.width = display->width;
         config.height = display->height;
-        config.dpi = DisplayConfiguration::Dpi{kDpi, kDpi};
+        config.dpi = DisplayConfiguration::Dpi{display->dpi, display->dpi};
         config.configGroup = 0;
         config.vsyncPeriod = display->vsyncPeriodNs;
         config.vrrConfig.reset();
@@ -1407,6 +1490,49 @@ private:
         mVsyncCv.notify_all();
     }
 
+    void displayConfigThreadMain() {
+        while (true) {
+            {
+                std::unique_lock<std::mutex> lock(mDisplayConfigMutex);
+                if (mDisplayConfigCv.wait_for(lock, std::chrono::milliseconds(50),
+                                             [this] { return mDisplayConfigStop; })) {
+                    return;
+                }
+            }
+            int32_t width = 0;
+            int32_t height = 0;
+            float dpi = 0.0f;
+            if (!readDisplayControl(mControlPath, &width, &height, &dpi)) continue;
+            std::shared_ptr<IComposerCallback> callback;
+            bool changed = false;
+            {
+                std::lock_guard<std::mutex> lock(mMutex);
+                DisplayState* display = findDisplayLocked(kPrimaryDisplayId);
+                if (!display) continue;
+                if (display->width != width || display->height != height ||
+                    display->dpi != dpi) {
+                    display->width = width;
+                    display->height = height;
+                    display->dpi = dpi;
+                    changed = true;
+                    callback = mCallback;
+                }
+            }
+            if (!changed) continue;
+            HAL_TRACE("primary display config %dx%d dpi=%.1f", width, height, dpi);
+            if (!callback) continue;
+            // Hotplug CONNECTED on an already connected primary is the AIDL
+            // composer reconnect path: SurfaceFlinger reloads display modes,
+            // recreates the primary DisplayDevice and notifies DisplayManager.
+            auto status =
+                    callback->onHotplugEvent(kPrimaryDisplayId, DisplayHotplugEvent::CONNECTED);
+            if (!status.isOk()) {
+                fprintf(stderr, "composer: onHotplugEvent(primary reconnect) failed: %s\n",
+                        status.getDescription().c_str());
+            }
+        }
+    }
+
     void vsyncThreadMain() {
         while (true) {
             std::set<int64_t> displays;
@@ -1449,6 +1575,7 @@ private:
     }
 
     FramePublisher mFramePublisher;
+    std::string mControlPath;
 
     std::mutex mMutex;
     std::map<int64_t, DisplayState> mDisplays;
@@ -1463,6 +1590,11 @@ private:
     std::set<int64_t> mVsyncDisplays;
     bool mVsyncStop = false;
     std::thread mVsyncThread;
+
+    std::mutex mDisplayConfigMutex;
+    std::condition_variable mDisplayConfigCv;
+    bool mDisplayConfigStop = false;
+    std::thread mDisplayConfigThread;
 };
 
 class ComposerService final : public BnComposer {
@@ -1509,10 +1641,10 @@ int main() {
         return 1;
     }
     fprintf(stderr,
-            "composer: registered %s (primary display=%lld 1280x720@60Hz, "
-            "max virtual displays=%d)\n",
+            "composer: registered %s (primary display=%lld default 1280x720@60Hz, "
+            "dynamic geometry from %s, max virtual displays=%d)\n",
             kServiceName, static_cast<long long>(kPrimaryDisplayId),
-            kMaxVirtualDisplayCount);
+            displayControlPath().c_str(), kMaxVirtualDisplayCount);
     ABinderProcess_joinThreadPool();
     return 0;
 }

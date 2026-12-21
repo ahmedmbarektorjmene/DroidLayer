@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Verify the pinned frameworks/base patch series (screensaver removal and
-# fallback-alarm delivery) against the locked android-17.0.0_r2 upstream
+# Verify the pinned frameworks/base patch series (screensaver removal,
+# fallback-alarm delivery and active-mode display density) against the locked
+# android-17.0.0_r2 upstream
 # commit. This checks patch application, the resulting Git tree hash and
 # patch-series/diff SHA-256 without requiring the remote AOSP/Soong build
 # server (B8).
@@ -13,12 +14,13 @@ REPO="$CACHE/frameworks-base"
 URL="https://android.googlesource.com/platform/frameworks/base"
 TAG="android-17.0.0_r2"
 COMMIT="008444ab4b0b846a884dcbe6de97d8d5cd4e7451"
-EXPECTED_TREE="f08a6e9ebb0ef61503f01dff95f227ebdcfc1b20"
-EXPECTED_SERIES_SHA="cc0518f4c5273451d57b26a1038c54fb2e5bd356514356bf1d4759e0dacd90e5"
-EXPECTED_DIFF_SHA="8cc3d11b82ab9218c12a05480d8b4dd04908b8b100ed4e597ff2ee9425783722"
+EXPECTED_TREE="60ebb717da98e15aa7e14c70c57f1f7ab0198f8a"
+EXPECTED_SERIES_SHA="32a35d4472bf229bc1ba5d926e270b08f2444fefc6b0a9e16b9472b60da1bd55"
+EXPECTED_DIFF_SHA="7b23d1c778ca6182447c21d20214410e48c37461f68f8314cd10538b3be11f66"
 PATCH_DIR="$ROOT/android/patches/frameworks-base"
 FILES=(
   apex/jobscheduler/service/java/com/android/server/alarm/AlarmManagerService.java
+  services/core/java/com/android/server/display/LocalDisplayAdapter.java
   services/core/java/com/android/server/dreams/DreamManagerService.java
   services/core/java/com/android/server/dreams/DreamPolicyState.java
   services/core/java/com/android/server/power/PowerManagerDreamPolicy.java

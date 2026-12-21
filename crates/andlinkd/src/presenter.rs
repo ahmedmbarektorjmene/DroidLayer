@@ -6,9 +6,9 @@
 //! xdg-shell toplevel on the host's native Wayland compositor. It never uses
 //! X11/XWayland.
 
-use std::fs::File;
+use std::fs::{self, File};
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{fence, Ordering};
 use std::time::{Duration, Instant};
 use wayland_client::protocol::{
@@ -25,6 +25,59 @@ const FRAME_VERSION: u32 = 1;
 const FRAME_HEADER_SIZE: usize = 4096;
 const FRAME_FORMAT_BGRA8888: u32 = 1;
 const MAX_DIMENSION: u32 = 16384;
+const REFERENCE_WIDTH: f64 = 1280.0;
+const REFERENCE_HEIGHT: f64 = 720.0;
+const REFERENCE_DPI: f64 = 160.0;
+const MIN_DPI: f64 = 120.0;
+const MAX_DPI: f64 = 640.0;
+const RESIZE_SETTLE_DELAY: Duration = Duration::from_millis(80);
+
+/// Pick an Android density proportional to the window's linear size relative
+/// to the 1280x720 reference display at 160 dpi. Keeping the dp viewport
+/// roughly constant across window sizes makes UI elements scale with the
+/// desktop window instead of becoming tiny in large windows or oversized in
+/// small ones.
+fn density_for_size(width: u32, height: u32) -> u32 {
+    if width == 0 || height == 0 {
+        return REFERENCE_DPI as u32;
+    }
+    let area_ratio = (width as f64 * height as f64) / (REFERENCE_WIDTH * REFERENCE_HEIGHT);
+    let dpi = (REFERENCE_DPI * area_ratio.sqrt())
+        .clamp(MIN_DPI, MAX_DPI)
+        .round() as u32;
+    if dpi % 2 == 0 {
+        dpi
+    } else {
+        dpi + 1
+    }
+}
+
+fn write_display_control(
+    path: &Path,
+    width: u32,
+    height: u32,
+    dpi: u32,
+    seq: u64,
+) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("create {}: {e}", parent.display()))?;
+    }
+    let tmp = path.with_extension(format!("cfg.tmp.{}", std::process::id()));
+    let body = format!(
+        "version=1
+seq={seq}
+width={width}
+height={height}
+dpi={dpi}
+"
+    );
+    fs::write(&tmp, body).map_err(|e| format!("write {}: {e}", tmp.display()))?;
+    if let Err(e) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("rename {}: {e}", path.display()));
+    }
+    Ok(())
+}
 
 #[derive(Debug, Clone, Copy)]
 struct FrameHeader {
@@ -203,20 +256,12 @@ impl FrameSource {
                 }
             }
         } else {
-            let (draw_w, draw_h) = if dst_width * src_height > dst_height * src_width {
-                (((dst_height * src_width) / src_height).max(1), dst_height)
-            } else {
-                (dst_width, ((dst_width * src_height) / src_width).max(1))
-            };
-            let draw_w = draw_w.min(dst_width);
-            let draw_h = draw_h.min(dst_height);
-            let offset_x = (dst_width - draw_w) / 2;
-            let offset_y = (dst_height - draw_h) / 2;
-            unsafe {
-                let pixels =
-                    std::slice::from_raw_parts_mut(dst.cast::<u32>(), dst_width * dst_height);
-                pixels.fill(0xff00_0000);
-            }
+            // Scale the current Android frame to fill the whole Wayland window
+            // while Android is switching to the requested size. Once the
+            // composer output matches the window, the exact-copy path above
+            // runs and no scaling remains.
+            let draw_w = dst_width;
+            let draw_h = dst_height;
             if *mapped_src_width != src_width || *mapped_dst_width != draw_w {
                 x_map.clear();
                 x_map.reserve(draw_w);
@@ -236,7 +281,7 @@ impl FrameSource {
             for y in 0..draw_h {
                 let sy = y * src_height / draw_h;
                 let src_row = unsafe { self.ptr.add(base + sy * src_stride) };
-                let dst_row = unsafe { dst.add(((offset_y + y) * dst_width + offset_x) * 4) };
+                let dst_row = unsafe { dst.add(y * dst_width * 4) };
                 for (x, &sx) in x_map.iter().enumerate() {
                     unsafe {
                         std::ptr::copy_nonoverlapping(src_row.add(sx * 4), dst_row.add(x * 4), 4);
@@ -275,6 +320,7 @@ impl Drop for ShmBuffer {
 struct State {
     title: String,
     app_id: String,
+    control_path: PathBuf,
     compositor: Option<wl_compositor::WlCompositor>,
     shm: Option<wl_shm::WlShm>,
     wm_base: Option<xdg_wm_base::XdgWmBase>,
@@ -296,13 +342,19 @@ struct State {
     x_map: Vec<usize>,
     mapped_src_width: usize,
     mapped_dst_width: usize,
+    published_width: u32,
+    published_height: u32,
+    published_dpi: u32,
+    publish_seq: u64,
+    settle_since: Option<Instant>,
 }
 
 impl State {
-    fn new(title: String, app_id: String) -> Self {
+    fn new(title: String, app_id: String, control_path: PathBuf) -> Self {
         Self {
             title,
             app_id,
+            control_path,
             compositor: None,
             shm: None,
             wm_base: None,
@@ -324,6 +376,52 @@ impl State {
             x_map: Vec::new(),
             mapped_src_width: 0,
             mapped_dst_width: 0,
+            published_width: 0,
+            published_height: 0,
+            published_dpi: 0,
+            publish_seq: 0,
+            settle_since: None,
+        }
+    }
+
+    fn maybe_publish_display_control(&mut self) {
+        let Some(since) = self.settle_since else {
+            return;
+        };
+        if self.target_width == 0 || self.target_height == 0 {
+            return;
+        }
+        if since.elapsed() < RESIZE_SETTLE_DELAY {
+            return;
+        }
+        let width = self.target_width;
+        let height = self.target_height;
+        let dpi = density_for_size(width, height);
+        if (width, height, dpi)
+            == (
+                self.published_width,
+                self.published_height,
+                self.published_dpi,
+            )
+        {
+            self.settle_since = None;
+            return;
+        }
+        self.publish_seq = self.publish_seq.wrapping_add(1);
+        match write_display_control(&self.control_path, width, height, dpi, self.publish_seq) {
+            Ok(()) => {
+                self.published_width = width;
+                self.published_height = height;
+                self.published_dpi = dpi;
+                self.settle_since = None;
+                eprintln!(
+                    "andlink-presenter: requested Android display {width}x{height} at {dpi} dpi"
+                );
+            }
+            Err(e) => {
+                self.settle_since = Some(Instant::now());
+                eprintln!("andlink-presenter: write display control: {e}");
+            }
         }
     }
 
@@ -444,6 +542,7 @@ impl State {
         if self.target_width == 0 || self.target_height == 0 {
             self.target_width = hdr.width;
             self.target_height = hdr.height;
+            self.settle_since = Some(Instant::now());
         }
         let target_width = self.target_width;
         let target_height = self.target_height;
@@ -618,9 +717,13 @@ impl Dispatch<xdg_surface::XdgSurface, ()> for State {
             xdg_surface.ack_configure(serial);
             state.configured = true;
             if let Some((width, height)) = state.pending_size.take() {
-                if width > 0 && height > 0 {
+                if width > 0
+                    && height > 0
+                    && (width != state.target_width || height != state.target_height)
+                {
                     state.target_width = width;
                     state.target_height = height;
+                    state.settle_since = Some(Instant::now());
                 }
             }
         }
@@ -656,12 +759,14 @@ struct Args {
     frame: PathBuf,
     title: String,
     app_id: String,
+    control: PathBuf,
 }
 
 fn parse_args() -> Result<Args, String> {
     let mut frame = None;
     let mut title = None;
     let mut app_id = None;
+    let mut control = None;
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
         let value = it
@@ -671,13 +776,17 @@ fn parse_args() -> Result<Args, String> {
             "--frame" => frame = Some(PathBuf::from(value)),
             "--title" => title = Some(value),
             "--app-id" => app_id = Some(value),
+            "--control" => control = Some(PathBuf::from(value)),
             other => return Err(format!("unknown argument: {other}")),
         }
     }
+    let frame = frame.ok_or("--frame is required")?;
+    let control = control.unwrap_or_else(|| frame.with_file_name("display.cfg"));
     Ok(Args {
-        frame: frame.ok_or("--frame is required")?,
+        frame,
         title: title.unwrap_or_else(|| "Android app".into()),
         app_id: app_id.unwrap_or_else(|| "andlink".into()),
+        control,
     })
 }
 
@@ -712,7 +821,7 @@ fn run() -> Result<(), String> {
     let qh = queue.handle();
     let display = conn.display();
     display.get_registry(&qh, ());
-    let mut state = State::new(args.title, args.app_id);
+    let mut state = State::new(args.title, args.app_id, args.control);
     queue
         .roundtrip(&mut state)
         .map_err(|e| format!("Wayland registry roundtrip: {e}"))?;
@@ -749,6 +858,7 @@ fn run() -> Result<(), String> {
         if !state.running {
             break;
         }
+        state.maybe_publish_display_control();
         frame.remap_if_grown()?;
         if let Some(hdr) = frame.header() {
             let needs_resize = state.target_width != state.presented_width
@@ -766,9 +876,11 @@ fn run() -> Result<(), String> {
 
 fn print_help() {
     println!(
-        "usage: andlink-presenter --frame PATH --title TITLE --app-id ID\n\n\
+        "usage: andlink-presenter --frame PATH --title TITLE --app-id ID [--control PATH]\n\n\
          Presents the Android primary display frame published by the composer HAL\n\
-         in a native Wayland xdg-shell window. Uses WAYLAND_DISPLAY/XDG_RUNTIME_DIR."
+         in a native Wayland xdg-shell window, requests the Android display size\n\
+         to match the window, and adapts Android density to the window size.\n\
+         Uses WAYLAND_DISPLAY/XDG_RUNTIME_DIR."
     );
 }
 
@@ -781,5 +893,38 @@ fn main() {
     if let Err(e) = run() {
         eprintln!("andlink-presenter: {e}");
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn density_tracks_window_size() {
+        assert_eq!(density_for_size(1280, 720), 160);
+        assert_eq!(density_for_size(1920, 1080), 240);
+        assert_eq!(density_for_size(1080, 1920), 240);
+        assert_eq!(density_for_size(1912, 1152), 248);
+        assert_eq!(density_for_size(640, 360), 120);
+        assert_eq!(density_for_size(3840, 2160), 480);
+        assert_eq!(density_for_size(0, 720), 160);
+    }
+
+    #[test]
+    fn writes_display_control_atomically() {
+        let dir = std::env::temp_dir().join(format!(
+            "andlink-presenter-test-{}-{}",
+            std::process::id(),
+            Instant::now().elapsed().as_nanos()
+        ));
+        let path = dir.join("display.cfg");
+        write_display_control(&path, 1912, 1152, 248, 7).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains("width=1912"));
+        assert!(text.contains("height=1152"));
+        assert!(text.contains("dpi=248"));
+        assert!(text.contains("seq=7"));
+        let _ = fs::remove_dir_all(&dir);
     }
 }

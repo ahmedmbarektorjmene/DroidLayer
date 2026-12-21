@@ -1,0 +1,34 @@
+diff --git a/services/core/java/com/android/server/display/LocalDisplayAdapter.java b/services/core/java/com/android/server/display/LocalDisplayAdapter.java
+index b1aa894e..e782d3ac 100644
+--- a/services/core/java/com/android/server/display/LocalDisplayAdapter.java
++++ b/services/core/java/com/android/server/display/LocalDisplayAdapter.java
+@@ -327,8 +327,13 @@ final class LocalDisplayAdapter extends DisplayAdapter {
+         public boolean updateDisplayPropertiesLocked(SurfaceControl.StaticDisplayInfo staticInfo,
+                 SurfaceControl.DynamicDisplayInfo dynamicInfo,
+                 SurfaceControl.DesiredDisplayModeSpecs modeSpecs) {
++            double oldActiveDensity = mActiveSfDisplayMode == null
++                    ? 0.0 : (mActiveSfDisplayMode.xDpi + mActiveSfDisplayMode.yDpi) / 2.0;
+             boolean changed = updateDisplayModesLocked(dynamicInfo, modeSpecs,
+                     staticInfo.isInternal);
++            double newActiveDensity = mActiveSfDisplayMode == null
++                    ? 0.0 : (mActiveSfDisplayMode.xDpi + mActiveSfDisplayMode.yDpi) / 2.0;
++            changed |= newActiveDensity != oldActiveDensity;
+             changed |= updateStaticInfo(staticInfo);
+             changed |= updateColorModesLocked(dynamicInfo.supportedColorModes,
+                     dynamicInfo.activeColorMode);
+@@ -603,6 +608,15 @@ final class LocalDisplayAdapter extends DisplayAdapter {
+         private int getLogicalDensity() {
+             DensityMapping densityMapping = getDisplayDeviceConfig().getDensityMapping();
+             if (densityMapping == null) {
++                if (mActiveSfDisplayMode != null
++                        && mActiveSfDisplayMode.xDpi > 0.0f
++                        && mActiveSfDisplayMode.yDpi > 0.0f) {
++                    // Desktop runtime: derive logical density from the active display mode
++                    // reported by the host composer so the UI scales with the Wayland window
++                    // size without shell density overrides.
++                    return (int) ((mActiveSfDisplayMode.xDpi
++                            + mActiveSfDisplayMode.yDpi) / 2.0f + 0.5f);
++                }
+                 if (!mStaticDisplayInfo.isInternal) {
+                     // Return 0 for external displays as the base density will be calculated in
+                     // the LogicalDisplay.

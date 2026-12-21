@@ -83,7 +83,7 @@ patches = [
 
 [[projects]]
 name = "frameworks/base"
-used_for = "disable Android screensaver/dreams policy and non-doze dream starts while preserving doze; deliver fallback alarms through DeliveryTracker so standalone/listener alarms do not crash system_server"
+used_for = "disable Android screensaver/dreams policy and non-doze dream starts while preserving doze; deliver fallback alarms through DeliveryTracker so standalone/listener alarms do not crash system_server; derive logical display density from the active composer display mode so UI scales with Wayland window resizes"
 upstream = "https://android.googlesource.com/platform/frameworks/base"
 upstream_tag = "android-17.0.0_r2"
 # Tag android-17.0.0_r2 points to annotated tag 7ebd30a36c5f3504129104e0d46968722c65faed
@@ -92,12 +92,13 @@ upstream_commit = "008444ab4b0b846a884dcbe6de97d8d5cd4e7451"
 fork = "unpublished-local-patch-series"
 fork_revision = "unpublished-local-patch-series"
 fork_status = "local-patch-series-verified-no-remote"
-patched_tree = "f08a6e9ebb0ef61503f01dff95f227ebdcfc1b20"
-patch_series_sha256 = "cc0518f4c5273451d57b26a1038c54fb2e5bd356514356bf1d4759e0dacd90e5"
-patched_diff_sha256 = "8cc3d11b82ab9218c12a05480d8b4dd04908b8b100ed4e597ff2ee9425783722"
+patched_tree = "60ebb717da98e15aa7e14c70c57f1f7ab0198f8a"
+patch_series_sha256 = "32a35d4472bf229bc1ba5d926e270b08f2444fefc6b0a9e16b9472b60da1bd55"
+patched_diff_sha256 = "7b23d1c778ca6182447c21d20214410e48c37461f68f8314cd10538b3be11f66"
 patches = [
   "android/patches/frameworks-base/0001-disable-dreams-screensaver.patch",
   "android/patches/frameworks-base/0002-deliver-fallback-alarms-via-delivery-tracker.patch",
+  "android/patches/frameworks-base/0003-use-active-mode-dpi-for-logical-density.patch",
 ]
 
 # Shared pinned AOSP helper sources fetched by the local dev-only build scripts

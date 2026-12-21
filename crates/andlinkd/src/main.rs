@@ -1695,6 +1695,9 @@ fn main() {
             std::process::exit(2);
         }
     };
+    // The presenter rewrites this file for every launched window; never let a
+    // previous session's window geometry leak into a fresh Android boot.
+    let _ = fs::remove_file(layout.data_dir.join(".andlink-display").join("display.cfg"));
     let socket = layout.socket_path();
     let _ = fs::remove_file(&socket);
     let listener = match UnixListener::bind(&socket) {

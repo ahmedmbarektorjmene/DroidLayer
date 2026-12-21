@@ -45,10 +45,12 @@ by it.
   X11/XWayland), using the installed app label for the title and the managed
   desktop entry id for window/icon association. It requests server-side
   decorations so the host compositor draws the titlebar (close, maximize,
-  minimize and resize), aspect-fits each composited frame into the current
-  configured window size including after resizes, and exits cleanly on the
-  titlebar close request. Verified with F-Droid on KWin Wayland rendering a
-  non-blank app frame.
+  minimize and resize), reports the configured window size to the composer
+  HAL so Android recreates the primary display at that geometry (scaling the
+  frame to fill the window until Android matches it), adapts Android density to
+  the window size, and exits cleanly on the titlebar close request. Verified
+  with F-Droid on KWin Wayland rendering a non-blank app frame that resizes
+  with the window.
 - **Desktop screensaver removal (pinned source patch):**
   `android/patches/frameworks-base/0001-disable-dreams-screensaver.patch`
   disables Android dream/screensaver policy and non-doze dream starts while
@@ -66,6 +68,11 @@ by it.
   `scripts/phase2/validate-frameworks-base-patch.sh`); it takes effect in the
   production pinned-source bundle rebuild (B8), while the development overlay
   currently stages the equivalent patched `services.jar` dex.
+- **Window-size-driven density (pinned source patch):**
+  `android/patches/frameworks-base/0003-use-active-mode-dpi-for-logical-density.patch`
+  derives the internal display's logical density from the active display mode
+  DPI reported by the composer HAL instead of the fixed static panel density,
+  so the Android UI scales when the Wayland window is resized.
 
 **Not yet achieved:** complete framework/desktop bring-up (SystemUI/Bluetooth
 property permissions, SELinux gaps, DisplayManager integration), ANGLE GLES
