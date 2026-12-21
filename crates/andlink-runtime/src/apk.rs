@@ -346,6 +346,7 @@ struct ManifestData {
 struct ActivityBuilder {
     name: String,
     exported: Option<bool>,
+    enabled: bool,
     has_main: bool,
     has_launcher: bool,
 }
@@ -457,6 +458,7 @@ fn parse_axml_manifest(data: &[u8]) -> Result<ManifestData, ApkError> {
                             current_activity = Some(ActivityBuilder {
                                 name,
                                 exported: attr_bool(&attrs, &pool, "exported"),
+                                enabled: attr_bool(&attrs, &pool, "enabled").unwrap_or(true),
                                 has_main: false,
                                 has_launcher: false,
                             });
@@ -495,7 +497,7 @@ fn parse_axml_manifest(data: &[u8]) -> Result<ManifestData, ApkError> {
                         manifest.activities.push(ActivityInfo {
                             name: a.name,
                             exported: a.exported,
-                            launcher: a.has_main && a.has_launcher,
+                            launcher: a.enabled && a.has_main && a.has_launcher,
                         });
                     }
                 }
@@ -1652,6 +1654,82 @@ mod tests {
         table.extend_from_slice(&pool);
         table.extend_from_slice(&pkg);
         table
+    }
+
+    #[test]
+    fn skips_disabled_launcher_aliases() {
+        let path = tmp_path("disabledalias");
+        let mut x = Axml::new();
+        x.start(
+            "manifest",
+            &[
+                ("package", AttrVal::Str("com.example.alias")),
+                ("versionCode", AttrVal::Int(1)),
+            ],
+        );
+        x.start("application", &[]);
+        x.start(
+            "activity-alias",
+            &[
+                ("name", AttrVal::Str("com.example.alias.DisabledLauncher")),
+                (
+                    "targetActivity",
+                    AttrVal::Str("com.example.alias.MainActivity"),
+                ),
+                ("enabled", AttrVal::Bool(false)),
+                ("exported", AttrVal::Bool(true)),
+            ],
+        );
+        x.start("intent-filter", &[]);
+        x.start(
+            "action",
+            &[("name", AttrVal::Str("android.intent.action.MAIN"))],
+        );
+        x.end("action");
+        x.start(
+            "category",
+            &[("name", AttrVal::Str("android.intent.category.LAUNCHER"))],
+        );
+        x.end("category");
+        x.end("intent-filter");
+        x.end("activity-alias");
+        x.start(
+            "activity-alias",
+            &[
+                ("name", AttrVal::Str("com.example.alias.EnabledLauncher")),
+                (
+                    "targetActivity",
+                    AttrVal::Str("com.example.alias.MainActivity"),
+                ),
+                ("exported", AttrVal::Bool(true)),
+            ],
+        );
+        x.start("intent-filter", &[]);
+        x.start(
+            "action",
+            &[("name", AttrVal::Str("android.intent.action.MAIN"))],
+        );
+        x.end("action");
+        x.start(
+            "category",
+            &[("name", AttrVal::Str("android.intent.category.LAUNCHER"))],
+        );
+        x.end("category");
+        x.end("intent-filter");
+        x.end("activity-alias");
+        x.end("application");
+        x.end("manifest");
+        write_apk(
+            &path,
+            x.finish(),
+            &[("META-INF/CERT.SF", b"sig"), ("META-INF/CERT.RSA", b"cert")],
+        );
+        let info = inspect_apk(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(
+            info.launcher_activity.as_deref(),
+            Some("com.example.alias.EnabledLauncher")
+        );
     }
 
     #[test]
