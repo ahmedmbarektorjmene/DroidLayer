@@ -19,15 +19,17 @@ Current status:
     `android/patches/external-swiftshader/`; built by
     `scripts/phase2/build-swiftshader.sh` (Bionic x86_64 Vulkan ICD
     `vulkan.pastel.so`).
-  - `frameworks/base`, with one ordered patch under
-    `android/patches/frameworks-base/` that disables the Android screensaver
-    (dream policy and non-doze dream starts) while retaining doze support. Its
-    patch application and resulting Git tree hash are verified against the
-    locked upstream commit by
-    `scripts/phase2/validate-frameworks-base-patch.sh`; the binary framework
-    build requires the remote AOSP/Soong build server (B8). The dev payload
-    keeps the screen awake via display settings until that production bundle
-    is available.
+  - `frameworks/base`, with two ordered patches under
+    `android/patches/frameworks-base/`: screensaver removal (dream policy and
+    non-doze dream starts) while retaining doze support, and fallback-alarm
+    delivery through `DeliveryTracker` so standalone/listener alarms do not
+    crash `system_server` when `/dev/alarm` is absent. Patch application and
+    the resulting Git tree hash are verified against the locked upstream commit
+    by `scripts/phase2/validate-frameworks-base-patch.sh`; the binary
+    framework build requires the remote AOSP/Soong build server (B8). The dev
+    payload keeps the screen awake via display settings and stages the
+    equivalent patched `services.jar` dex until that production bundle is
+    available.
   The locally built scripts fetch the locked upstream commits, apply the
   series, verify the resulting tree hash, build against the dev payload libs
   with a locally built host `hidl-gen` where needed (dev-only, B8) and record

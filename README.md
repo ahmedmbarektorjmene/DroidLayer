@@ -52,12 +52,20 @@ by it.
 - **Desktop screensaver removal (pinned source patch):**
   `android/patches/frameworks-base/0001-disable-dreams-screensaver.patch`
   disables Android dream/screensaver policy and non-doze dream starts while
-  preserving doze support. The patch series is verified against the pinned
-  `frameworks/base` r2 commit and recorded in `android/upstream.lock.toml`
-  (validated by `scripts/phase2/validate-frameworks-base-patch.sh`); it takes
-  effect in the production pinned-source bundle rebuild (B8). The development
-  bundle keeps the display on and awake through runtime display settings
-  (screen-off timeout, stay-on-while-plugged-in and wake-up).
+  preserving doze support. The development bundle keeps the display on and
+  awake through runtime display settings (screen-off timeout,
+  stay-on-while-plugged-in and wake-up).
+- **Framework boot fallback-alarm fix (pinned source patch):**
+  `android/patches/frameworks-base/0002-deliver-fallback-alarms-via-delivery-tracker.patch`
+  makes the no-`/dev/alarm` fallback deliver triggered alarms (including
+  standalone/direct-listener alarms such as the minute time tick) through
+  `DeliveryTracker` instead of dereferencing a null `PendingIntent`, which
+  otherwise crashed `system_server` on every boot. The ordered
+  `frameworks/base` patch series is verified against the pinned r2 commit and
+  recorded in `android/upstream.lock.toml` (validated by
+  `scripts/phase2/validate-frameworks-base-patch.sh`); it takes effect in the
+  production pinned-source bundle rebuild (B8), while the development overlay
+  currently stages the equivalent patched `services.jar` dex.
 
 **Not yet achieved:** complete framework/desktop bring-up (SystemUI/Bluetooth
 property permissions, SELinux gaps, DisplayManager integration), ANGLE GLES

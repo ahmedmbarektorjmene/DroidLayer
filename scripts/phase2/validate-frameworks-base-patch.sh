@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Verify the pinned frameworks/base screensaver-removal patch series against
-# the locked android-17.0.0_r2 upstream commit. This checks patch application,
-# the resulting Git tree hash and patch-series/diff SHA-256 without requiring
-# the remote AOSP/Soong build server (B8).
+# Verify the pinned frameworks/base patch series (screensaver removal and
+# fallback-alarm delivery) against the locked android-17.0.0_r2 upstream
+# commit. This checks patch application, the resulting Git tree hash and
+# patch-series/diff SHA-256 without requiring the remote AOSP/Soong build
+# server (B8).
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
@@ -12,10 +13,12 @@ REPO="$CACHE/frameworks-base"
 URL="https://android.googlesource.com/platform/frameworks/base"
 TAG="android-17.0.0_r2"
 COMMIT="008444ab4b0b846a884dcbe6de97d8d5cd4e7451"
-EXPECTED_TREE="9251119b629d538f2fe04c3e05636c3266ecdce3"
-EXPECTED_PATCH_SHA="60abdb42ea36a9fc71916d74a57e804ab0d69364436ff160076b973059ddaf2d"
+EXPECTED_TREE="f08a6e9ebb0ef61503f01dff95f227ebdcfc1b20"
+EXPECTED_SERIES_SHA="cc0518f4c5273451d57b26a1038c54fb2e5bd356514356bf1d4759e0dacd90e5"
+EXPECTED_DIFF_SHA="8cc3d11b82ab9218c12a05480d8b4dd04908b8b100ed4e597ff2ee9425783722"
 PATCH_DIR="$ROOT/android/patches/frameworks-base"
 FILES=(
+  apex/jobscheduler/service/java/com/android/server/alarm/AlarmManagerService.java
   services/core/java/com/android/server/dreams/DreamManagerService.java
   services/core/java/com/android/server/dreams/DreamPolicyState.java
   services/core/java/com/android/server/power/PowerManagerDreamPolicy.java
@@ -36,8 +39,8 @@ if [ ! -d "$REPO/.git" ] || [ "$(git -C "$REPO" rev-parse HEAD 2>/dev/null || tr
 fi
 
 PATCH_SHA="$(cat "$PATCH_DIR"/*.patch | sha256sum | cut -d' ' -f1)"
-if [ "$PATCH_SHA" != "$EXPECTED_PATCH_SHA" ]; then
-  echo "validate-frameworks-base-patch: series sha256 $PATCH_SHA != $EXPECTED_PATCH_SHA" >&2
+if [ "$PATCH_SHA" != "$EXPECTED_SERIES_SHA" ]; then
+  echo "validate-frameworks-base-patch: series sha256 $PATCH_SHA != $EXPECTED_SERIES_SHA" >&2
   exit 1
 fi
 
@@ -96,8 +99,8 @@ if [ "$PATCHED_TREE" != "$EXPECTED_TREE" ]; then
   echo "validate-frameworks-base-patch: patched tree $PATCHED_TREE != $EXPECTED_TREE" >&2
   exit 1
 fi
-if [ "$PATCHED_DIFF_SHA" != "$EXPECTED_PATCH_SHA" ]; then
-  echo "validate-frameworks-base-patch: patched diff sha256 $PATCHED_DIFF_SHA != $EXPECTED_PATCH_SHA" >&2
+if [ "$PATCHED_DIFF_SHA" != "$EXPECTED_DIFF_SHA" ]; then
+  echo "validate-frameworks-base-patch: patched diff sha256 $PATCHED_DIFF_SHA != $EXPECTED_DIFF_SHA" >&2
   exit 1
 fi
 cleanup

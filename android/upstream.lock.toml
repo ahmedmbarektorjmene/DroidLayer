@@ -83,7 +83,7 @@ patches = [
 
 [[projects]]
 name = "frameworks/base"
-used_for = "disable Android screensaver/dreams policy and non-doze dream starts while preserving doze"
+used_for = "disable Android screensaver/dreams policy and non-doze dream starts while preserving doze; deliver fallback alarms through DeliveryTracker so standalone/listener alarms do not crash system_server"
 upstream = "https://android.googlesource.com/platform/frameworks/base"
 upstream_tag = "android-17.0.0_r2"
 # Tag android-17.0.0_r2 points to annotated tag 7ebd30a36c5f3504129104e0d46968722c65faed
@@ -92,11 +92,12 @@ upstream_commit = "008444ab4b0b846a884dcbe6de97d8d5cd4e7451"
 fork = "unpublished-local-patch-series"
 fork_revision = "unpublished-local-patch-series"
 fork_status = "local-patch-series-verified-no-remote"
-patched_tree = "9251119b629d538f2fe04c3e05636c3266ecdce3"
-patch_series_sha256 = "60abdb42ea36a9fc71916d74a57e804ab0d69364436ff160076b973059ddaf2d"
-patched_diff_sha256 = "60abdb42ea36a9fc71916d74a57e804ab0d69364436ff160076b973059ddaf2d"
+patched_tree = "f08a6e9ebb0ef61503f01dff95f227ebdcfc1b20"
+patch_series_sha256 = "cc0518f4c5273451d57b26a1038c54fb2e5bd356514356bf1d4759e0dacd90e5"
+patched_diff_sha256 = "8cc3d11b82ab9218c12a05480d8b4dd04908b8b100ed4e597ff2ee9425783722"
 patches = [
   "android/patches/frameworks-base/0001-disable-dreams-screensaver.patch",
+  "android/patches/frameworks-base/0002-deliver-fallback-alarms-via-delivery-tracker.patch",
 ]
 
 # Shared pinned AOSP helper sources fetched by the local dev-only build scripts
