@@ -126,6 +126,29 @@ fn bind_mount(rootfs: &Path, src: &Path, guest_abs: &str, ro: bool) -> Result<()
     Ok(())
 }
 
+fn overlay_mount(rootfs: &Path, upper: &Path, base: &Path, guest_abs: &str) -> Result<(), String> {
+    let dst = ensure_target(rootfs, guest_abs, false)?;
+    let upper_s = upper.to_string_lossy();
+    let base_s = base.to_string_lossy();
+    if upper_s.contains(':')
+        || upper_s.contains(',')
+        || base_s.contains(':')
+        || base_s.contains(',')
+    {
+        return Err(format!(
+            "overlay path for {guest_abs} contains a colon or comma"
+        ));
+    }
+    let data = format!("lowerdir={upper_s}:{base_s}");
+    do_mount(
+        Some(Path::new("overlay")),
+        &dst,
+        Some("overlay"),
+        libc::MS_RDONLY,
+        Some(&data),
+    )
+}
+
 fn bind_device(rootfs: &Path, src: &str, guest_abs: &str, mode: u32) -> Result<(), String> {
     let dst = ensure_target(rootfs, guest_abs, true)?;
     do_mount(Some(Path::new(src)), &dst, None, libc::MS_BIND, None)?;
@@ -233,8 +256,18 @@ fn setup_mounts(
         fs::create_dir_all(rootfs.join(d)).map_err(|e| format!("mkdir {d}: {e}"))?;
     }
     bind_mount(rootfs, &spec.bundle.system, "/system", true)?;
-    bind_mount(rootfs, &spec.bundle.system_ext, "/system_ext", true)?;
-    bind_mount(rootfs, &spec.bundle.product, "/product", true)?;
+    if let Some(overlay) = &spec.gapps_overlay {
+        overlay_mount(
+            rootfs,
+            &overlay.system_ext,
+            &spec.bundle.system_ext,
+            "/system_ext",
+        )?;
+        overlay_mount(rootfs, &overlay.product, &spec.bundle.product, "/product")?;
+    } else {
+        bind_mount(rootfs, &spec.bundle.system_ext, "/system_ext", true)?;
+        bind_mount(rootfs, &spec.bundle.product, "/product", true)?;
+    }
     bind_mount(rootfs, &spec.bundle.vendor, "/vendor", true)?;
     bind_mount(rootfs, &spec.bundle.apex, "/apex", true)?;
     bind_mount(rootfs, &spec.bundle.linkerconfig, "/linkerconfig", true)?;

@@ -1,0 +1,77 @@
+# Maintainer: Android-Linux contributors
+#
+# Build from a checked-out Android-Linux tree. The runtime bundle is installed
+# separately with `andlink init --bundle PATH`; the droidlinux-gapps variant
+# additionally installs the verified curated Google Apps overlay under
+# /usr/share/droidlinux/gapps, which the runtime discovers automatically.
+#
+# The working tree is copied from the local Git repository by default. For a
+# release build set DROIDLINUX_REPO to a published repository URL. To use an
+# already-downloaded GApps archive put it in SRCDEST (default: makepkg cache).
+
+pkgbase=droidlinux
+pkgname=('droidlinux' 'droidlinux-gapps')
+pkgver=0.1.0
+pkgrel=1
+arch=('x86_64')
+url="https://github.com/andlink/andlink"
+license=('Apache-2.0' 'MIT')
+
+_gapps_zip='LiteGapps-x86_64-17.0-20261204-official.zip'
+_repo="${DROIDLINUX_REPO:-file://$startdir/..}"
+
+source=(
+  "droidlinux::git+$_repo"
+  "$_gapps_zip::https://sourceforge.net/projects/litegapps/files/litegapps/x86_64/37/lite/2026-12-04/LiteGapps-x86_64-17.0-20261204-official.zip/download"
+)
+sha256sums=(
+  'SKIP'
+  '664da494bde0ca2d11e68905137738da81b3c4b1da716784ac20e487e4823fc1'
+)
+
+makedepends=('cargo' 'git' 'android-tools')
+depends=('glibc' 'gcc-libs' 'libxkbcommon' 'wayland' 'uidmap' 'systemd')
+
+prepare() {
+  "$srcdir/droidlinux/scripts/prepare-gapps-overlay.sh" \
+    --archive "$srcdir/$_gapps_zip" \
+    --out "$srcdir/gapps-overlay" \
+    --apksigner "$(command -v apksigner)"
+}
+
+build() {
+  cd "$srcdir/droidlinux"
+  cargo build --release --workspace --locked
+}
+
+_install_common() {
+  install -Dm755 "$srcdir/droidlinux/target/release/andlink" "$pkgdir/usr/bin/andlink"
+  install -Dm755 "$srcdir/droidlinux/target/release/andlinkd" "$pkgdir/usr/bin/andlinkd"
+  install -Dm755 "$srcdir/droidlinux/target/release/andlink-presenter" "$pkgdir/usr/bin/andlink-presenter"
+  install -Dm755 "$srcdir/droidlinux/target/release/andlink-sandbox" "$pkgdir/usr/bin/andlink-sandbox"
+
+  install -d "$pkgdir/usr/lib/systemd/user"
+  sed 's|@BINDIR@|/usr/bin|g' \
+    "$srcdir/droidlinux/packaging/andlinkd.service.in" \
+    > "$pkgdir/usr/lib/systemd/user/andlinkd.service"
+  chmod 0644 "$pkgdir/usr/lib/systemd/user/andlinkd.service"
+}
+
+package_droidlinux() {
+  pkgdesc="Android 17 application runtime (without Google Apps)"
+  conflicts=('droidlinux-gapps')
+  provides=('droidlinux-runtime')
+
+  _install_common
+}
+
+package_droidlinux-gapps() {
+  pkgdesc="Android 17 application runtime with Google Play Store, Google Play services and Google Services Framework"
+  depends=('glibc' 'gcc-libs' 'libxkbcommon' 'wayland' 'uidmap' 'systemd')
+  conflicts=('droidlinux')
+  provides=('droidlinux' 'droidlinux-runtime')
+
+  _install_common
+  install -d "$pkgdir/usr/share/droidlinux/gapps"
+  cp -a "$srcdir/gapps-overlay/." "$pkgdir/usr/share/droidlinux/gapps/"
+}

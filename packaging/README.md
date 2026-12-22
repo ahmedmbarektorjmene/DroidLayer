@@ -18,13 +18,28 @@ Current host installer capabilities:
   data and APKs). `--enable-service` restarts the unit so reinstallations
   activate the new binaries and config.
 
+Arch/CachyOS split package:
+
+- `packaging/PKGBUILD` builds two mutually exclusive packages from the checked
+  out runtime tree:
+  - `droidlinux`: host runtime binaries and the `andlinkd` user unit without
+    Google Apps. It conflicts with `droidlinux-gapps`.
+  - `droidlinux-gapps`: the same runtime plus the curated Play Store / Google
+    Play services / Google Services Framework overlay under
+    `/usr/share/droidlinux/gapps`. It conflicts with `droidlinux` and provides
+    `droidlinux`/`droidlinux-runtime`.
+- Build from a checkout with `cd packaging && makepkg` (place
+  `LiteGapps-x86_64-17.0-20261204-official.zip` in `SRCDEST` to reuse an
+  existing download). Set `DROIDLINUX_REPO` to a published repository URL for a
+  release build.
+- The runtime bundle is still provisioned separately from the host package with
+  `andlink init --bundle PATH` (see the bundle contract below). The GApps
+  variant's overlay is discovered automatically by the daemon; no config edit
+  is required. GApps contents and verification evidence are documented in
+  `packaging/gapps/README.md`.
+
 Planned separation:
 
-- Host runtime binaries (`andlinkd`, `andlink`, `andlink-presenter`,
-  `andlink-sandbox`) packaged
-  for supported Linux x86_64 distributions (for example an Arch/CachyOS
-  PKGBUILD), with a user service definition for `andlinkd` and udev/runtime
-  prerequisites documented by `andlink doctor`.
 - Runtime bundle archive (`.tar.zst`) built by the remote AOSP build pipeline,
   carrying pinned-source provenance, file checksums, SBOM, third-party notices
   and any required source-offer information. The host runtime installs bundles

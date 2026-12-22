@@ -37,8 +37,18 @@ pub struct BundleDirs {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GappsOverlayDirs {
+    pub product: PathBuf,
+    pub system_ext: PathBuf,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SandboxSpec {
     pub bundle: BundleDirs,
+    /// Optional read-only Google Apps overlay, layered above the matching
+    /// base bundle partitions (product and system_ext).
+    #[serde(default)]
+    pub gapps_overlay: Option<GappsOverlayDirs>,
     /// Host directory containing persistent Android /data for this session.
     pub data_dir: PathBuf,
     /// Host scratch directory for per-session rootfs staging.
@@ -267,6 +277,22 @@ impl SandboxSpec {
         self.bundle.linkerconfig = abs(&self.bundle.linkerconfig, "bundle linkerconfig")?;
         if let Some(p) = &self.bundle.property_info {
             self.bundle.property_info = Some(abs(p, "bundle property_info")?);
+        }
+        if let Some(overlay) = &mut self.gapps_overlay {
+            overlay.product = abs(&overlay.product, "gapps overlay product")?;
+            overlay.system_ext = abs(&overlay.system_ext, "gapps overlay system_ext")?;
+            for (label, path) in [
+                ("gapps overlay product", &overlay.product),
+                ("gapps overlay system_ext", &overlay.system_ext),
+            ] {
+                let text = path.to_string_lossy();
+                if text.contains(':') || text.contains(',') {
+                    return Err(format!(
+                        "{label} path {} contains a colon or comma, which overlayfs mount options cannot represent",
+                        path.display()
+                    ));
+                }
+            }
         }
         std::fs::create_dir_all(&self.data_dir)
             .map_err(|e| format!("create data dir {}: {e}", self.data_dir.display()))?;

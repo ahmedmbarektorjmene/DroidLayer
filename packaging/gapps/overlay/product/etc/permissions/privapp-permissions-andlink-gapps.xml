@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Android 17 added android.permission.ACCESS_COMPANION_INFO (protectionLevel
+  signature|privileged). The pinned LiteGapps Android 17 GmsCore manifest
+  requests it, but the archive's Android 16-era privapp allowlist files do not
+  yet list it for com.google.android.gms. Add only that missing allowlist entry
+  here; all archive files remain byte-for-byte unchanged.
+-->
+<permissions>
+  <privapp-permissions package="com.google.android.gms">
+    <permission name="android.permission.ACCESS_COMPANION_INFO"/>
+  </privapp-permissions>
+</permissions>

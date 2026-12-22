@@ -91,6 +91,14 @@ by it.
   derives the internal display's logical density from the active display mode
   DPI reported by the composer HAL instead of the fixed static panel density,
   so the Android UI scales when the Wayland window is resized.
+- **Optional Google Apps overlay:** `paths.gapps_overlay` (or auto-discovery at
+  `$XDG_DATA_HOME/andlink/gapps` / `/usr/share/droidlinux/gapps`) layers a
+  read-only overlayfs `product` and `system_ext` above the base bundle. The
+  curated overlay from the verified LiteGapps x86_64 Android 17 archive contains
+  only Play Store, Google Play services, Google Services Framework and their
+  required permission/sysconfig files; no other Google apps are included.
+  `packaging/PKGBUILD` defines the mutually exclusive `droidlinux` and
+  `droidlinux-gapps` Arch packages.
 
 **Not yet achieved:** complete framework/desktop bring-up (SystemUI/Bluetooth
 property permissions, SELinux gaps, DisplayManager integration), ANGLE GLES
