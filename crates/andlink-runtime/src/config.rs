@@ -13,6 +13,8 @@ struct ConfigFile {
     #[serde(default)]
     session: SessionConfig,
     #[serde(default)]
+    graphics: GraphicsConfig,
+    #[serde(default)]
     tasks: Vec<TaskConfig>,
 }
 
@@ -68,6 +70,43 @@ impl Default for SessionConfig {
             subgid_base: None,
             id_count: None,
             boot_properties: BTreeMap::new(),
+        }
+    }
+}
+
+/// Host GPU daemon and guest graphics socket configuration.
+///
+/// The daemon launches the pinned gfxstream backend through the kumquat host
+/// transport and binds the GPU/allocator Unix sockets into the Android
+/// sandbox. The guest only ever receives dma-buf file descriptors; DRM and
+/// accelerator device nodes stay outside the sandbox.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct GraphicsConfig {
+    pub enabled: bool,
+    pub gpu_daemon: Option<PathBuf>,
+    /// Directory containing libgfxstream_backend.so used by the GPU daemon.
+    pub gpu_library_dir: Option<PathBuf>,
+    pub gpu_socket_path: PathBuf,
+    pub allocator_socket_path: PathBuf,
+    pub renderer_features: String,
+    /// Optional DRM format modifier override (for example 0 for linear).
+    pub drm_modifier: Option<String>,
+    /// Optional Vulkan physical device selector passed to the host renderer.
+    pub gpu_selector: Option<String>,
+}
+
+impl Default for GraphicsConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            gpu_daemon: None,
+            gpu_library_dir: None,
+            gpu_socket_path: PathBuf::from("/tmp/kumquat-gpu-0"),
+            allocator_socket_path: PathBuf::from("/tmp/kumquat-alloc-0"),
+            renderer_features: "VulkanAllocateHostVisibleAsUdmabuf:disabled".into(),
+            drm_modifier: None,
+            gpu_selector: None,
         }
     }
 }
@@ -137,6 +176,7 @@ pub struct ResolvedConfig {
     pub run_dir: PathBuf,
     pub daemon: DaemonConfig,
     pub session: SessionConfig,
+    pub graphics: GraphicsConfig,
     pub tasks: Vec<TaskConfig>,
 }
 
@@ -217,6 +257,7 @@ impl ResolvedConfig {
             run_dir,
             daemon: parsed.daemon,
             session: parsed.session,
+            graphics: parsed.graphics,
             tasks: parsed.tasks,
         };
         resolved.validate()?;
@@ -235,6 +276,29 @@ impl ResolvedConfig {
         for (name, value) in &self.session.boot_properties {
             andlink_sandbox::property::validate_configured_boot_property(name, value)
                 .map_err(|e| format!("session.boot_properties: {e}"))?;
+        }
+        if self.graphics.enabled {
+            if self.graphics.gpu_socket_path.as_os_str().is_empty()
+                || self.graphics.allocator_socket_path.as_os_str().is_empty()
+            {
+                return Err("graphics socket paths must not be empty".into());
+            }
+            if self.graphics.gpu_socket_path == self.graphics.allocator_socket_path {
+                return Err("graphics.gpu_socket_path and graphics.allocator_socket_path must differ".into());
+            }
+            if self.graphics.renderer_features.len() > 4096 {
+                return Err("graphics.renderer_features is too long".into());
+            }
+            if let Some(m) = &self.graphics.drm_modifier {
+                let parsed = if let Some(hex) = m.strip_prefix("0x").or_else(|| m.strip_prefix("0X")) {
+                    u64::from_str_radix(hex, 16)
+                } else {
+                    m.parse::<u64>()
+                };
+                if parsed.is_err() {
+                    return Err("graphics.drm_modifier must be an unsigned integer".into());
+                }
+            }
         }
         let mut seen = std::collections::BTreeSet::new();
         for t in &self.tasks {
@@ -410,7 +474,8 @@ fn discover_gapps_overlay() -> Option<PathBuf> {
         data_home.join("andlink").join("gapps"),
         data_home.join("droidlinux").join("gapps"),
         PathBuf::from("/usr/local/share/droidlinux/gapps"),
-        PathBuf::from("/usr/share/droidlinux/gapps"),
+        // Package-installed overlay from droidlinux-gapps
+        PathBuf::from("/opt/droidlinux/gapps"),
     ])
 }
 
@@ -659,7 +724,7 @@ restart_backoff_ms = 200
                 .boot_properties
                 .get("ro.hardware.vulkan")
                 .map(String::as_str),
-            Some("pastel")
+            Some("ranchu")
         );
         assert!(cfg.tasks.iter().all(|t| t.id != "logstream"));
         let _ = fs::remove_dir_all(dir);

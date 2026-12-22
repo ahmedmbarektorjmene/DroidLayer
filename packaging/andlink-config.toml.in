@@ -13,7 +13,15 @@ shutdown_grace_ms = 3000
 
 [session]
 binderfs = true
-boot_properties = { "ro.init.mnt_ns.count" = "1", "ro.hardware.vulkan" = "pastel", "ro.hardware.egl" = "angle", "debug.sf.nobootanimation" = "1", "sys.use_memfd" = "true", "bpf.progs_loaded" = "1", "persist.zygote.app_data_isolation" = "false", "ro.gsid.image_running" = "1", "ro.frp.pst" = "/data/gsi_persistent_data" }
+boot_properties = { "ro.init.mnt_ns.count" = "1", "ro.hardware.vulkan" = "ranchu", "ro.hardware.egl" = "angle", "ro.boot.hardware.gltransport" = "virtio-gpu-asg", "debug.sf.nobootanimation" = "1", "sys.use_memfd" = "true", "bpf.progs_loaded" = "1", "persist.zygote.app_data_isolation" = "false", "ro.gsid.image_running" = "1", "ro.frp.pst" = "/data/gsi_persistent_data" }
+
+[graphics]
+enabled = true
+gpu_daemon = "/usr/bin/kumquat"
+gpu_library_dir = "/usr/lib/droidlinux"
+gpu_socket_path = "/tmp/kumquat-gpu-0"
+allocator_socket_path = "/tmp/kumquat-alloc-0"
+renderer_features = "VulkanAllocateHostVisibleAsUdmabuf:disabled"
 
 [[tasks]]
 id = "logd"

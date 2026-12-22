@@ -180,6 +180,26 @@ pub fn build_sandbox_spec(
         }),
         None => None,
     };
+    let mut graphics_sockets = Vec::new();
+    let mut env = BTreeMap::new();
+    if cfg.graphics.enabled {
+        graphics_sockets.push(andlink_sandbox::GraphicSocketBind {
+            host_path: cfg.graphics.gpu_socket_path.clone(),
+            guest_path: "/tmp/kumquat-gpu-0".into(),
+        });
+        graphics_sockets.push(andlink_sandbox::GraphicSocketBind {
+            host_path: cfg.graphics.allocator_socket_path.clone(),
+            guest_path: "/tmp/kumquat-alloc-0".into(),
+        });
+        env.insert("VIRTGPU_KUMQUAT".into(), "1".into());
+        env.insert(
+            "ANDLINK_GFX_ALLOC_SOCKET".into(),
+            "/tmp/kumquat-alloc-0".into(),
+        );
+        if let Some(modifier) = &cfg.graphics.drm_modifier {
+            env.insert("ANDLINK_GFX_DRM_MODIFIER".into(), modifier.clone());
+        }
+    }
     Ok(SandboxSpec {
         bundle: BundleDirs {
             system: bundle.system.clone(),
@@ -196,7 +216,8 @@ pub fn build_sandbox_spec(
         uid_map,
         gid_map,
         binderfs: cfg.session.binderfs,
-        env: BTreeMap::new(),
+        graphics_sockets,
+        env,
         boot_properties: cfg.session.boot_properties.clone(),
     })
 }

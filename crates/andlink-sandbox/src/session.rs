@@ -311,6 +311,32 @@ fn setup_mounts(
         Some("mode=1777"),
     )?;
 
+    // Bind the host GPU/allocator Unix sockets into the sandbox. The host
+    // keeps /dev/dri, /dev/udmabuf, /dev/dma_heap and /dev/nvidia* outside
+    // the sandbox; only these scoped socket endpoints are visible. A staging
+    // copy under /run/andlink-gfx lets app tasks re-bind the sockets into
+    // their private /tmp mount namespace after pivot_root.
+    if !spec.graphics_sockets.is_empty() {
+        ensure_target(rootfs, "/run/andlink-gfx", false)?;
+        for sock in &spec.graphics_sockets {
+            if !sock.host_path.exists() {
+                eprintln!(
+                    "andlink-sandbox: graphics socket {} is not present yet",
+                    sock.host_path.display()
+                );
+                continue;
+            }
+            let host_str = sock.host_path.to_string_lossy().into_owned();
+            let name = Path::new(&sock.guest_path)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .ok_or_else(|| format!("invalid graphics socket guest path {}", sock.guest_path))?;
+            bind_device(rootfs, &host_str, &sock.guest_path, 0o666)?;
+            let staging = format!("/run/andlink-gfx/{name}");
+            bind_device(rootfs, &host_str, &staging, 0o666)?;
+        }
+    }
+
     // Minimal /dev allowlist in a fresh tmpfs.
     let dev = ensure_target(rootfs, "/dev", false)?;
     do_mount(
@@ -1693,6 +1719,39 @@ fn spawn_task(
                 Some("mode=1777"),
             ) {
                 fail_child(&format!("private /tmp mount failed: {e}"));
+            }
+            for sock in &spec.graphics_sockets {
+                let Some(name) = Path::new(&sock.guest_path)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                else {
+                    continue;
+                };
+                let src = format!("/run/andlink-gfx/{name}");
+                let dst = format!("/tmp/{name}");
+                if !Path::new(&src).exists() {
+                    continue;
+                }
+                if let Ok(cfile) = CString::new(dst.as_str()) {
+                    let fd = unsafe {
+                        libc::open(cfile.as_ptr(), libc::O_CREAT | libc::O_WRONLY | libc::O_CLOEXEC, 0o666)
+                    };
+                    if fd >= 0 {
+                        unsafe { libc::close(fd) };
+                    }
+                }
+                if let Err(e) = do_mount(
+                    Some(Path::new(&src)),
+                    Path::new(&dst),
+                    None,
+                    libc::MS_BIND,
+                    None,
+                ) {
+                    fail_child(&format!("graphics socket bind {name} failed: {e}"));
+                }
+                if let Ok(cfile) = CString::new(dst.as_str()) {
+                    unsafe { libc::chmod(cfile.as_ptr(), 0o666) };
+                }
             }
             if unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) } != 0 {
                 fail_child("PR_SET_NO_NEW_PRIVS failed");

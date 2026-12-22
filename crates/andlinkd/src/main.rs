@@ -160,6 +160,8 @@ struct Daemon {
     tasks: Vec<TaskRuntime>,
     pending_ops: HashMap<String, PendingOp>,
     presenter: Option<PresenterHandle>,
+    gpu_daemon: Option<Child>,
+    gpu_retry_at: Option<Instant>,
     next_op_seq: u64,
     shutting_down: bool,
     shutdown_deadline: Option<Instant>,
@@ -221,6 +223,37 @@ fn find_sandbox_bin() -> Result<PathBuf, String> {
         return Err(format!("{} is not executable", candidate.display()));
     }
     Ok(candidate)
+}
+
+fn find_gpu_daemon(cfg: &ResolvedConfig) -> Result<PathBuf, String> {
+    if let Some(p) = cfg.graphics.gpu_daemon.as_ref() {
+        let md = fs::metadata(p).map_err(|e| format!("graphics.gpu_daemon {}: {e}", p.display()))?;
+        if !md.is_file() || md.permissions().mode() & 0o111 == 0 {
+            return Err(format!("graphics.gpu_daemon {} is not executable", p.display()));
+        }
+        return Ok(p.clone());
+    }
+    if let Some(p) = std::env::var_os("ANDLINK_GPU_DAEMON") {
+        let p = PathBuf::from(p);
+        let md = fs::metadata(&p).map_err(|e| format!("ANDLINK_GPU_DAEMON {}: {e}", p.display()))?;
+        if !md.is_file() || md.permissions().mode() & 0o111 == 0 {
+            return Err(format!("ANDLINK_GPU_DAEMON {} is not executable", p.display()));
+        }
+        return Ok(p);
+    }
+    let exe = std::env::current_exe().map_err(|e| format!("current_exe: {e}"))?;
+    let dir = exe.parent().unwrap_or_else(|| Path::new("."));
+    for candidate in [dir.join("kumquat"), dir.join("andlink-gpu-daemon")] {
+        if let Ok(md) = fs::metadata(&candidate) {
+            if md.is_file() && md.permissions().mode() & 0o111 != 0 {
+                return Ok(candidate);
+            }
+        }
+    }
+    Err(format!(
+        "cannot find GPU daemon kumquat in {}; install it or set graphics.gpu_daemon",
+        dir.display()
+    ))
 }
 
 fn recv_available(fd: RawFd, buf: &mut Vec<u8>) -> Result<bool, String> {
@@ -1424,6 +1457,176 @@ exec /system/bin/cmd package uninstall --user 0 "$pkg"
         }
     }
 
+    fn stop_gpu_daemon(&mut self, reason: &str) {
+        if let Some(mut child) = self.gpu_daemon.take() {
+            let pid = child.id();
+            let _ = child.kill();
+            let _ = child.wait();
+            self.log(
+                "INFO",
+                &format!("stopped GPU daemon pid={pid} ({reason})"),
+            );
+        }
+    }
+
+    fn reap_gpu_daemon(&mut self) {
+        let exited = match self.gpu_daemon.as_mut() {
+            Some(child) => match child.try_wait() {
+                Ok(Some(status)) => Some((child.id(), status)),
+                Ok(None) => None,
+                Err(_) => None,
+            },
+            None => None,
+        };
+        if let Some((pid, status)) = exited {
+            self.gpu_daemon = None;
+            self.log(
+                "WARN",
+                &format!("GPU daemon pid={pid} exited status={status}"),
+            );
+            self.gpu_retry_at = Some(Instant::now() + Duration::from_secs(2));
+        }
+    }
+
+    fn ensure_gpu_daemon(&mut self) {
+        if !self.cfg.graphics.enabled || self.gpu_daemon.is_some() || self.shutting_down {
+            return;
+        }
+        if let Some(at) = self.gpu_retry_at {
+            if Instant::now() < at {
+                return;
+            }
+        }
+        self.gpu_retry_at = None;
+        let bin = match find_gpu_daemon(&self.cfg) {
+            Ok(bin) => bin,
+            Err(e) => {
+                self.log("ERROR", &format!("GPU daemon unavailable: {e}"));
+                self.gpu_retry_at = Some(Instant::now() + Duration::from_secs(5));
+                return;
+            }
+        };
+        let socket_paths = [
+            self.cfg.graphics.gpu_socket_path.clone(),
+            self.cfg.graphics.allocator_socket_path.clone(),
+        ];
+        for path in &socket_paths {
+            if let Some(parent) = path.parent() {
+                if let Err(e) = fs::create_dir_all(parent) {
+                    self.log(
+                        "ERROR",
+                        &format!("GPU daemon: create {}: {e}", parent.display()),
+                    );
+                    return;
+                }
+            }
+            let _ = fs::remove_file(path);
+        }
+        let log_path = self.layout.logs_dir.join("gpu-daemon.log");
+        let log = match OpenOptions::new()
+            .create(true)
+            .append(true)
+            .mode(0o640)
+            .open(&log_path)
+        {
+            Ok(file) => file,
+            Err(e) => {
+                self.log(
+                    "ERROR",
+                    &format!("GPU daemon: open {}: {e}", log_path.display()),
+                );
+                return;
+            }
+        };
+        let stdout = match log.try_clone() {
+            Ok(file) => file,
+            Err(e) => {
+                self.log("ERROR", &format!("GPU daemon: clone log handle: {e}"));
+                return;
+            }
+        };
+        let stderr = match log.try_clone() {
+            Ok(file) => file,
+            Err(e) => {
+                self.log("ERROR", &format!("GPU daemon: clone log handle: {e}"));
+                return;
+            }
+        };
+        let mut command = Command::new(&bin);
+        command
+            .arg("--gpu-socket-path")
+            .arg(&self.cfg.graphics.gpu_socket_path)
+            .arg("--allocator-socket-path")
+            .arg(&self.cfg.graphics.allocator_socket_path)
+            .arg("--renderer-features")
+            .arg(&self.cfg.graphics.renderer_features)
+            .env("ANDROID_EMU_RENDERER", "host")
+            .env_remove("DISPLAY")
+            .env_remove("WAYLAND_DISPLAY")
+            .stdin(Stdio::null())
+            .stdout(Stdio::from(stdout))
+            .stderr(Stdio::from(stderr));
+        let mut library_dir = self.cfg.graphics.gpu_library_dir.clone();
+        if library_dir.is_none() {
+            if let Some(dir) = std::env::var_os("ANDLINK_GFXSTREAM_LIB_DIR") {
+                library_dir = Some(PathBuf::from(dir));
+            } else if let Some(parent) = bin.parent() {
+                let candidate = parent.join("../lib/droidlinux");
+                if candidate.join("libgfxstream_backend.so").exists() {
+                    library_dir = Some(candidate);
+                } else if parent.join("libgfxstream_backend.so").exists() {
+                    library_dir = Some(parent.to_path_buf());
+                }
+            }
+        }
+        if let Some(dir) = library_dir {
+            let existing = std::env::var("LD_LIBRARY_PATH").unwrap_or_default();
+            let value = if existing.is_empty() {
+                dir.display().to_string()
+            } else {
+                format!("{}:{existing}", dir.display())
+            };
+            command.env("LD_LIBRARY_PATH", value);
+        }
+        if let Some(selector) = self.cfg.graphics.gpu_selector.as_deref() {
+            if !selector.is_empty() {
+                command.env("ANDROID_EMU_VK_SELECT_GPU", selector);
+            }
+        }
+        match command.spawn() {
+            Ok(mut child) => {
+                let pid = child.id();
+                let deadline = Instant::now() + Duration::from_secs(3);
+                while Instant::now() < deadline {
+                    if let Ok(Some(status)) = child.try_wait() {
+                        self.log(
+                            "ERROR",
+                            &format!("GPU daemon pid={pid} exited during startup status={status}"),
+                        );
+                        self.gpu_retry_at = Some(Instant::now() + Duration::from_secs(2));
+                        return;
+                    }
+                    if socket_paths.iter().all(|p| p.exists()) {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                if !socket_paths.iter().all(|p| p.exists()) {
+                    self.log(
+                        "WARN",
+                        "GPU daemon sockets not ready yet; continuing startup",
+                    );
+                }
+                self.log("INFO", &format!("started GPU daemon pid={pid} bin={}", bin.display()));
+                self.gpu_daemon = Some(child);
+            }
+            Err(e) => {
+                self.log("ERROR", &format!("GPU daemon: spawn {}: {e}", bin.display()));
+                self.gpu_retry_at = Some(Instant::now() + Duration::from_secs(2));
+            }
+        }
+    }
+
     fn ensure_presenter(&mut self, package: &str) {
         let title = match desktop::installed_app_title(package) {
             Ok(Some(title)) => title,
@@ -1526,6 +1729,7 @@ exec /system/bin/cmd package uninstall --user 0 "$pkg"
         self.clean_shutdown = false;
         self.log("INFO", "shutdown requested");
         self.stop_presenter("daemon shutdown");
+        self.stop_gpu_daemon("daemon shutdown");
         let grace = self.cfg.daemon.shutdown_grace_ms;
         if let Some(session) = self.session.as_mut() {
             if session.ready {
@@ -1627,6 +1831,7 @@ exec /system/bin/cmd package uninstall --user 0 "$pkg"
         );
         self.clean_staging_root();
         self.sync_gapps_overlay_shortcuts();
+        self.ensure_gpu_daemon();
         self.start_session();
         loop {
             if STOP_REQUESTED.load(Ordering::Relaxed) {
@@ -1660,6 +1865,10 @@ exec /system/bin/cmd package uninstall --user 0 "$pkg"
             }
             self.reap_session();
             self.reap_presenter();
+            self.reap_gpu_daemon();
+            if !self.shutting_down {
+                self.ensure_gpu_daemon();
+            }
 
             if !self.shutting_down {
                 if self.session.is_none() {
@@ -1690,6 +1899,7 @@ exec /system/bin/cmd package uninstall --user 0 "$pkg"
             }
             std::thread::sleep(Duration::from_millis(10));
         }
+        self.stop_gpu_daemon("daemon exit");
         self.clean_shutdown = true;
         self.write_state();
         let pid_path = self.layout.pid_path();
@@ -1824,6 +2034,8 @@ fn main() {
         tasks,
         pending_ops: HashMap::new(),
         presenter: None,
+        gpu_daemon: None,
+        gpu_retry_at: None,
         next_op_seq: 0,
         shutting_down: false,
         shutdown_deadline: None,

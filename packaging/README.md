@@ -26,7 +26,7 @@ Arch/CachyOS split package:
     Google Apps. It conflicts with `droidlinux-gapps`.
   - `droidlinux-gapps`: the same runtime plus the curated Play Store / Google
     Play services / Google Services Framework overlay under
-    `/usr/share/droidlinux/gapps`. It conflicts with `droidlinux` and provides
+    `/opt/droidlinux/gapps`. It conflicts with `droidlinux` and provides
     `droidlinux`/`droidlinux-runtime`.
 - Build from a checkout with `cd packaging && makepkg` (place
   `LiteGapps-x86_64-17.0-20261204-official.zip` in `SRCDEST` to reuse an

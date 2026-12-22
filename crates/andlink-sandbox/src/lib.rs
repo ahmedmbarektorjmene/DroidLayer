@@ -42,6 +42,14 @@ pub struct GappsOverlayDirs {
     pub system_ext: PathBuf,
 }
 
+/// Host Unix socket that must be visible inside the guest /tmp so guest
+/// graphics clients can reach the host GPU and allocator daemons.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GraphicSocketBind {
+    pub host_path: PathBuf,
+    pub guest_path: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SandboxSpec {
     pub bundle: BundleDirs,
@@ -57,6 +65,10 @@ pub struct SandboxSpec {
     pub gid_map: Vec<IdMapEntry>,
     #[serde(default = "default_true")]
     pub binderfs: bool,
+    /// Host GPU/allocator Unix sockets bind-mounted into the sandbox. No DRM,
+    /// dma-heap, udmabuf, or NVIDIA device nodes are exposed.
+    #[serde(default)]
+    pub graphics_sockets: Vec<GraphicSocketBind>,
     #[serde(default)]
     pub env: BTreeMap<String, String>,
     /// Trusted boot/early-init property assignments from the host device

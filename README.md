@@ -92,7 +92,8 @@ by it.
   DPI reported by the composer HAL instead of the fixed static panel density,
   so the Android UI scales when the Wayland window is resized.
 - **Optional Google Apps overlay:** `paths.gapps_overlay` (or auto-discovery at
-  `$XDG_DATA_HOME/andlink/gapps` / `/usr/share/droidlinux/gapps`) layers a
+  `$XDG_DATA_HOME/andlink/gapps` / `$XDG_DATA_HOME/droidlinux/gapps` /
+  `/usr/local/share/droidlinux/gapps` / `/opt/droidlinux/gapps`) layers a
   read-only overlayfs `product` and `system_ext` above the base bundle. The
   curated overlay from the verified LiteGapps x86_64 Android 17 archive contains
   only Play Store, Google Play services, Google Services Framework and their

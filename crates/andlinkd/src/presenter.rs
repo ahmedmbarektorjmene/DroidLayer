@@ -1,17 +1,18 @@
 //! Native Wayland presenter for the Android primary display frame.
 //!
-//! The composer HAL publishes the composited client target into a shared
-//! header+pixels file under the runtime data directory. This helper maps that
-//! file, mirrors each new frame into wl_shm buffers, and presents it in an
-//! xdg-shell toplevel on the host's native Wayland compositor. It never uses
-//! X11/XWayland.
+//! The composer HAL publishes the composited client target as a host dma-buf
+//! over a Unix socket under the runtime data directory. This helper imports the
+//! dma-buf through linux-dmabuf and attaches it zero-copy to an xdg-shell
+//! toplevel on the host's native Wayland compositor. If the socket is not
+//! available yet it keeps the legacy header+pixels file / wl_shm path as a
+//! fallback. It never uses X11/XWayland.
 
 #[path = "presenter_input.rs"]
 mod input;
 
 use std::fs::{self, File};
 use std::io::Write;
-use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
@@ -25,6 +26,10 @@ use wayland_client::{delegate_noop, Connection, Dispatch, QueueHandle, WEnum};
 use wayland_protocols::wp::cursor_shape::v1::client::{
     wp_cursor_shape_device_v1, wp_cursor_shape_manager_v1,
 };
+use wayland_protocols::wp::linux_dmabuf::zv1::client::{
+    zwp_linux_buffer_params_v1, zwp_linux_dmabuf_v1,
+};
+use wayland_protocols::wp::viewporter::client::{wp_viewport, wp_viewporter};
 use wayland_protocols::xdg::decoration::zv1::client::{
     zxdg_decoration_manager_v1, zxdg_toplevel_decoration_v1,
 };
@@ -41,6 +46,208 @@ const REFERENCE_DPI: f64 = 160.0;
 const MIN_DPI: f64 = 120.0;
 const MAX_DPI: f64 = 640.0;
 const RESIZE_SETTLE_DELAY: Duration = Duration::from_millis(80);
+
+const DISPLAY_FRAME_MAGIC: u32 = 0x4644_4c41; // "ALDF"
+const DISPLAY_FRAME_VERSION: u32 = 1;
+const DISPLAY_FRAME_FLAG_HAS_FENCE: u32 = 1;
+const DISPLAY_FRAME_SIZE: usize = 80;
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+struct DisplayFrameMessage {
+    magic: u32,
+    version: u32,
+    seq: u64,
+    buffer_id: u64,
+    width: u32,
+    height: u32,
+    stride: u32,
+    format: u32,
+    drm_fourcc: u32,
+    flags: u32,
+    drm_modifier: u64,
+    drm_offset: u64,
+    size: u64,
+    reserved: [u32; 2],
+}
+
+fn parse_display_frame(bytes: &[u8]) -> Option<DisplayFrameMessage> {
+    if bytes.len() != DISPLAY_FRAME_SIZE {
+        return None;
+    }
+    let mut msg = DisplayFrameMessage::default();
+    unsafe {
+        std::ptr::copy_nonoverlapping(
+            bytes.as_ptr(),
+            (&mut msg as *mut DisplayFrameMessage).cast::<u8>(),
+            DISPLAY_FRAME_SIZE,
+        );
+    }
+    if msg.magic != DISPLAY_FRAME_MAGIC
+        || msg.version != DISPLAY_FRAME_VERSION
+        || msg.seq == 0
+        || msg.width == 0
+        || msg.height == 0
+        || msg.width > MAX_DIMENSION
+        || msg.height > MAX_DIMENSION
+        || msg.stride < msg.width.saturating_mul(2)
+        || msg.drm_fourcc == 0
+        || msg.drm_offset > u32::MAX as u64
+        || msg.drm_offset + (msg.stride as u64) * (msg.height as u64) > msg.size
+    {
+        return None;
+    }
+    Some(msg)
+}
+
+struct ReceivedFrame {
+    msg: DisplayFrameMessage,
+    fd: OwnedFd,
+    fence: Option<OwnedFd>,
+}
+
+trait FenceCheck {
+    fn signaled(&mut self) -> bool;
+}
+
+impl FenceCheck for OwnedFd {
+    fn signaled(&mut self) -> bool {
+        let mut pfd = libc::pollfd {
+            fd: self.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let rc = unsafe { libc::poll(&mut pfd, 1, 0) };
+        rc > 0 && (pfd.revents & (libc::POLLIN | libc::POLLERR | libc::POLLHUP)) != 0
+    }
+}
+
+struct DisplayFrameSocket {
+    path: PathBuf,
+    stream: Option<UnixStream>,
+    warned: bool,
+}
+
+impl DisplayFrameSocket {
+    fn new(path: PathBuf) -> Self {
+        Self {
+            path,
+            stream: None,
+            warned: false,
+        }
+    }
+
+    fn poll_fd(&self) -> RawFd {
+        self.stream
+            .as_ref()
+            .map(|s| s.as_raw_fd())
+            .unwrap_or(-1)
+    }
+
+    fn ensure_connected(&mut self) {
+        if self.stream.is_some() {
+            return;
+        }
+        match UnixStream::connect(&self.path) {
+            Ok(stream) => {
+                let _ = stream.set_nonblocking(true);
+                self.stream = Some(stream);
+                self.warned = false;
+                eprintln!(
+                    "andlink-presenter: display socket connected at {}",
+                    self.path.display()
+                );
+            }
+            Err(e) => {
+                if !self.warned {
+                    self.warned = true;
+                    eprintln!(
+                        "andlink-presenter: display socket {} not ready: {e}",
+                        self.path.display()
+                    );
+                }
+            }
+        }
+    }
+
+    fn try_receive(&mut self) -> Option<ReceivedFrame> {
+        self.ensure_connected();
+        let stream = self.stream.as_ref()?;
+        let mut data = [0u8; 256];
+        let mut control = [0u8; 256];
+        let mut iov = libc::iovec {
+            iov_base: data.as_mut_ptr().cast(),
+            iov_len: data.len(),
+        };
+        let mut msg: libc::msghdr = unsafe { std::mem::zeroed() };
+        msg.msg_iov = &mut iov;
+        msg.msg_iovlen = 1;
+        msg.msg_control = control.as_mut_ptr().cast();
+        msg.msg_controllen = control.len();
+        let n = unsafe {
+            libc::recvmsg(
+                stream.as_raw_fd(),
+                &mut msg,
+                libc::MSG_DONTWAIT | libc::MSG_CMSG_CLOEXEC,
+            )
+        };
+        if n < 0 {
+            let err = std::io::Error::last_os_error();
+            if err.kind() != std::io::ErrorKind::WouldBlock
+                && err.kind() != std::io::ErrorKind::Interrupted
+            {
+                eprintln!("andlink-presenter: display socket error: {err}");
+                self.stream = None;
+            }
+            return None;
+        }
+        if n == 0 {
+            eprintln!("andlink-presenter: display socket closed");
+            self.stream = None;
+            return None;
+        }
+        let mut raw_fds: Vec<RawFd> = Vec::new();
+        unsafe {
+            let mut cmsg = libc::CMSG_FIRSTHDR(&msg);
+            while !cmsg.is_null() {
+                if (*cmsg).cmsg_level == libc::SOL_SOCKET
+                    && (*cmsg).cmsg_type == libc::SCM_RIGHTS
+                {
+                    let payload = (*cmsg).cmsg_len as usize - libc::CMSG_LEN(0) as usize;
+                    let count = payload / std::mem::size_of::<RawFd>();
+                    let ptr = libc::CMSG_DATA(cmsg).cast::<RawFd>();
+                    for i in 0..count {
+                        let raw = std::ptr::read_unaligned(ptr.add(i));
+                        if raw >= 0 {
+                            raw_fds.push(raw);
+                        }
+                    }
+                }
+                cmsg = libc::CMSG_NXTHDR(&msg, cmsg);
+            }
+        }
+        let Some(parsed) = parse_display_frame(&data[..n as usize]) else {
+            for raw in raw_fds {
+                unsafe { libc::close(raw) };
+            }
+            eprintln!("andlink-presenter: malformed display frame message");
+            return None;
+        };
+        if raw_fds.is_empty() {
+            eprintln!("andlink-presenter: display frame without dma-buf fd");
+            return None;
+        }
+        let mut iter = raw_fds.into_iter();
+        let fd = unsafe { OwnedFd::from_raw_fd(iter.next().unwrap()) };
+        let want_fence = (parsed.flags & DISPLAY_FRAME_FLAG_HAS_FENCE) != 0;
+        let fence = iter.map(|raw| unsafe { OwnedFd::from_raw_fd(raw) }).find(|_| want_fence);
+        Some(ReceivedFrame {
+            msg: parsed,
+            fd,
+            fence,
+        })
+    }
+}
 
 /// Pick an Android density proportional to the window's linear size relative
 /// to the 1280x720 reference display at 160 dpi. Keeping the dp viewport
@@ -366,6 +573,17 @@ impl Drop for ShmBuffer {
     }
 }
 
+struct DmabufBuffer {
+    buffer: wl_buffer::WlBuffer,
+    busy: bool,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum BufferSlot {
+    Shm(usize),
+    Dmabuf(usize),
+}
+
 struct State {
     title: String,
     app_id: String,
@@ -395,6 +613,12 @@ struct State {
     display_height: u32,
     compositor: Option<wl_compositor::WlCompositor>,
     shm: Option<wl_shm::WlShm>,
+    dmabuf: Option<zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1>,
+    viewporter: Option<wp_viewporter::WpViewporter>,
+    viewport: Option<wp_viewport::WpViewport>,
+    dmabuf_buffers: Vec<DmabufBuffer>,
+    last_dmabuf: Option<ReceivedFrame>,
+    dmabuf_seq: u64,
     wm_base: Option<xdg_wm_base::XdgWmBase>,
     decoration_manager: Option<zxdg_decoration_manager_v1::ZxdgDecorationManagerV1>,
     decoration: Option<zxdg_toplevel_decoration_v1::ZxdgToplevelDecorationV1>,
@@ -458,6 +682,12 @@ impl State {
             display_height: 0,
             compositor: None,
             shm: None,
+            dmabuf: None,
+            viewporter: None,
+            viewport: None,
+            dmabuf_buffers: Vec::new(),
+            last_dmabuf: None,
+            dmabuf_seq: 0,
             wm_base: None,
             decoration_manager: None,
             decoration: None,
@@ -795,6 +1025,18 @@ impl State {
         self.decoration = Some(decoration);
     }
 
+    fn try_init_viewport(&mut self, qh: &QueueHandle<Self>) {
+        if self.viewport.is_some() {
+            return;
+        }
+        let (Some(manager), Some(surface)) = (self.viewporter.as_ref(), self.surface.as_ref())
+        else {
+            return;
+        };
+        let viewport = manager.get_viewport(surface, qh, ());
+        self.viewport = Some(viewport);
+    }
+
     fn try_init_window(&mut self, qh: &QueueHandle<Self>) {
         if self.surface.is_some() {
             return;
@@ -813,6 +1055,7 @@ impl State {
         self.xdg_surface = Some(xdg_surface);
         self.toplevel = Some(toplevel);
         self.try_create_decoration(qh);
+        self.try_init_viewport(qh);
     }
 
     fn ensure_buffers(&mut self, width: u32, height: u32, qh: &QueueHandle<Self>) -> bool {
@@ -821,6 +1064,12 @@ impl State {
         }
         for b in self.buffers.drain(..) {
             b.buffer.destroy();
+        }
+        for b in self.dmabuf_buffers.drain(..) {
+            b.buffer.destroy();
+        }
+        if let Some(viewport) = self.viewport.take() {
+            viewport.destroy();
         }
         self.width = width;
         self.height = height;
@@ -870,7 +1119,7 @@ impl State {
                 stride as i32,
                 wl_shm::Format::Argb8888,
                 qh,
-                index,
+                BufferSlot::Shm(index),
             );
             pool.destroy();
             self.buffers.push(ShmBuffer {
@@ -935,6 +1184,71 @@ impl State {
             false
         }
     }
+    fn present_dmabuf(
+        &mut self,
+        frame: &ReceivedFrame,
+        qh: &QueueHandle<Self>,
+    ) -> bool {
+        if !self.configured {
+            return false;
+        }
+        let msg = &frame.msg;
+        if self.target_width == 0 || self.target_height == 0 {
+            self.target_width = msg.width;
+            self.target_height = msg.height;
+            self.settle_since = Some(Instant::now());
+        }
+        self.display_width = msg.width;
+        self.display_height = msg.height;
+        let target_width = self.target_width;
+        let target_height = self.target_height;
+        let Some(dmabuf) = self.dmabuf.as_ref() else {
+            return false;
+        };
+        // Drop released buffers if the list grows unbounded.
+        if self.dmabuf_buffers.len() > 64 {
+            self.dmabuf_buffers.retain(|b| b.busy);
+        }
+        let index = self.dmabuf_buffers.len();
+        let params = dmabuf.create_params(qh, ());
+        params.add(
+            frame.fd.as_fd(),
+            0,
+            msg.drm_offset as u32,
+            msg.stride,
+            (msg.drm_modifier >> 32) as u32,
+            (msg.drm_modifier & 0xffff_ffff) as u32,
+        );
+        let buffer = params.create_immed(
+            msg.width as i32,
+            msg.height as i32,
+            msg.drm_fourcc,
+            zwp_linux_buffer_params_v1::Flags::empty(),
+            qh,
+            BufferSlot::Dmabuf(index),
+        );
+        params.destroy();
+        self.dmabuf_buffers.push(DmabufBuffer { buffer, busy: true });
+        // The wl_buffer request references the fd, so the client-side fd can
+        // be dropped after the Wayland connection has flushed the request; we
+        // retain the source frame for resize re-presentation instead.
+        if let Some(viewport) = self.viewport.as_ref() {
+            viewport.set_source(0.0, 0.0, msg.width as f64, msg.height as f64);
+            viewport.set_destination(target_width as i32, target_height as i32);
+        }
+        let buffer = self.dmabuf_buffers[index].buffer.clone();
+        if let Some(surface) = self.surface.as_ref() {
+            surface.attach(Some(&buffer), 0, 0);
+            surface.damage(0, 0, target_width as i32, target_height as i32);
+            surface.commit();
+            self.presented_width = target_width;
+            self.presented_height = target_height;
+            self.dmabuf_seq = msg.seq;
+            true
+        } else {
+            false
+        }
+    }
 }
 
 impl Drop for State {
@@ -990,6 +1304,22 @@ impl Dispatch<wl_registry::WlRegistry, ()> for State {
                     let shm = registry.bind::<wl_shm::WlShm, _, _>(name, 1, qh, ());
                     state.shm = Some(shm);
                 }
+                "zwp_linux_dmabuf_v1" => {
+                    let dmabuf = registry
+                        .bind::<zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1, _, _>(
+                            name,
+                            version.min(4),
+                            qh,
+                            (),
+                        );
+                    state.dmabuf = Some(dmabuf);
+                }
+                "wp_viewporter" => {
+                    let viewporter = registry
+                        .bind::<wp_viewporter::WpViewporter, _, _>(name, version.min(1), qh, ());
+                    state.viewporter = Some(viewporter);
+                    state.try_init_window(qh);
+                }
                 "xdg_wm_base" => {
                     let wm_base = registry.bind::<xdg_wm_base::XdgWmBase, _, _>(name, 1, qh, ());
                     state.wm_base = Some(wm_base);
@@ -1030,6 +1360,8 @@ delegate_noop!(State: ignore wl_compositor::WlCompositor);
 delegate_noop!(State: ignore wl_surface::WlSurface);
 delegate_noop!(State: ignore wl_shm::WlShm);
 delegate_noop!(State: ignore wl_shm_pool::WlShmPool);
+delegate_noop!(State: ignore wp_viewporter::WpViewporter);
+delegate_noop!(State: ignore wp_viewport::WpViewport);
 delegate_noop!(State: ignore zxdg_decoration_manager_v1::ZxdgDecorationManagerV1);
 delegate_noop!(State: ignore wp_cursor_shape_manager_v1::WpCursorShapeManagerV1);
 delegate_noop!(State: ignore wp_cursor_shape_device_v1::WpCursorShapeDeviceV1);
@@ -1225,19 +1557,55 @@ impl Dispatch<zxdg_toplevel_decoration_v1::ZxdgToplevelDecorationV1, ()> for Sta
     }
 }
 
-impl Dispatch<wl_buffer::WlBuffer, usize> for State {
+impl Dispatch<wl_buffer::WlBuffer, BufferSlot> for State {
     fn event(
         state: &mut Self,
         _: &wl_buffer::WlBuffer,
         event: wl_buffer::Event,
-        index: &usize,
+        slot: &BufferSlot,
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
         if let wl_buffer::Event::Release = event {
-            if let Some(b) = state.buffers.get_mut(*index) {
-                b.busy = false;
+            match *slot {
+                BufferSlot::Shm(index) => {
+                    if let Some(b) = state.buffers.get_mut(index) {
+                        b.busy = false;
+                    }
+                }
+                BufferSlot::Dmabuf(index) => {
+                    if let Some(b) = state.dmabuf_buffers.get_mut(index) {
+                        b.busy = false;
+                    }
+                }
             }
+        }
+    }
+}
+
+impl Dispatch<zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1, ()> for State {
+    fn event(
+        _state: &mut Self,
+        _: &zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1,
+        _event: zwp_linux_dmabuf_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+impl Dispatch<zwp_linux_buffer_params_v1::ZwpLinuxBufferParamsV1, ()> for State {
+    fn event(
+        _state: &mut Self,
+        _: &zwp_linux_buffer_params_v1::ZwpLinuxBufferParamsV1,
+        event: zwp_linux_buffer_params_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let zwp_linux_buffer_params_v1::Event::Failed = event {
+            eprintln!("andlink-presenter: linux-dmabuf import failed");
         }
     }
 }
@@ -1310,6 +1678,7 @@ impl Dispatch<xdg_toplevel::XdgToplevel, ()> for State {
 
 struct Args {
     frame: PathBuf,
+    display_socket: PathBuf,
     title: String,
     app_id: String,
     control: PathBuf,
@@ -1318,6 +1687,7 @@ struct Args {
 
 fn parse_args() -> Result<Args, String> {
     let mut frame = None;
+    let mut display_socket = None;
     let mut title = None;
     let mut app_id = None;
     let mut control = None;
@@ -1329,6 +1699,7 @@ fn parse_args() -> Result<Args, String> {
             .ok_or_else(|| format!("missing value for {arg}"))?;
         match arg.as_str() {
             "--frame" => frame = Some(PathBuf::from(value)),
+            "--display-socket" => display_socket = Some(PathBuf::from(value)),
             "--title" => title = Some(value),
             "--app-id" => app_id = Some(value),
             "--control" => control = Some(PathBuf::from(value)),
@@ -1337,6 +1708,7 @@ fn parse_args() -> Result<Args, String> {
         }
     }
     let frame = frame.ok_or("--frame is required")?;
+    let display_socket = display_socket.unwrap_or_else(|| frame.with_file_name("display.sock"));
     let control = control.unwrap_or_else(|| frame.with_file_name("display.cfg"));
     let input_socket = input_socket.unwrap_or_else(|| {
         frame
@@ -1347,6 +1719,7 @@ fn parse_args() -> Result<Args, String> {
     });
     Ok(Args {
         frame,
+        display_socket,
         title: title.unwrap_or_else(|| "Android app".into()),
         app_id: app_id.unwrap_or_else(|| "andlink".into()),
         control,
@@ -1356,30 +1729,6 @@ fn parse_args() -> Result<Args, String> {
 
 fn run() -> Result<(), String> {
     let args = parse_args()?;
-    let deadline = Instant::now() + Duration::from_secs(10);
-    let mut frame = loop {
-        match FrameSource::open(args.frame.clone()) {
-            Ok(frame) => break frame,
-            Err(e) => {
-                if Instant::now() >= deadline {
-                    return Err(e);
-                }
-                std::thread::sleep(Duration::from_millis(50));
-            }
-        }
-    };
-    loop {
-        if let Some(hdr) = frame.header() {
-            if hdr.seq != 0 && hdr.seq & 1 == 0 {
-                break;
-            }
-        }
-        if Instant::now() >= deadline {
-            return Err("timed out waiting for a display frame".into());
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-
     if let Some(parent) = args.input_socket.parent() {
         if let Err(e) = fs::create_dir_all(parent) {
             eprintln!("andlink-presenter: create input socket dir: {e}");
@@ -1432,7 +1781,10 @@ fn run() -> Result<(), String> {
         .roundtrip(&mut state)
         .map_err(|e| format!("Wayland configure roundtrip: {e}"))?;
 
-    let mut last_seq: u64 = 0;
+    let mut frame_socket = DisplayFrameSocket::new(args.display_socket.clone());
+    let mut pending_dmabuf: Option<ReceivedFrame> = None;
+    let mut frame: Option<FrameSource> = None;
+    let mut last_shm_seq: u64 = 0;
     while state.running {
         conn.flush().map_err(|e| format!("Wayland flush: {e}"))?;
         if let Some(guard) = conn.prepare_read() {
@@ -1448,6 +1800,12 @@ fn run() -> Result<(), String> {
                 .map(|client| client.as_raw_fd())
                 .unwrap_or(-1);
             let client_wants_write = !state.input_pending.is_empty() && client_fd >= 0;
+            let display_fd = frame_socket.poll_fd();
+            let fence_fd = pending_dmabuf
+                .as_ref()
+                .and_then(|p| p.fence.as_ref())
+                .map(|f| f.as_raw_fd())
+                .unwrap_or(-1);
             let mut pfds = [
                 libc::pollfd {
                     fd: wayland_fd,
@@ -1462,6 +1820,16 @@ fn run() -> Result<(), String> {
                 libc::pollfd {
                     fd: client_fd,
                     events: if client_wants_write { libc::POLLOUT } else { 0 },
+                    revents: 0,
+                },
+                libc::pollfd {
+                    fd: display_fd,
+                    events: if display_fd >= 0 { libc::POLLIN } else { 0 },
+                    revents: 0,
+                },
+                libc::pollfd {
+                    fd: fence_fd,
+                    events: if fence_fd >= 0 { libc::POLLIN } else { 0 },
                     revents: 0,
                 },
             ];
@@ -1489,17 +1857,65 @@ fn run() -> Result<(), String> {
             break;
         }
         state.maybe_publish_display_control();
-        frame.remap_if_grown()?;
-        if let Some(hdr) = frame.header() {
-            let needs_resize = state.target_width != state.presented_width
-                || state.target_height != state.presented_height;
-            if hdr.seq != last_seq || needs_resize {
-                if state.present_frame(&frame, &hdr, &qh) {
-                    last_seq = hdr.seq;
-                    conn.flush().map_err(|e| format!("Wayland flush: {e}"))?;
+
+        if pending_dmabuf.is_none() {
+            if let Some(received) = frame_socket.try_receive() {
+                pending_dmabuf = Some(received);
+            }
+        }
+        let fence_ready = match pending_dmabuf.as_mut() {
+            Some(p) => match p.fence.as_mut() {
+                Some(fence) => fence.signaled(),
+                None => true,
+            },
+            None => false,
+        };
+        if fence_ready {
+            if let Some(received) = pending_dmabuf.take() {
+                if state.dmabuf.is_some() {
+                    if state.present_dmabuf(&received, &qh) {
+                        state.last_dmabuf = Some(received);
+                    }
+                }
+            }
+        } else {
+            // Keep the acquire fence pending until it signals. Polling above
+            // wakes immediately when the sync_file becomes readable, so no
+            // CPU blocking wait is needed.
+        }
+
+        let needs_resize = state.target_width != state.presented_width
+            || state.target_height != state.presented_height;
+        if needs_resize && state.last_dmabuf.is_some() {
+            if let Some(received) = state.last_dmabuf.take() {
+                state.present_dmabuf(&received, &qh);
+                state.last_dmabuf = Some(received);
+            }
+        }
+
+        // Legacy frame.bin / wl_shm path runs only while the composer has not
+        // published any dma-buf frame through the display socket.
+        if state.last_dmabuf.is_none() {
+            if frame.is_none() && args.frame.exists() {
+                match FrameSource::open(args.frame.clone()) {
+                    Ok(source) => frame = Some(source),
+                    Err(e) => eprintln!("andlink-presenter: frame fallback unavailable: {e}"),
+                }
+            }
+            if let Some(source) = frame.as_mut() {
+                source.remap_if_grown()?;
+                if let Some(hdr) = source.header() {
+                    let resize = state.target_width != state.presented_width
+                        || state.target_height != state.presented_height;
+                    if hdr.seq != last_shm_seq || resize {
+                        if state.present_frame(source, &hdr, &qh) {
+                            last_shm_seq = hdr.seq;
+                        }
+                    }
                 }
             }
         }
+        conn.flush().map_err(|e| format!("Wayland flush: {e}"))?;
     }
     state.pointer_leave();
     let releases = state.key_translator.release_all();
