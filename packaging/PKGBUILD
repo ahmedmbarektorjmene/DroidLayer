@@ -30,7 +30,7 @@ sha256sums=(
 )
 
 makedepends=('cargo' 'git' 'android-tools')
-depends=('glibc' 'gcc-libs' 'libxkbcommon' 'wayland' 'uidmap' 'systemd')
+depends=('glibc' 'gcc-libs' 'libxkbcommon' 'wayland' 'shadow' 'systemd')
 
 prepare() {
   "$srcdir/droidlinux/scripts/prepare-gapps-overlay.sh" \
@@ -67,7 +67,7 @@ package_droidlinux() {
 
 package_droidlinux-gapps() {
   pkgdesc="Android 17 application runtime with Google Play Store, Google Play services and Google Services Framework"
-  depends=('glibc' 'gcc-libs' 'libxkbcommon' 'wayland' 'uidmap' 'systemd')
+  depends=('glibc' 'gcc-libs' 'libxkbcommon' 'wayland' 'shadow' 'systemd')
   conflicts=('droidlinux')
   provides=('droidlinux' 'droidlinux-runtime')
 

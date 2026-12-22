@@ -29,7 +29,7 @@ Options:
                       (or set LITEGAPPS_ARCHIVE)
   --out DIR           Overlay output root (default: .phase2-work/gapps-overlay,
                       or ANDLINK_GAPPS_OVERLAY)
-  --apksigner PATH    apksigner binary used for optional signature re-check
+  --apksigner PATH    apksigner binary used for signature re-check
   -h, --help          Show this help
 
 The archive must match the pinned name, size, SHA-256 and exact member lists in
