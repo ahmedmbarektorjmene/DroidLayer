@@ -148,6 +148,61 @@ uint32_t makeFourcc(PixelFormat format) {
     }
 }
 
+uint32_t hostAhbFormat(PixelFormat format) {
+    switch (format) {
+        case PixelFormat::RGBA_8888:
+            return 1;  // AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM
+        case PixelFormat::RGBX_8888:
+            return 2;  // AHARDWAREBUFFER_FORMAT_R8G8B8X8_UNORM
+        case PixelFormat::RGB_565:
+            return 4;  // AHARDWAREBUFFER_FORMAT_R5G6B5_UNORM
+        case PixelFormat::BGRA_8888:
+            return 5;  // AHARDWAREBUFFER_FORMAT_B8G8R8A8_UNORM
+        case PixelFormat::IMPLEMENTATION_DEFINED:
+            return 1;  // Resolve to the native renderable RGBA format.
+        default:
+            return 0;
+    }
+}
+
+uint32_t bytesPerHostAhbFormat(uint32_t ahbFormat) {
+    switch (ahbFormat) {
+        case 4:
+            return 2;
+        case 1:
+        case 2:
+        case 5:
+            return 4;
+        default:
+            return 0;
+    }
+}
+
+uint64_t configuredDrmModifier() {
+    const char* env = std::getenv("ANDLINK_GFX_DRM_MODIFIER");
+    if (!env || env[0] == '\0') return 0;
+    char* end = nullptr;
+    errno = 0;
+    unsigned long long value = std::strtoull(env, &end, 0);
+    if (errno != 0 || !end || *end != '\0') return 0;
+    return static_cast<uint64_t>(value);
+}
+
+uint64_t chooseDrmModifier(PixelFormat format, uint64_t usage) {
+    const bool cpuAccessible = (usage & 0xffULL) != 0;
+    if (cpuAccessible || format == PixelFormat::BLOB) return 0;
+    return configuredDrmModifier();
+}
+
+void destroyHostColorBuffer(uint32_t handle) {
+    if (handle == 0) return;
+    AllocatorRequestHandle request;
+    request.op = kAllocOpDestroy;
+    request.handle = handle;
+    AllocatorResponse response;
+    (void)allocatorRequest(&request, sizeof(request), &response, nullptr);
+}
+
 uint64_t randomBufferId() {
     uint64_t id = 0;
     if (getrandom(&id, sizeof(id), 0) != static_cast<ssize_t>(sizeof(id)) || id == 0) {
@@ -272,143 +327,220 @@ public:
         const int bpp = bytesPerPixel(in_descriptor.format);
         const uint64_t width = static_cast<uint64_t>(in_descriptor.width);
         const uint64_t height = static_cast<uint64_t>(in_descriptor.height);
-        const uint64_t strideBytes = alignUp(width * static_cast<uint64_t>(bpp), 64);
-        if (strideBytes == 0 || strideBytes > UINT32_MAX) return badDescriptor();
         const uint64_t layerCount = static_cast<uint64_t>(in_descriptor.layerCount);
-        if (height > UINT64_MAX / strideBytes) return badDescriptor();
-        const uint64_t planeSize = strideBytes * height;
-        if (layerCount > UINT64_MAX / planeSize) return badDescriptor();
-        const uint64_t allocationSize = planeSize * layerCount;
-        if (in_descriptor.reservedSize < 0 ||
-            static_cast<uint64_t>(in_descriptor.reservedSize) > UINT64_MAX - allocationSize) {
-            return badDescriptor();
-        }
-        const uint64_t reservedOffset = allocationSize;
+        const uint64_t usage = static_cast<uint64_t>(in_descriptor.usage);
         const uint64_t reservedSize = static_cast<uint64_t>(in_descriptor.reservedSize);
-        const uint64_t metadataOffset = alignUp(allocationSize + reservedSize, 4096);
-        if (metadataOffset > UINT64_MAX - kMetadataPageSize) return badDescriptor();
-        const uint64_t totalSize = metadataOffset + kMetadataPageSize;
-        if (totalSize > static_cast<uint64_t>(std::numeric_limits<off_t>::max())) {
-            return badDescriptor();
+        const std::string name = descriptorName(in_descriptor);
+
+        const uint32_t ahbFormat = hostAhbFormat(in_descriptor.format);
+        const bool useHostGpu = ahbFormat != 0;
+        const uint64_t drmModifier = useHostGpu ? chooseDrmModifier(in_descriptor.format, usage) : 0;
+
+        uint64_t fallbackStrideBytes = 0;
+        uint64_t fallbackPlaneSize = 0;
+        uint64_t fallbackAllocationSize = 0;
+        uint64_t fallbackDataSize = 0;
+        if (!useHostGpu) {
+            fallbackStrideBytes = alignUp(width * static_cast<uint64_t>(bpp), 64);
+            if (fallbackStrideBytes == 0 || fallbackStrideBytes > UINT32_MAX) return badDescriptor();
+            if (height > UINT64_MAX / fallbackStrideBytes) return badDescriptor();
+            fallbackPlaneSize = fallbackStrideBytes * height;
+            if (layerCount > UINT64_MAX / fallbackPlaneSize) return badDescriptor();
+            fallbackAllocationSize = fallbackPlaneSize * layerCount;
+            if (reservedSize > UINT64_MAX - fallbackAllocationSize) return badDescriptor();
+            fallbackDataSize = fallbackAllocationSize + reservedSize;
+            if (fallbackDataSize == 0) fallbackDataSize = 1;
+            if (fallbackDataSize > static_cast<uint64_t>(std::numeric_limits<off_t>::max())) {
+                return badDescriptor();
+            }
         }
-        const int32_t strideElements =
-                (in_descriptor.format == PixelFormat::BLOB)
-                        ? static_cast<int32_t>(strideBytes)
-                        : static_cast<int32_t>(strideBytes / static_cast<uint64_t>(bpp));
 
-        _aidl_return->stride = strideElements;
-        _aidl_return->buffers.reserve(static_cast<size_t>(in_count));
-
-        for (int32_t i = 0; i < in_count; i++) {
-            int fd = memfd_create("andlink-gfx", MFD_CLOEXEC);
-            if (fd < 0) return serviceError(AllocationError::NO_RESOURCES);
-            if (ftruncate(fd, static_cast<off_t>(totalSize)) != 0) {
-                close(fd);
-                return serviceError(AllocationError::NO_RESOURCES);
+        auto makeMetadataFd = [&](uint32_t outWidth, uint32_t outHeight, uint32_t strideBytes,
+                                  uint32_t resolvedFormat, uint32_t fourcc, uint64_t modifier,
+                                  uint64_t offset, uint64_t allocationSize,
+                                  uint64_t reservedOffset, uint64_t reservedSizeValue,
+                                  uint64_t bufferId, uint32_t strideElements,
+                                  uint64_t planeSize) -> int {
+            int metaFd = memfd_create("andlink-gfx-meta", MFD_CLOEXEC);
+            if (metaFd < 0) return -1;
+            if (ftruncate(metaFd, static_cast<off_t>(kMetadataPageSize)) != 0) {
+                close(metaFd);
+                return -1;
             }
-            void* mapped = mmap(nullptr, static_cast<size_t>(totalSize), PROT_READ | PROT_WRITE,
-                                MAP_SHARED, fd, 0);
+            void* mapped = mmap(nullptr, kMetadataPageSize, PROT_READ | PROT_WRITE, MAP_SHARED,
+                                metaFd, 0);
             if (mapped == MAP_FAILED) {
-                close(fd);
-                return serviceError(AllocationError::NO_RESOURCES);
+                close(metaFd);
+                return -1;
             }
-            uint8_t* bytes = static_cast<uint8_t*>(mapped);
-            uint64_t bufferId = randomBufferId();
-            const std::string name = descriptorName(in_descriptor);
-
-            int32_t ints[kHandleNumInts] = {};
-            ints[INT_MAGIC] = kHandleMagic;
-            ints[INT_VERSION] = kHandleVersion;
-            ints[INT_WIDTH] = in_descriptor.width;
-            ints[INT_HEIGHT] = in_descriptor.height;
-            ints[INT_STRIDE_ELEMENTS] = strideElements;
-            ints[INT_FORMAT] = static_cast<int32_t>(in_descriptor.format);
-            setU64(ints, INT_USAGE_LO, INT_USAGE_HI,
-                   static_cast<uint64_t>(in_descriptor.usage));
-            ints[INT_LAYER_COUNT] = in_descriptor.layerCount;
-            setU64(ints, INT_BUFFER_ID_LO, INT_BUFFER_ID_HI, bufferId);
-            setU64(ints, INT_ALLOCATION_SIZE_LO, INT_ALLOCATION_SIZE_HI, allocationSize);
-            setU64(ints, INT_RESERVED_OFFSET_LO, INT_RESERVED_OFFSET_HI, reservedOffset);
-            setU64(ints, INT_RESERVED_SIZE_LO, INT_RESERVED_SIZE_HI, reservedSize);
-            setU64(ints, INT_METADATA_OFFSET_LO, INT_METADATA_OFFSET_HI, metadataOffset);
-            ints[INT_METADATA_SIZE] = static_cast<int32_t>(kMetadataPageSize);
-            ints[INT_STRIDE_BYTES] = static_cast<int32_t>(strideBytes);
-            ints[INT_FOURCC] = static_cast<int32_t>(makeFourcc(in_descriptor.format));
-            setU64(ints, INT_MODIFIER_LO, INT_MODIFIER_HI, 0);
-            setU64(ints, INT_DATA_OFFSET_LO, INT_DATA_OFFSET_HI, 0);
-            ints[INT_FLAGS] = 0;
-            ints[INT_TOTAL_SIZE_LO] = static_cast<int32_t>(totalSize & 0xffffffffu);
-
-            SharedMetadataPage* page =
-                    reinterpret_cast<SharedMetadataPage*>(bytes + metadataOffset);
+            auto* bytes = static_cast<uint8_t*>(mapped);
+            auto* page = reinterpret_cast<SharedMetadataPage*>(bytes);
             memset(page, 0, sizeof(SharedMetadataPage));
             page->magic = kMetadataPageMagic;
             page->version = kMetadataPageVersion;
-            writeSlot<StandardMetadataType::BUFFER_ID>(page, bytes + metadataOffset, bufferId);
-            writeSlot<StandardMetadataType::NAME>(page, bytes + metadataOffset, name);
-            writeSlot<StandardMetadataType::WIDTH>(page, bytes + metadataOffset,
-                                                   static_cast<uint64_t>(in_descriptor.width));
-            writeSlot<StandardMetadataType::HEIGHT>(page, bytes + metadataOffset,
-                                                    static_cast<uint64_t>(in_descriptor.height));
-            writeSlot<StandardMetadataType::LAYER_COUNT>(page, bytes + metadataOffset,
-                                                         layerCount);
-            writeSlot<StandardMetadataType::PIXEL_FORMAT_REQUESTED>(page, bytes + metadataOffset,
-                                                                    in_descriptor.format);
-            writeSlot<StandardMetadataType::PIXEL_FORMAT_FOURCC>(
-                    page, bytes + metadataOffset, makeFourcc(in_descriptor.format));
-            writeSlot<StandardMetadataType::PIXEL_FORMAT_MODIFIER>(page, bytes + metadataOffset,
-                                                                   static_cast<uint64_t>(0));
-            writeSlot<StandardMetadataType::USAGE>(page, bytes + metadataOffset,
-                                                   in_descriptor.usage);
-            writeSlot<StandardMetadataType::ALLOCATION_SIZE>(page, bytes + metadataOffset,
-                                                             allocationSize);
-            writeSlot<StandardMetadataType::PROTECTED_CONTENT>(page, bytes + metadataOffset,
+            page->importRefCount = 0;
+            page->width = outWidth;
+            page->height = outHeight;
+            page->stride = strideBytes;
+            page->layerCount = static_cast<uint32_t>(layerCount);
+            page->format = resolvedFormat;
+            page->bufferId = bufferId;
+            page->usage = usage;
+            page->allocationSize = allocationSize;
+            page->reservedOffset = reservedOffset;
+            page->reservedSize = reservedSizeValue;
+            page->drmFourcc = fourcc;
+            page->drmModifierBacked = modifier != 0 ? 1 : 0;
+            page->drmModifier = modifier;
+            page->drmOffset = offset;
+
+            writeSlot<StandardMetadataType::BUFFER_ID>(page, bytes, bufferId);
+            writeSlot<StandardMetadataType::NAME>(page, bytes, name);
+            writeSlot<StandardMetadataType::WIDTH>(page, bytes, static_cast<uint64_t>(outWidth));
+            writeSlot<StandardMetadataType::HEIGHT>(page, bytes, static_cast<uint64_t>(outHeight));
+            writeSlot<StandardMetadataType::LAYER_COUNT>(page, bytes, layerCount);
+            writeSlot<StandardMetadataType::PIXEL_FORMAT_REQUESTED>(page, bytes, in_descriptor.format);
+            writeSlot<StandardMetadataType::PIXEL_FORMAT_FOURCC>(page, bytes, fourcc);
+            writeSlot<StandardMetadataType::PIXEL_FORMAT_MODIFIER>(page, bytes, modifier);
+            writeSlot<StandardMetadataType::USAGE>(page, bytes, in_descriptor.usage);
+            writeSlot<StandardMetadataType::ALLOCATION_SIZE>(page, bytes, allocationSize);
+            writeSlot<StandardMetadataType::PROTECTED_CONTENT>(page, bytes,
                                                                static_cast<uint64_t>(0));
             ExtendableType compression;
             compression.name = kCompressionName;
             compression.value = 0;  // Compression::NONE
-            writeSlot<StandardMetadataType::COMPRESSION>(page, bytes + metadataOffset, compression);
+            writeSlot<StandardMetadataType::COMPRESSION>(page, bytes, compression);
             ExtendableType interlaced;
             interlaced.name = kInterlacedName;
             interlaced.value = 0;  // Interlaced::NONE
-            writeSlot<StandardMetadataType::INTERLACED>(page, bytes + metadataOffset, interlaced);
+            writeSlot<StandardMetadataType::INTERLACED>(page, bytes, interlaced);
             ExtendableType chromaSiting;
             chromaSiting.name = kChromaSitingName;
             chromaSiting.value = 0;  // ChromaSiting::NONE
-            writeSlot<StandardMetadataType::CHROMA_SITING>(page, bytes + metadataOffset,
-                                                           chromaSiting);
+            writeSlot<StandardMetadataType::CHROMA_SITING>(page, bytes, chromaSiting);
             writeSlot<StandardMetadataType::PLANE_LAYOUTS>(
-                    page, bytes + metadataOffset, makePlaneLayouts(in_descriptor, bpp, strideBytes,
-                                                                    planeSize));
+                    page, bytes,
+                    makePlaneLayouts(in_descriptor, bpp, strideBytes, planeSize));
             using ::aidl::android::hardware::graphics::common::Rect;
-            std::vector<Rect> crop = {Rect{0, 0, in_descriptor.width, in_descriptor.height}};
-            writeSlot<StandardMetadataType::CROP>(page, bytes + metadataOffset, crop);
-            writeSlot<StandardMetadataType::DATASPACE>(page, bytes + metadataOffset,
-                                                       Dataspace::UNKNOWN);
-            writeSlot<StandardMetadataType::BLEND_MODE>(page, bytes + metadataOffset,
-                                                        BlendMode::INVALID);
+            std::vector<Rect> crop = {
+                    Rect{0, 0, in_descriptor.width, in_descriptor.height}};
+            writeSlot<StandardMetadataType::CROP>(page, bytes, crop);
+            writeSlot<StandardMetadataType::DATASPACE>(page, bytes, Dataspace::UNKNOWN);
+            writeSlot<StandardMetadataType::BLEND_MODE>(page, bytes, BlendMode::INVALID);
             writeSlot<StandardMetadataType::SMPTE2086>(
-                    page, bytes + metadataOffset,
+                    page, bytes,
                     std::optional<::aidl::android::hardware::graphics::common::Smpte2086>{});
             writeSlot<StandardMetadataType::CTA861_3>(
-                    page, bytes + metadataOffset,
+                    page, bytes,
                     std::optional<::aidl::android::hardware::graphics::common::Cta861_3>{});
             writeSlot<StandardMetadataType::SMPTE2094_40>(
-                    page, bytes + metadataOffset,
-                    std::optional<std::vector<uint8_t>>{});
+                    page, bytes, std::optional<std::vector<uint8_t>>{});
             writeSlot<StandardMetadataType::SMPTE2094_10>(
-                    page, bytes + metadataOffset,
-                    std::optional<std::vector<uint8_t>>{});
-            writeSlot<StandardMetadataType::STRIDE>(page, bytes + metadataOffset,
-                                                    static_cast<uint32_t>(strideElements));
+                    page, bytes, std::optional<std::vector<uint8_t>>{});
+            writeSlot<StandardMetadataType::STRIDE>(page, bytes, strideElements);
             writeSlot<StandardMetadataType::SMPTE2094_50>(
-                    page, bytes + metadataOffset,
-                    std::optional<std::vector<uint8_t>>{});
-            munmap(mapped, static_cast<size_t>(totalSize));
+                    page, bytes, std::optional<std::vector<uint8_t>>{});
+            munmap(mapped, kMetadataPageSize);
+            return metaFd;
+        };
 
+        _aidl_return->buffers.reserve(static_cast<size_t>(in_count));
+
+        for (int32_t i = 0; i < in_count; i++) {
+            const uint64_t bufferId = randomBufferId();
+            int bufferFd = -1;
+            int metaFd = -1;
+            uint32_t hostHandle = 0;
+            uint32_t resolvedFormat = ahbFormat;
+            uint32_t fourcc = 0;
+            uint64_t strideBytes = 0;
+            uint64_t offset = 0;
+            uint64_t allocationSize = 0;
+            uint64_t reservedOffset = 0;
+            uint64_t reservedSizeValue = 0;
+            uint64_t planeSize = 0;
+            uint64_t modifier = 0;
+
+            if (useHostGpu) {
+                AllocatorRequestCreate request;
+                request.op = kAllocOpCreate;
+                request.width = in_descriptor.width;
+                request.height = in_descriptor.height;
+                request.ahbFormat = ahbFormat;
+                request.drmModifier = drmModifier;
+                AllocatorResponse response;
+                int outFd = -1;
+                if (allocatorRequest(&request, sizeof(request), &response, &outFd) != 0 ||
+                    outFd < 0) {
+                    return serviceError(AllocationError::NO_RESOURCES);
+                }
+                if (response.width == 0 || response.height == 0 ||
+                    response.width != static_cast<uint32_t>(in_descriptor.width) ||
+                    response.height != static_cast<uint32_t>(in_descriptor.height) ||
+                    response.stride == 0 || response.size == 0 || response.handle == 0) {
+                    close(outFd);
+                    destroyHostColorBuffer(response.handle);
+                    return serviceError(AllocationError::NO_RESOURCES);
+                }
+                const uint32_t hostBpp = bytesPerHostAhbFormat(response.ahbFormat);
+                if (hostBpp == 0 || response.ahbFormat != ahbFormat ||
+                    response.stride < response.width * hostBpp ||
+                    response.stride % hostBpp != 0 ||
+                    static_cast<uint64_t>(response.stride) * response.height > response.size) {
+                    close(outFd);
+                    destroyHostColorBuffer(response.handle);
+                    return serviceError(AllocationError::NO_RESOURCES);
+                }
+                bufferFd = outFd;
+                hostHandle = response.handle;
+                resolvedFormat = response.ahbFormat;
+                fourcc = response.drmFourcc;
+                strideBytes = response.stride;
+                offset = response.offset;
+                allocationSize = response.size;
+                planeSize = strideBytes * response.height;
+                modifier = response.modifier;
+            } else {
+                bufferFd = memfd_create("andlink-gfx-buf", MFD_CLOEXEC);
+                if (bufferFd < 0) return serviceError(AllocationError::NO_RESOURCES);
+                if (ftruncate(bufferFd, static_cast<off_t>(fallbackDataSize)) != 0) {
+                    close(bufferFd);
+                    return serviceError(AllocationError::NO_RESOURCES);
+                }
+                resolvedFormat = static_cast<uint32_t>(in_descriptor.format);
+                fourcc = makeFourcc(in_descriptor.format);
+                strideBytes = fallbackStrideBytes;
+                offset = 0;
+                allocationSize = fallbackAllocationSize;
+                reservedOffset = fallbackAllocationSize;
+                reservedSizeValue = reservedSize;
+                planeSize = fallbackPlaneSize;
+                modifier = 0;
+            }
+
+            const uint32_t strideElements =
+                    static_cast<uint32_t>(strideBytes / static_cast<uint64_t>(bpp));
+            metaFd = makeMetadataFd(
+                    in_descriptor.width, in_descriptor.height, static_cast<uint32_t>(strideBytes),
+                    resolvedFormat, fourcc, modifier, offset, allocationSize, reservedOffset,
+                    reservedSizeValue, bufferId, strideElements, planeSize);
+            if (metaFd < 0) {
+                close(bufferFd);
+                destroyHostColorBuffer(hostHandle);
+                return serviceError(AllocationError::NO_RESOURCES);
+            }
+
+            int32_t ints[kCbNumInts] = {};
+            fillCbHandleInts(ints, hostHandle, usage, offset, resolvedFormat, fourcc,
+                             static_cast<uint32_t>(allocationSize),
+                             static_cast<uint32_t>(allocationSize),
+                             static_cast<uint32_t>(strideBytes));
+
+            _aidl_return->stride = strideElements;
             NativeHandle handle;
-            handle.fds.emplace_back(fd);
-            handle.ints.assign(ints, ints + kHandleNumInts);
+            handle.fds.emplace_back(bufferFd);
+            handle.fds.emplace_back(metaFd);
+            handle.ints.assign(ints, ints + kCbNumInts);
             _aidl_return->buffers.push_back(std::move(handle));
         }
         return ndk::ScopedAStatus::ok();

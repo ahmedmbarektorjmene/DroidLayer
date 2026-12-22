@@ -1,6 +1,7 @@
 // Stable-C AIMapperV5 implementation ("mapper.andlink.so") backing the
-// host-backed allocator's memfd buffers. Uses real shared mappings and
-// propagated metadata slots stored in each buffer's trailing metadata page.
+// host-backed allocator's gfxstream cb_handle_t buffers. The primary fd is a
+// host-exported dma-buf; the optional second fd carries the shared metadata
+// page and cross-process import refcount.
 #include "common.h"
 #include "native_handle_aidl.h"
 
@@ -34,19 +35,16 @@ constexpr const char* kStandardMetadataName =
 constexpr int64_t kMaxStandardMetadataType = 24;
 
 struct ImportedBuffer {
-    int fd = -1;
-    uint8_t* mapping = nullptr;
-    size_t mappingSize = 0;
+    int bufferFd = -1;
+    int metadataFd = -1;
+    uint8_t* bufferMapping = nullptr;
+    size_t bufferMappingSize = 0;
+    SharedMetadataPage* metadata = nullptr;
     bool locked = false;
-    std::array<int32_t, kHandleNumInts> ints{};
 };
 
 std::mutex gMutex;
 std::map<const native_handle_t*, ImportedBuffer> gBuffers;
-
-std::string slotMetadataName() {
-    return kStandardMetadataName;
-}
 
 bool isMutableStandardType(int64_t type) {
     switch (static_cast<StandardMetadataType>(type)) {
@@ -65,43 +63,25 @@ bool isMutableStandardType(int64_t type) {
 }
 
 bool validateRawHandle(const native_handle_t* handle) {
-    if (!handle || handle->numFds != static_cast<int>(kHandleNumFds) ||
-        handle->numInts < static_cast<int>(kHandleNumInts) || handle->data[0] < 0) {
-        return false;
-    }
-    const int32_t* ints = handle->data + handle->numFds;
-    if (ints[INT_MAGIC] != kHandleMagic || ints[INT_VERSION] != kHandleVersion) return false;
-    if (ints[INT_WIDTH] <= 0 || ints[INT_HEIGHT] <= 0 || ints[INT_LAYER_COUNT] <= 0) return false;
-    if (ints[INT_STRIDE_BYTES] <= 0 || ints[INT_STRIDE_ELEMENTS] <= 0) return false;
-    if (ints[INT_METADATA_SIZE] != static_cast<int32_t>(kMetadataPageSize)) return false;
-    const uint64_t metadataOffset = getU64(ints, INT_METADATA_OFFSET_LO, INT_METADATA_OFFSET_HI);
-    const uint64_t allocationSize = getU64(ints, INT_ALLOCATION_SIZE_LO, INT_ALLOCATION_SIZE_HI);
-    if (metadataOffset < allocationSize) return false;
-    if (metadataOffset > static_cast<uint64_t>(std::numeric_limits<off_t>::max()) -
-                                 kMetadataPageSize) {
-        return false;
-    }
+    if (!isCbHandleValid(handle)) return false;
+    if (handle->numFds != kCbNumFds || handle->numInts != kCbNumInts) return false;
+    if (handle->data[0] < 0 || handle->data[1] < 0) return false;
+    if (cbStride(handle) == 0 || cbBufferSize(handle) == 0) return false;
     return true;
 }
 
-bool ensureMapped(ImportedBuffer& buf) {
-    if (buf.mapping) return true;
-    struct stat st {};
-    if (fstat(buf.fd, &st) != 0 || st.st_size < 0) return false;
-    const uint64_t metadataOffset = getU64(buf.ints.data(), INT_METADATA_OFFSET_LO,
-                                           INT_METADATA_OFFSET_HI);
-    const uint64_t required = metadataOffset + kMetadataPageSize;
-    if (static_cast<uint64_t>(st.st_size) < required) return false;
-    void* map = mmap(nullptr, static_cast<size_t>(st.st_size), PROT_READ | PROT_WRITE, MAP_SHARED,
-                     buf.fd, 0);
-    if (map == MAP_FAILED) return false;
-    auto* page = reinterpret_cast<SharedMetadataPage*>(static_cast<uint8_t*>(map) + metadataOffset);
-    if (page->magic != kMetadataPageMagic || page->version != kMetadataPageVersion) {
-        munmap(map, static_cast<size_t>(st.st_size));
+bool ensureBufferMapped(ImportedBuffer& buf, buffer_handle_t handle) {
+    if (buf.bufferMapping) return true;
+    const uint64_t offset = cbMmapedOffset(handle);
+    const uint64_t size = cbBufferSize(handle);
+    if (size == 0 || offset > static_cast<uint64_t>(std::numeric_limits<size_t>::max()) - size) {
         return false;
     }
-    buf.mapping = static_cast<uint8_t*>(map);
-    buf.mappingSize = static_cast<size_t>(st.st_size);
+    const size_t total = static_cast<size_t>(offset + size);
+    void* map = mmap(nullptr, total, PROT_READ | PROT_WRITE, MAP_SHARED, buf.bufferFd, 0);
+    if (map == MAP_FAILED) return false;
+    buf.bufferMapping = static_cast<uint8_t*>(map);
+    buf.bufferMappingSize = total;
     return true;
 }
 
@@ -111,38 +91,64 @@ ImportedBuffer* findBuffer(buffer_handle_t buffer) {
     return &it->second;
 }
 
+void destroyHostColorBuffer(uint32_t handle) {
+    if (handle == 0) return;
+    AllocatorRequestHandle request;
+    request.op = kAllocOpDestroy;
+    request.handle = handle;
+    AllocatorResponse response;
+    (void)allocatorRequest(&request, sizeof(request), &response, nullptr);
+}
+
 AIMapper_Error importBufferImpl(const native_handle_t* handle,
                                 buffer_handle_t* outBufferHandle) {
     if (!outBufferHandle) return AIMAPPER_ERROR_BAD_VALUE;
     *outBufferHandle = nullptr;
     if (!validateRawHandle(handle)) return AIMAPPER_ERROR_BAD_BUFFER;
-    int dupFd = fcntl(handle->data[0], F_DUPFD_CLOEXEC, 0);
-    if (dupFd < 0) return AIMAPPER_ERROR_NO_RESOURCES;
-    struct stat st {};
-    if (fstat(dupFd, &st) != 0 || st.st_size < 0) {
-        close(dupFd);
-        return AIMAPPER_ERROR_BAD_BUFFER;
-    }
-    const int32_t* rawInts = handle->data + handle->numFds;
-    const uint64_t metadataOffset = getU64(rawInts, INT_METADATA_OFFSET_LO, INT_METADATA_OFFSET_HI);
-    if (static_cast<uint64_t>(st.st_size) < metadataOffset + kMetadataPageSize) {
-        close(dupFd);
-        return AIMAPPER_ERROR_BAD_BUFFER;
-    }
-    native_handle_t* out = native_handle_create(static_cast<int>(kHandleNumFds),
-                                                static_cast<int>(kHandleNumInts));
-    if (!out) {
-        close(dupFd);
+
+    int dupBufferFd = fcntl(handle->data[0], F_DUPFD_CLOEXEC, 0);
+    if (dupBufferFd < 0) return AIMAPPER_ERROR_NO_RESOURCES;
+    int dupMetadataFd = fcntl(handle->data[1], F_DUPFD_CLOEXEC, 0);
+    if (dupMetadataFd < 0) {
+        close(dupBufferFd);
         return AIMAPPER_ERROR_NO_RESOURCES;
     }
-    out->data[0] = dupFd;
-    int32_t* outInts = out->data + out->numFds;
-    memcpy(outInts, rawInts, kHandleNumInts * sizeof(int32_t));
+
+    void* metadataMap = mmap(nullptr, kMetadataPageSize, PROT_READ | PROT_WRITE, MAP_SHARED,
+                             dupMetadataFd, 0);
+    if (metadataMap == MAP_FAILED) {
+        close(dupMetadataFd);
+        close(dupBufferFd);
+        return AIMAPPER_ERROR_BAD_BUFFER;
+    }
+    auto* page = static_cast<SharedMetadataPage*>(metadataMap);
+    if (page->magic != kMetadataPageMagic || page->version != kMetadataPageVersion ||
+        page->width == 0 || page->height == 0 || page->stride == 0) {
+        munmap(metadataMap, kMetadataPageSize);
+        close(dupMetadataFd);
+        close(dupBufferFd);
+        return AIMAPPER_ERROR_BAD_BUFFER;
+    }
+
+    native_handle_t* out = native_handle_create(kCbNumFds, kCbNumInts);
+    if (!out) {
+        munmap(metadataMap, kMetadataPageSize);
+        close(dupMetadataFd);
+        close(dupBufferFd);
+        return AIMAPPER_ERROR_NO_RESOURCES;
+    }
+    out->data[0] = dupBufferFd;
+    out->data[1] = dupMetadataFd;
+    std::memcpy(out->data + out->numFds, handle->data + handle->numFds,
+                kCbNumInts * sizeof(int32_t));
+
+    __atomic_add_fetch(&page->importRefCount, 1, __ATOMIC_ACQ_REL);
     {
         std::lock_guard<std::mutex> lock(gMutex);
         ImportedBuffer entry;
-        entry.fd = dupFd;
-        memcpy(entry.ints.data(), outInts, kHandleNumInts * sizeof(int32_t));
+        entry.bufferFd = dupBufferFd;
+        entry.metadataFd = dupMetadataFd;
+        entry.metadata = page;
         gBuffers.emplace(out, entry);
     }
     *outBufferHandle = out;
@@ -150,13 +156,26 @@ AIMapper_Error importBufferImpl(const native_handle_t* handle,
 }
 
 AIMapper_Error freeBufferImpl(buffer_handle_t buffer) {
-    std::lock_guard<std::mutex> lock(gMutex);
-    auto it = gBuffers.find(buffer);
-    if (it == gBuffers.end()) return AIMAPPER_ERROR_BAD_BUFFER;
-    if (it->second.mapping) {
-        munmap(it->second.mapping, it->second.mappingSize);
+    uint32_t hostHandle = 0;
+    bool shouldDestroy = false;
+    {
+        std::lock_guard<std::mutex> lock(gMutex);
+        auto it = gBuffers.find(buffer);
+        if (it == gBuffers.end()) return AIMAPPER_ERROR_BAD_BUFFER;
+        ImportedBuffer& entry = it->second;
+        hostHandle = cbHostHandle(buffer);
+        if (entry.bufferMapping) {
+            munmap(entry.bufferMapping, entry.bufferMappingSize);
+        }
+        if (entry.metadata) {
+            const uint32_t remaining =
+                    __atomic_sub_fetch(&entry.metadata->importRefCount, 1, __ATOMIC_ACQ_REL);
+            shouldDestroy = remaining == 0;
+            munmap(entry.metadata, kMetadataPageSize);
+        }
+        gBuffers.erase(it);
     }
-    gBuffers.erase(it);
+    if (shouldDestroy) destroyHostColorBuffer(hostHandle);
     native_handle_t* mutableHandle = const_cast<native_handle_t*>(buffer);
     native_handle_close(mutableHandle);
     native_handle_delete(mutableHandle);
@@ -168,8 +187,8 @@ AIMapper_Error getTransportSizeImpl(buffer_handle_t buffer, uint32_t* outNumFds,
     if (!outNumFds || !outNumInts) return AIMAPPER_ERROR_BAD_VALUE;
     std::lock_guard<std::mutex> lock(gMutex);
     if (!findBuffer(buffer)) return AIMAPPER_ERROR_BAD_BUFFER;
-    *outNumFds = static_cast<uint32_t>(kHandleNumFds);
-    *outNumInts = static_cast<uint32_t>(kHandleNumInts);
+    *outNumFds = kCbNumFds;
+    *outNumInts = kCbNumInts;
     return AIMAPPER_ERROR_NONE;
 }
 
@@ -182,21 +201,23 @@ AIMapper_Error lockImpl(buffer_handle_t buffer, uint64_t cpuUsage, ARect accessR
     std::lock_guard<std::mutex> lock(gMutex);
     ImportedBuffer* buf = findBuffer(buffer);
     if (!buf) return AIMAPPER_ERROR_BAD_BUFFER;
-    if (!ensureMapped(*buf)) return AIMAPPER_ERROR_BAD_BUFFER;
-    const int32_t width = buf->ints[INT_WIDTH];
-    const int32_t height = buf->ints[INT_HEIGHT];
+    if (!ensureBufferMapped(*buf, buffer)) return AIMAPPER_ERROR_BAD_BUFFER;
+    const uint32_t width = buf->metadata->width;
+    const uint32_t height = buf->metadata->height;
     const bool fullRegion = accessRegion.left == 0 && accessRegion.top == 0 &&
                             accessRegion.right == 0 && accessRegion.bottom == 0;
     if (!fullRegion) {
-        if (accessRegion.left < 0 || accessRegion.top < 0 || accessRegion.right <= accessRegion.left ||
-            accessRegion.bottom <= accessRegion.top || accessRegion.right > width ||
-            accessRegion.bottom > height) {
+        if (accessRegion.left < 0 || accessRegion.top < 0 ||
+            accessRegion.right <= accessRegion.left ||
+            accessRegion.bottom <= accessRegion.top ||
+            accessRegion.right > static_cast<int32_t>(width) ||
+            accessRegion.bottom > static_cast<int32_t>(height)) {
             return AIMAPPER_ERROR_BAD_VALUE;
         }
     }
-    const uint64_t dataOffset = getU64(buf->ints.data(), INT_DATA_OFFSET_LO, INT_DATA_OFFSET_HI);
-    if (dataOffset > buf->mappingSize) return AIMAPPER_ERROR_BAD_BUFFER;
-    *outData = buf->mapping + dataOffset;
+    const uint64_t offset = cbMmapedOffset(buffer);
+    if (offset > buf->bufferMappingSize) return AIMAPPER_ERROR_BAD_BUFFER;
+    *outData = buf->bufferMapping + offset;
     buf->locked = true;
     return AIMAPPER_ERROR_NONE;
 }
@@ -234,18 +255,14 @@ int32_t getStandardMetadataImpl(buffer_handle_t buffer, int64_t standardMetadata
     }
     std::lock_guard<std::mutex> lock(gMutex);
     ImportedBuffer* buf = findBuffer(buffer);
-    if (!buf) return -AIMAPPER_ERROR_BAD_BUFFER;
-    if (!ensureMapped(*buf)) return -AIMAPPER_ERROR_BAD_BUFFER;
-    const uint64_t metadataOffset = getU64(buf->ints.data(), INT_METADATA_OFFSET_LO,
-                                           INT_METADATA_OFFSET_HI);
-    const auto* page =
-            reinterpret_cast<const SharedMetadataPage*>(buf->mapping + metadataOffset);
+    if (!buf || !buf->metadata) return -AIMAPPER_ERROR_BAD_BUFFER;
+    const auto* page = buf->metadata;
     const size_t slot = static_cast<size_t>(standardMetadataType);
     const uint32_t len = page->slotLength[slot];
     if (len == 0) return 0;
     if (len > kMetadataSlotSize) return -AIMAPPER_ERROR_BAD_VALUE;
     if (!destBuffer || destBufferSize < len) return static_cast<int32_t>(len);
-    const uint8_t* src = buf->mapping + metadataOffset + kMetadataSlotsOffset +
+    const uint8_t* src = reinterpret_cast<const uint8_t*>(page) + kMetadataSlotsOffset +
                          slot * kMetadataSlotSize;
     memcpy(destBuffer, src, len);
     return static_cast<int32_t>(len);
@@ -276,15 +293,14 @@ AIMapper_Error setStandardMetadataImpl(buffer_handle_t buffer, int64_t standardM
 
     std::lock_guard<std::mutex> lock(gMutex);
     ImportedBuffer* buf = findBuffer(buffer);
-    if (!buf) return AIMAPPER_ERROR_BAD_BUFFER;
-    if (!ensureMapped(*buf)) return AIMAPPER_ERROR_BAD_BUFFER;
-    const uint64_t metadataOffset = getU64(buf->ints.data(), INT_METADATA_OFFSET_LO,
-                                           INT_METADATA_OFFSET_HI);
-    auto* page = reinterpret_cast<SharedMetadataPage*>(buf->mapping + metadataOffset);
+    if (!buf || !buf->metadata) return AIMAPPER_ERROR_BAD_BUFFER;
+    auto* page = buf->metadata;
     const size_t slot = static_cast<size_t>(standardMetadataType);
-    uint8_t* dest = buf->mapping + metadataOffset + kMetadataSlotsOffset + slot * kMetadataSlotSize;
+    uint8_t* dest = reinterpret_cast<uint8_t*>(page) + kMetadataSlotsOffset +
+                    slot * kMetadataSlotSize;
     if (metadataSize > 0) memcpy(dest, metadata, metadataSize);
-    page->slotLength[slot] = static_cast<uint32_t>(metadataSize);
+    __atomic_store_n(&page->slotLength[slot], static_cast<uint32_t>(metadataSize),
+                     __ATOMIC_RELEASE);
     return AIMAPPER_ERROR_NONE;
 }
 
@@ -325,17 +341,13 @@ AIMapper_Error dumpBufferImpl(buffer_handle_t buffer,
     if (!dumpBufferCallback) return AIMAPPER_ERROR_BAD_VALUE;
     std::lock_guard<std::mutex> lock(gMutex);
     ImportedBuffer* buf = findBuffer(buffer);
-    if (!buf) return AIMAPPER_ERROR_BAD_BUFFER;
-    if (!ensureMapped(*buf)) return AIMAPPER_ERROR_BAD_BUFFER;
-    const uint64_t metadataOffset = getU64(buf->ints.data(), INT_METADATA_OFFSET_LO,
-                                           INT_METADATA_OFFSET_HI);
-    const auto* page =
-            reinterpret_cast<const SharedMetadataPage*>(buf->mapping + metadataOffset);
+    if (!buf || !buf->metadata) return AIMAPPER_ERROR_BAD_BUFFER;
+    const auto* page = buf->metadata;
     for (size_t type = 1; type <= static_cast<size_t>(kMaxStandardMetadataType); type++) {
         const uint32_t len = page->slotLength[type];
         if (len == 0 || len > kMetadataSlotSize) continue;
-        const uint8_t* data =
-                buf->mapping + metadataOffset + kMetadataSlotsOffset + type * kMetadataSlotSize;
+        const uint8_t* data = reinterpret_cast<const uint8_t*>(page) + kMetadataSlotsOffset +
+                              type * kMetadataSlotSize;
         AIMapper_MetadataType mt{kStandardMetadataName, static_cast<int64_t>(type)};
         dumpBufferCallback(context, mt, data, len);
     }
@@ -370,16 +382,17 @@ AIMapper_Error getReservedRegionImpl(buffer_handle_t buffer, void** outReservedR
     *outReservedSize = 0;
     std::lock_guard<std::mutex> lock(gMutex);
     ImportedBuffer* buf = findBuffer(buffer);
-    if (!buf) return AIMAPPER_ERROR_BAD_BUFFER;
-    if (!ensureMapped(*buf)) return AIMAPPER_ERROR_BAD_BUFFER;
-    const uint64_t reservedOffset = getU64(buf->ints.data(), INT_RESERVED_OFFSET_LO,
-                                           INT_RESERVED_OFFSET_HI);
-    const uint64_t reservedSize = getU64(buf->ints.data(), INT_RESERVED_SIZE_LO,
-                                         INT_RESERVED_SIZE_HI);
-    if (reservedOffset > buf->mappingSize || reservedSize > buf->mappingSize - reservedOffset) {
+    if (!buf || !buf->metadata) return AIMAPPER_ERROR_BAD_BUFFER;
+    if (!ensureBufferMapped(*buf, buffer)) return AIMAPPER_ERROR_BAD_BUFFER;
+    const uint64_t offset = cbMmapedOffset(buffer);
+    const uint64_t reservedOffset = buf->metadata->reservedOffset;
+    const uint64_t reservedSize = buf->metadata->reservedSize;
+    if (offset > buf->bufferMappingSize ||
+        reservedOffset > buf->bufferMappingSize - offset ||
+        reservedSize > buf->bufferMappingSize - offset - reservedOffset) {
         return AIMAPPER_ERROR_BAD_BUFFER;
     }
-    *outReservedRegion = buf->mapping + reservedOffset;
+    *outReservedRegion = buf->bufferMapping + offset + reservedOffset;
     *outReservedSize = reservedSize;
     return AIMAPPER_ERROR_NONE;
 }
