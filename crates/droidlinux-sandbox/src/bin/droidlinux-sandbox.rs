@@ -1,11 +1,11 @@
 use std::io::Read;
 use std::process::exit;
 
-use andlink_sandbox::session::run_session;
-use andlink_sandbox::SandboxSpec;
+use droidlinux_sandbox::session::run_session;
+use droidlinux_sandbox::SandboxSpec;
 
 fn usage() -> ! {
-    eprintln!("usage: andlink-sandbox session --spec <FILE|-> --control-fd <FD>");
+    eprintln!("usage: droidlinux-sandbox session --spec <FILE|-> --control-fd <FD>");
     exit(2);
 }
 
@@ -57,13 +57,13 @@ fn main() {
         })
     };
     if let Err(e) = read_result {
-        eprintln!("andlink-sandbox: read spec: {e}");
+        eprintln!("droidlinux-sandbox: read spec: {e}");
         exit(125);
     }
     let spec: SandboxSpec = match serde_json::from_str(&raw) {
         Ok(s) => s,
         Err(e) => {
-            eprintln!("andlink-sandbox: parse spec: {e}");
+            eprintln!("droidlinux-sandbox: parse spec: {e}");
             exit(125);
         }
     };

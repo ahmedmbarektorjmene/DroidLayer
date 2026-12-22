@@ -1,20 +1,20 @@
 [package]
-name = "andlinkd"
+name = "droidlinuxd"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 
 [[bin]]
-name = "andlinkd"
+name = "droidlinuxd"
 path = "src/main.rs"
 
 [[bin]]
-name = "andlink-presenter"
+name = "droidlinux-presenter"
 path = "src/presenter.rs"
 
 [dependencies]
-andlink-runtime = { path = "../andlink-runtime" }
-andlink-sandbox = { path = "../andlink-sandbox" }
+droidlinux-runtime = { path = "../droidlinux-runtime" }
+droidlinux-sandbox = { path = "../droidlinux-sandbox" }
 libc = "0.2"
 serde_json = "1"
 wayland-client = "0.31"

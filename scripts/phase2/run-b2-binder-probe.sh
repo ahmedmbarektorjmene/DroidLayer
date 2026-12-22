@@ -36,7 +36,7 @@ clean_workdir() {
 
 cleanup() {
   if [ -n "$DAEMON_PID" ] && kill -0 "$DAEMON_PID" 2>/dev/null; then
-    "$ROOT/target/debug/andlink" --config "$WORK/config.toml" shutdown >/dev/null 2>&1 || true
+    "$ROOT/target/debug/droidlinux" --config "$WORK/config.toml" shutdown >/dev/null 2>&1 || true
     wait "$DAEMON_PID" 2>/dev/null || true
   fi
 }
@@ -146,7 +146,7 @@ DAEMON_PID=$!
 # Wait for all probe clients to finish (they bound their own waits; this gives
 # the death probe its 3s live window plus a margin).
 for _ in $(seq 1 100); do
-  out="$("$ROOT/target/debug/andlink" --config "$CFG" status 2>/dev/null || true)"
+  out="$("$ROOT/target/debug/droidlinux" --config "$CFG" status 2>/dev/null || true)"
   if printf '%s\n' "$out" | grep -q 'task system-client: state=exited' && \
      printf '%s\n' "$out" | grep -q 'task root-client: state=exited' && \
      printf '%s\n' "$out" | grep -q 'task concurrency-client: state=exited' && \
@@ -160,8 +160,8 @@ for _ in $(seq 1 100); do
 done
 
 echo "== status =="
-"$ROOT/target/debug/andlink" --config "$CFG" status
-"$ROOT/target/debug/andlink" --config "$CFG" shutdown >/dev/null 2>&1 || true
+"$ROOT/target/debug/droidlinux" --config "$CFG" status
+"$ROOT/target/debug/droidlinux" --config "$CFG" shutdown >/dev/null 2>&1 || true
 wait "$DAEMON_PID" || true
 DAEMON_PID=""
 

@@ -2,7 +2,7 @@
 //!
 //! Each installed package with a launcher activity gets one managed XDG
 //! desktop entry under $XDG_DATA_HOME/applications (or ~/.local/share/
-//! applications). The entry launches the app through the `andlink` CLI and is
+//! applications). The entry launches the app through the `droidlinux` CLI and is
 //! rewritten on package update and removed on package uninstall.
 
 use crate::apk::ApkInfo;
@@ -13,7 +13,7 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 const FALLBACK_ICON: &str = "application-x-executable";
-const ENTRY_PREFIX: &str = "andlink-";
+const ENTRY_PREFIX: &str = "droidlinux-";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ShortcutOutcome {
@@ -210,7 +210,7 @@ fn build_exec(
         .join(" ")
 }
 
-/// Resolve the `andlink` CLI executable installed next to `andlinkd`, falling
+/// Resolve the `droidlinux` CLI executable installed next to `andlinkd`, falling
 /// back to PATH. The daemon must not point desktop shortcuts at itself.
 pub fn resolve_cli_executable(daemon_exe: &Path) -> Result<PathBuf, String> {
     let mut candidates = Vec::new();
@@ -218,11 +218,11 @@ pub fn resolve_cli_executable(daemon_exe: &Path) -> Result<PathBuf, String> {
         candidates.push(PathBuf::from(env_bin));
     }
     if let Some(dir) = daemon_exe.parent() {
-        candidates.push(dir.join("andlink"));
+        candidates.push(dir.join("droidlinux"));
     }
     if let Some(path) = env::var_os("PATH") {
         for dir in env::split_paths(&path) {
-            candidates.push(dir.join("andlink"));
+            candidates.push(dir.join("droidlinux"));
         }
     }
     for candidate in candidates {
@@ -234,7 +234,7 @@ pub fn resolve_cli_executable(daemon_exe: &Path) -> Result<PathBuf, String> {
                 .map_err(|e| format!("resolve {}: {e}", candidate.display()));
         }
     }
-    Err("cannot find the andlink CLI executable next to andlinkd or in PATH".into())
+    Err("cannot find the droidlinux CLI executable next to andlinkd or in PATH".into())
 }
 
 pub fn render_entry(
@@ -294,7 +294,7 @@ fn write_bytes_atomic(path: &Path, content: &[u8]) -> Result<(), String> {
         ".{}.tmp.{}",
         path.file_name()
             .and_then(|n| n.to_str())
-            .unwrap_or("andlink.tmp"),
+            .unwrap_or("droidlinux.tmp"),
         std::process::id()
     );
     let tmp = dir.join(tmp_name);
@@ -557,7 +557,7 @@ mod tests {
         let n = SEQ.fetch_add(1, Ordering::Relaxed);
         DesktopPaths {
             data_home: env::temp_dir()
-                .join(format!("andlink-desktop-test-{}-{n}", std::process::id())),
+                .join(format!("droidlinux-desktop-test-{}-{n}", std::process::id())),
         }
     }
 
@@ -593,34 +593,34 @@ mod tests {
         let entry = render_entry(
             &info,
             Path::new("/home/user/My Config/config.toml"),
-            Path::new("/opt/andlink/bin/andlink"),
+            Path::new("/opt/droidlinux/bin/droidlinux"),
             None,
         )
         .unwrap();
         assert!(entry.contains("Name=Example App\n"));
-        assert!(entry.contains("Exec=/opt/andlink/bin/andlink --config \"/home/user/My Config/config.toml\" launch com.example.app com.example.app.MainActivity\n"));
+        assert!(entry.contains("Exec=/opt/droidlinux/bin/droidlinux --config \"/home/user/My Config/config.toml\" launch com.example.app com.example.app.MainActivity\n"));
         assert!(entry.contains("X-Andlink-Package=com.example.app\n"));
         assert!(entry.contains("Icon=application-x-executable\n"));
         assert!(entry.contains("X-Andlink-Activity=com.example.app.MainActivity\n"));
         let with_icon = render_entry(
             &info,
             Path::new("/tmp/config.toml"),
-            Path::new("/opt/andlink/bin/andlink"),
-            Some(Path::new("/home/user/.local/share/icons/andlink-app.png")),
+            Path::new("/opt/droidlinux/bin/droidlinux"),
+            Some(Path::new("/home/user/.local/share/icons/droidlinux-app.png")),
         )
         .unwrap();
-        assert!(with_icon.contains("Icon=/home/user/.local/share/icons/andlink-app.png\n"));
+        assert!(with_icon.contains("Icon=/home/user/.local/share/icons/droidlinux-app.png\n"));
 
         let default_config = crate::config::default_config_path();
         let default_entry = render_entry(
             &info,
             &default_config,
-            Path::new("/opt/andlink/bin/andlink"),
+            Path::new("/opt/droidlinux/bin/droidlinux"),
             None,
         )
         .unwrap();
         assert!(default_entry.contains(
-            "Exec=/opt/andlink/bin/andlink launch com.example.app com.example.app.MainActivity\n"
+            "Exec=/opt/droidlinux/bin/droidlinux launch com.example.app com.example.app.MainActivity\n"
         ));
         assert!(!default_entry.contains("--config"));
     }
@@ -628,8 +628,8 @@ mod tests {
     #[test]
     fn add_update_unchanged_remove_lifecycle() {
         let paths = temp_paths();
-        let config = Path::new("/tmp/andlink/config.toml");
-        let exe = Path::new("/usr/local/bin/andlink");
+        let config = Path::new("/tmp/droidlinux/config.toml");
+        let exe = Path::new("/usr/local/bin/droidlinux");
         let mut info = sample_info();
 
         let added = sync_installed_app_at(&paths, &info, config, exe).unwrap();
@@ -662,8 +662,8 @@ mod tests {
     #[test]
     fn removes_stale_shortcut_when_launcher_activity_is_gone() {
         let paths = temp_paths();
-        let config = Path::new("/tmp/andlink/config.toml");
-        let exe = Path::new("/usr/local/bin/andlink");
+        let config = Path::new("/tmp/droidlinux/config.toml");
+        let exe = Path::new("/usr/local/bin/droidlinux");
         let mut info = sample_info();
         assert!(matches!(
             sync_installed_app_at(&paths, &info, config, exe).unwrap(),
@@ -691,8 +691,8 @@ mod tests {
             zw.write_all(png).unwrap();
             zw.finish().unwrap();
         }
-        let config = Path::new("/tmp/andlink/config.toml");
-        let exe = Path::new("/usr/local/bin/andlink");
+        let config = Path::new("/tmp/droidlinux/config.toml");
+        let exe = Path::new("/usr/local/bin/droidlinux");
         let mut info = sample_info();
         info.path = apk.display().to_string();
         info.application_icon = Some("res/icon.png".into());

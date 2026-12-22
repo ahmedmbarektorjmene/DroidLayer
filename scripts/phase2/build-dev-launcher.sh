@@ -12,7 +12,7 @@ trap 'rm -rf "$TMP"' EXIT
 mkdir -p "$TMP/classes" "$TMP/dex" "$OUT/system/framework"
 javac --release 8 -d "$TMP/classes" "$SRC"
 "$D8" --lib "$W/android-37.0/lib/d8.jar" --min-api 26 --output "$TMP/dex" \
-  "$TMP"/classes/andlink/dev/*.class
-rm -f "$OUT/system/framework/andlink-launcher.jar"
-(cd "$TMP/dex" && zip -q -j "$OUT/system/framework/andlink-launcher.jar" classes.dex)
-echo "build-dev-launcher: staged $OUT/system/framework/andlink-launcher.jar"
+  "$TMP"/classes/droidlinux/dev/*.class
+rm -f "$OUT/system/framework/droidlinux-launcher.jar"
+(cd "$TMP/dex" && zip -q -j "$OUT/system/framework/droidlinux-launcher.jar" classes.dex)
+echo "build-dev-launcher: staged $OUT/system/framework/droidlinux-launcher.jar"

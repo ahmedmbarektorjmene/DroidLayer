@@ -1,4 +1,4 @@
-// Shared layout contract between the host-backed andlink graphics allocator
+// Shared layout contract between the host-backed droidlinux graphics allocator
 // and mapper.
 //
 // Buffers are produced by the host gfxstream/kumquat GPU daemon and exported
@@ -21,7 +21,7 @@
 #include <cstring>
 #include <string>
 
-namespace andlink::graphics {
+namespace droidlinux::graphics {
 
 constexpr const char* kDefaultAllocatorSocketPath = "/tmp/kumquat-alloc-0";
 constexpr const char* kAllocatorSocketEnv = "ANDLINK_GFX_ALLOC_SOCKET";
@@ -337,4 +337,4 @@ inline void fillCbHandleInts(int32_t* ints, uint32_t hostHandle, uint64_t usage,
     std::memcpy(ints, data + kCbNumFds * sizeof(int32_t), kCbNumInts * sizeof(int32_t));
 }
 
-}  // namespace andlink::graphics
+}  // namespace droidlinux::graphics

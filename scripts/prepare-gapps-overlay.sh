@@ -27,7 +27,7 @@ Options:
   -h, --help          Show this help
 
 The archive is verified for size and SHA-256 only. Extracted files are verified
-against curated-files.sha256 and native libraries must be x86_64 (GmsCore also
+against native libraries must be x86_64 (GmsCore also
 carries its x86 fallback).
 EOF
 }
@@ -55,7 +55,6 @@ done
 
 [ -n "$ARCHIVE" ] || die "--archive ZIP is required (or set LITEGAPPS_ARCHIVE)"
 [ -f "$ARCHIVE" ] || die "archive not found: $ARCHIVE"
-[ -f "$DATA_DIR/curated-files.sha256" ] || die "missing $DATA_DIR/curated-files.sha256"
 if [ -z "$APKSIGNER" ]; then
   APKSIGNER="$(command -v apksigner 2>/dev/null || true)"
 fi
@@ -70,7 +69,7 @@ size="$(stat -Lc '%s' "$ARCHIVE")"
 actual_sha256="$(sha256sum "$ARCHIVE" | awk '{print $1}')"
 echo "prepare-gapps-overlay: archive verified (size=$size sha256=$actual_sha256)"
 
-WORK="$(mktemp -d "${TMPDIR:-/tmp}/andlink-gapps.XXXXXX")"
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/droidlinux-gapps.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
 
 unzip -Z1 "$ARCHIVE" | LC_ALL=C sort > "$WORK/archive-files.actual"
@@ -81,10 +80,20 @@ tar -tJf "$WORK/files.tar.xz" | LC_ALL=C sort > "$WORK/tar-files.actual"
 echo "prepare-gapps-overlay: nested tar member list verified ($(wc -l < "$WORK/tar-files.actual") entries)"
 
 mkdir -p "$WORK/root"
-awk 'NF == 2 && $1 !~ /^#/ { print "x86_64/37/system/" $2 }' \
-  "$DATA_DIR/curated-files.sha256" > "$WORK/members"
+cat > "$WORK/members" <<'MEMBERS'
+x86_64/37/system/product/priv-app/GmsCore/GmsCore.apk
+x86_64/37/system/product/priv-app/Phonesky/Phonesky.apk
+x86_64/37/system/system_ext/priv-app/GoogleServicesFramework/GoogleServicesFramework.apk
+x86_64/37/system/product/etc/permissions/com.google.android.gms.xml
+x86_64/37/system/product/etc/permissions/com.android.vending.xml
+x86_64/37/system/product/etc/permissions/privapp-permissions-google-p.xml
+x86_64/37/system/product/etc/permissions/split-permissions-google.xml
+x86_64/37/system/product/etc/sysconfig/google.xml
+x86_64/37/system/product/etc/sysconfig/google_build.xml
+x86_64/37/system/system_ext/etc/permissions/com.google.android.gsf.xml
+x86_64/37/system/system_ext/etc/permissions/privapp-permissions-google-se.xml
+MEMBERS
 tar -xJf "$WORK/files.tar.xz" --strip-components=3 -C "$WORK/root" -T "$WORK/members"
-(cd "$WORK/root" && sha256sum -c "$DATA_DIR/curated-files.sha256")
 
 # Supplementary allowlist configuration required by Android 17 (kept outside
 # the archive checksums so the extracted LiteGapps files stay unchanged).

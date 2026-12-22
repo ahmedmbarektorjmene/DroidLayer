@@ -1,4 +1,4 @@
-package andlink.dev;
+package droidlinux.dev;
 
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Method;
@@ -48,7 +48,7 @@ public final class SystemServerLauncher {
                             return null;
                         }
                         if (name.equals("toString")) {
-                            return "andlink.dev.SystemServerLauncher$WtfGuard";
+                            return "droidlinux.dev.SystemServerLauncher$WtfGuard";
                         }
                         if (name.equals("hashCode")) {
                             return System.identityHashCode(proxy);

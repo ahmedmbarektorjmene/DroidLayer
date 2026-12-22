@@ -26,7 +26,7 @@ for tool in aapt2 d8 zipalign apksigner; do
 done
 [ -f "$ANDROID_JAR" ] || { echo "FAIL: missing $ANDROID_JAR" >&2; exit 1; }
 
-PROJECT="$ROOT/tests/apk/andlink-test"
+PROJECT="$ROOT/tests/apk/droidlinux-test"
 WORK="${ANDLINK_TEST_APK_WORK:-$ROOT/.phase2-work/test-apk}"
 OUT_DIR="$WORK/out"
 GEN="$WORK/gen"
@@ -37,7 +37,7 @@ rm -rf "$OUT_DIR" "$GEN" "$CLASSES" "$DEX"
 mkdir -p "$OUT_DIR" "$GEN" "$CLASSES" "$DEX"
 
 {
-  echo "== andlink test APK build =="
+  echo "== droidlinux test APK build =="
   echo "project: $PROJECT"
   echo "build-tools: $BT ($("$BT/aapt2" version))"
   echo "android.jar: $ANDROID_JAR"
@@ -91,15 +91,15 @@ mkdir -p "$OUT_DIR" "$GEN" "$CLASSES" "$DEX"
     --ks "$KEYSTORE" --ks-key-alias andlinktest \
     --ks-pass pass:android --key-pass pass:android \
     --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true \
-    --out "$OUT_DIR/andlink-test.apk" "$OUT_DIR/aligned.apk"
+    --out "$OUT_DIR/droidlinux-test.apk" "$OUT_DIR/aligned.apk"
 
   echo "-- apksigner verify --"
-  "$BT/apksigner" verify --verbose --print-certs "$OUT_DIR/andlink-test.apk"
+  "$BT/apksigner" verify --verbose --print-certs "$OUT_DIR/droidlinux-test.apk"
 
   echo "-- aapt2 dump badging --"
-  "$BT/aapt2" dump badging "$OUT_DIR/andlink-test.apk"
+  "$BT/aapt2" dump badging "$OUT_DIR/droidlinux-test.apk"
 } >"$LOG" 2>&1
 
-cp "$OUT_DIR/andlink-test.apk" "$WORK/andlink-test.apk"
-echo "built $WORK/andlink-test.apk"
+cp "$OUT_DIR/droidlinux-test.apk" "$WORK/droidlinux-test.apk"
+echo "built $WORK/droidlinux-test.apk"
 grep -E "^(Verifies|Verified using|Signer #1 certificate SHA-256 digest|package:|launchable-activity:|native-code:|sdkVersion:|targetSdkVersion:)" "$LOG" || true

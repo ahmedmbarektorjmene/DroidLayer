@@ -314,14 +314,14 @@ fn setup_mounts(
     // Bind the host GPU/allocator Unix sockets into the sandbox. The host
     // keeps /dev/dri, /dev/udmabuf, /dev/dma_heap and /dev/nvidia* outside
     // the sandbox; only these scoped socket endpoints are visible. A staging
-    // copy under /run/andlink-gfx lets app tasks re-bind the sockets into
+    // copy under /run/droidlinux-gfx lets app tasks re-bind the sockets into
     // their private /tmp mount namespace after pivot_root.
     if !spec.graphics_sockets.is_empty() {
-        ensure_target(rootfs, "/run/andlink-gfx", false)?;
+        ensure_target(rootfs, "/run/droidlinux-gfx", false)?;
         for sock in &spec.graphics_sockets {
             if !sock.host_path.exists() {
                 eprintln!(
-                    "andlink-sandbox: graphics socket {} is not present yet",
+                    "droidlinux-sandbox: graphics socket {} is not present yet",
                     sock.host_path.display()
                 );
                 continue;
@@ -332,7 +332,7 @@ fn setup_mounts(
                 .and_then(|n| n.to_str())
                 .ok_or_else(|| format!("invalid graphics socket guest path {}", sock.guest_path))?;
             bind_device(rootfs, &host_str, &sock.guest_path, 0o666)?;
-            let staging = format!("/run/andlink-gfx/{name}");
+            let staging = format!("/run/droidlinux-gfx/{name}");
             bind_device(rootfs, &host_str, &staging, 0o666)?;
         }
     }
@@ -533,7 +533,7 @@ pub fn run_session(spec: SandboxSpec, control_fd: RawFd) -> i32 {
     let spec = match spec.normalize() {
         Ok(s) => s,
         Err(e) => {
-            eprintln!("andlink-sandbox: {e}");
+            eprintln!("droidlinux-sandbox: {e}");
             return 125;
         }
     };
@@ -545,7 +545,7 @@ pub fn run_session(spec: SandboxSpec, control_fd: RawFd) -> i32 {
         .run_dir
         .join(format!("rootfs-{}-{nonce}", std::process::id()));
     if let Err(e) = fs::create_dir_all(&rootfs) {
-        eprintln!("andlink-sandbox: create rootfs {}: {e}", rootfs.display());
+        eprintln!("droidlinux-sandbox: create rootfs {}: {e}", rootfs.display());
         return 125;
     }
     let props = match spec.bundle.property_info.as_ref() {
@@ -566,7 +566,7 @@ pub fn run_session(spec: SandboxSpec, control_fd: RawFd) -> i32 {
             match res {
                 Ok(d) => Some(d),
                 Err(e) => {
-                    eprintln!("andlink-sandbox: {e}");
+                    eprintln!("droidlinux-sandbox: {e}");
                     let _ = fs::remove_dir_all(&rootfs);
                     return 125;
                 }
@@ -578,7 +578,7 @@ pub fn run_session(spec: SandboxSpec, control_fd: RawFd) -> i32 {
     let cgroup = match crate::cgroup::DelegatedCgroup::create() {
         Ok(cg) => Some(cg),
         Err(e) => {
-            eprintln!("andlink-sandbox: warning: {e}; continuing without delegated cgroup");
+            eprintln!("droidlinux-sandbox: warning: {e}; continuing without delegated cgroup");
             None
         }
     };
@@ -591,12 +591,12 @@ pub fn run_session(spec: SandboxSpec, control_fd: RawFd) -> i32 {
     let mut c2p = [0i32; 2];
     if unsafe { libc::pipe(p2c.as_mut_ptr()) } != 0 || unsafe { libc::pipe(c2p.as_mut_ptr()) } != 0
     {
-        eprintln!("andlink-sandbox: pipe: {}", std::io::Error::last_os_error());
+        eprintln!("droidlinux-sandbox: pipe: {}", std::io::Error::last_os_error());
         return 125;
     }
     let pid = unsafe { libc::fork() };
     if pid < 0 {
-        eprintln!("andlink-sandbox: fork: {}", std::io::Error::last_os_error());
+        eprintln!("droidlinux-sandbox: fork: {}", std::io::Error::last_os_error());
         return 125;
     }
     if pid == 0 {
@@ -606,7 +606,7 @@ pub fn run_session(spec: SandboxSpec, control_fd: RawFd) -> i32 {
         }
         set_pdeathsig();
         let fail = |msg: String| -> ! {
-            eprintln!("andlink-sandbox: {msg}");
+            eprintln!("droidlinux-sandbox: {msg}");
             std::process::exit(125);
         };
         if unsafe { libc::unshare(CLONE_NEWUSER) } != 0 {
@@ -676,7 +676,7 @@ pub fn run_session(spec: SandboxSpec, control_fd: RawFd) -> i32 {
         if gpid == 0 {
             set_pdeathsig();
             let fail_b = |msg: String| -> ! {
-                eprintln!("andlink-sandbox: {msg}");
+                eprintln!("droidlinux-sandbox: {msg}");
                 std::process::exit(125);
             };
             let proc_mnt = Path::new("/proc");
@@ -700,7 +700,7 @@ pub fn run_session(spec: SandboxSpec, control_fd: RawFd) -> i32 {
             match run_supervisor(spec, control_fd) {
                 Ok(()) => std::process::exit(0),
                 Err(e) => {
-                    eprintln!("andlink-sandbox: supervisor error: {e}");
+                    eprintln!("droidlinux-sandbox: supervisor error: {e}");
                     std::process::exit(1);
                 }
             }
@@ -737,7 +737,7 @@ pub fn run_session(spec: SandboxSpec, control_fd: RawFd) -> i32 {
         install_maps(pid, &spec, single_uid, single_gid)
     };
     if let Err(e) = map_result {
-        eprintln!("andlink-sandbox: {e}");
+        eprintln!("droidlinux-sandbox: {e}");
         unsafe {
             libc::kill(pid, libc::SIGKILL);
             libc::waitpid(pid, std::ptr::null_mut(), 0);
@@ -746,7 +746,7 @@ pub fn run_session(spec: SandboxSpec, control_fd: RawFd) -> i32 {
     }
     let ack = b"G";
     if unsafe { libc::write(p2c[1], ack.as_ptr() as *const _, 1) } != 1 {
-        eprintln!("andlink-sandbox: failed to ack child");
+        eprintln!("droidlinux-sandbox: failed to ack child");
         return 125;
     }
     unsafe {
@@ -764,7 +764,7 @@ pub fn run_session(spec: SandboxSpec, control_fd: RawFd) -> i32 {
             continue;
         }
         eprintln!(
-            "andlink-sandbox: waitpid: {}",
+            "droidlinux-sandbox: waitpid: {}",
             std::io::Error::last_os_error()
         );
         return 125;
@@ -1703,7 +1703,7 @@ fn spawn_task(
     if pid == 0 {
         set_pdeathsig();
         let fail_child = |msg: &str| -> ! {
-            eprintln!("andlink-sandbox: task {}: {msg}", task.id);
+            eprintln!("droidlinux-sandbox: task {}: {msg}", task.id);
             unsafe { libc::_exit(125) };
         };
         if profile == TaskProfile::App {
@@ -1727,7 +1727,7 @@ fn spawn_task(
                 else {
                     continue;
                 };
-                let src = format!("/run/andlink-gfx/{name}");
+                let src = format!("/run/droidlinux-gfx/{name}");
                 let dst = format!("/tmp/{name}");
                 if !Path::new(&src).exists() {
                     continue;
@@ -1833,7 +1833,7 @@ fn spawn_task(
             libc::execve(c_prog.as_ptr(), argv_ptrs.as_ptr(), env_ptrs.as_ptr());
         }
         let err = std::io::Error::last_os_error();
-        eprintln!("andlink-sandbox: task {} exec failed: {err}", task.id);
+        eprintln!("droidlinux-sandbox: task {} exec failed: {err}", task.id);
         unsafe { libc::_exit(127) };
     }
     for fd in socket_fds.drain(..) {
@@ -1889,7 +1889,7 @@ fn handle_control_request(
                 !(c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '/' | ':' | '@'))
             })
         {
-            eprintln!("[andlink-sandbox] {control}: invalid interface name {service:?}");
+            eprintln!("[droidlinux-sandbox] {control}: invalid interface name {service:?}");
             return;
         }
         match tasks
@@ -1898,7 +1898,7 @@ fn handle_control_request(
         {
             Some(entry) => entry.spec.id.clone(),
             None => {
-                eprintln!("[andlink-sandbox] {control}: unknown interface {service}");
+                eprintln!("[droidlinux-sandbox] {control}: unknown interface {service}");
                 return;
             }
         }
@@ -1908,11 +1908,11 @@ fn handle_control_request(
                 .chars()
                 .any(|c| !(c.is_ascii_alphanumeric() || c == '.' || c == '_' || c == '-'))
         {
-            eprintln!("[andlink-sandbox] {control}: invalid service name {service:?}");
+            eprintln!("[droidlinux-sandbox] {control}: invalid service name {service:?}");
             return;
         }
         if !tasks.contains_key(service) {
-            eprintln!("[andlink-sandbox] {control}: unknown service {service}");
+            eprintln!("[droidlinux-sandbox] {control}: unknown service {service}");
             return;
         }
         service.to_string()
@@ -1922,7 +1922,7 @@ fn handle_control_request(
             if entry.running {
                 if let Some(pid) = entry.pid {
                     unsafe { libc::kill(pid, libc::SIGTERM) };
-                    eprintln!("[andlink-sandbox] {control}: stopping service {target}");
+                    eprintln!("[droidlinux-sandbox] {control}: stopping service {target}");
                 }
             }
         }
@@ -1944,8 +1944,8 @@ fn handle_control_request(
         return;
     };
     match spawn_task(&task, tasks, spec, base, control_fd) {
-        Ok(()) => eprintln!("[andlink-sandbox] {control}: started service {target}"),
-        Err(e) => eprintln!("[andlink-sandbox] {control} {target}: {e}"),
+        Ok(()) => eprintln!("[droidlinux-sandbox] {control}: started service {target}"),
+        Err(e) => eprintln!("[droidlinux-sandbox] {control} {target}: {e}"),
     }
 }
 

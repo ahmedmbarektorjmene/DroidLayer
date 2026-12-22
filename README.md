@@ -8,7 +8,7 @@ by it.
 ## Current status
 
 - **Host runtime foundation:** `crates/` implements the production host runtime
-  (`andlink-sandbox`, `andlink-runtime`, `andlinkd`, `andlink`): config/doctor,
+  (`droidlinux-sandbox`, `droidlinux-runtime`, `droidlinuxd`, `droidlinux`): config/doctor,
   shared session user/mount/PID namespace, binderfs, multi-UID app tasks,
   Landlock, baseline seccomp, persistent `/data`, control socket, restart
   policy, single-instance lock and graceful shutdown.
@@ -17,21 +17,21 @@ by it.
   servicemanager and hwservicemanager (pinned forks/patches under `android/`)
   are built and individually probed.
 - **Graphics HAL (B1):** host-backed `IAllocator/default`, mapper
-  `mapper.andlink.so` and `IComposer/default` (composer3 V5) live in
+  `mapper.droidlinux.so` and `IComposer/default` (composer3 V5) live in
   `android/graphics/` and are built by `scripts/build-graphics-hal.sh`.
   The graphics HAL probe passes allocator/mapper allocation+import+lock+pixel
   checks and composer capability/client/callback/configuration/validate/
   accept/present/vsync/virtual-display checks against the development payload.
 - **SwiftShader:** genuine Bionic x86_64 SwiftShader Vulkan ICD built
   reproducibly from pinned source and staged into the development bundle.
-- **APK preflight, install/uninstall/launch (dev payload):** host-side `andlink
+- **APK preflight, install/uninstall/launch (dev payload):** host-side `droidlinux
   apk inspect/check` validates ZIP/manifest metadata, signature scheme presence,
   x86_64 ABI policy and split rejection; signed test APK source is under
-  `tests/apk/`. `andlink install <FILE.apk>` stages the APK inside the session
+  `tests/apk/`. `droidlinux install <FILE.apk>` stages the APK inside the session
   `/data`, installs it through genuine `cmd package install` ->
   PackageManager/installd, and adds/updates an XDG host desktop shortcut.
-  `andlink uninstall <PACKAGE>` removes it through genuine `cmd package
-  uninstall` and deletes the shortcut. `andlink launch <PACKAGE> [ACTIVITY]`
+  `droidlinux uninstall <PACKAGE>` removes it through genuine `cmd package
+  uninstall` and deletes the shortcut. `droidlinux launch <PACKAGE> [ACTIVITY]`
   resolves the launcher activity through PackageManager and starts it through
   genuine `cmd activity start-activity -W` -> ActivityManager/Zygote. Verified
   on the development payload with the test APK: install/uninstall report
@@ -39,8 +39,8 @@ by it.
   process, and `MainActivity` is created and resumed.
 - **Native Wayland presentation (dev payload):** genuine SurfaceFlinger and the
   composer3 HAL publish the composited primary display frame to a shared
-  header+pixels file under `/data`. `andlinkd` launches the host glibc
-  `andlink-presenter` helper on app launch; it maps that frame and presents it
+  header+pixels file under `/data`. `droidlinuxd` launches the host glibc
+  `droidlinux-presenter` helper on app launch; it maps that frame and presents it
   through native Wayland xdg-shell + `wl_shm` on the host compositor (no
   X11/XWayland), using the installed app label for the title and the managed
   desktop entry id for window/icon association. It requests server-side
@@ -52,7 +52,7 @@ by it.
   with F-Droid on KWin Wayland rendering a non-blank app frame that resizes
   with the window.
 - **Native Wayland mouse and keyboard input (dev payload):** the host
-  `andlink-presenter` also owns `/data/.andlink-input.sock` and translates
+  `droidlinux-presenter` also owns `/data/.droidlinux-input.sock` and translates
   native Wayland pointer and keyboard events into compact commands for the
   guest-side `android/input/InputBridge.java` helper. Keyboard translation uses
   the compositor's active XKB keymap (including layout changes, modifiers, dead
@@ -92,7 +92,7 @@ by it.
   DPI reported by the composer HAL instead of the fixed static panel density,
   so the Android UI scales when the Wayland window is resized.
 - **Optional Google Apps overlay:** `paths.gapps_overlay` (or auto-discovery at
-  `$XDG_DATA_HOME/andlink/gapps` / `$XDG_DATA_HOME/droidlinux/gapps` /
+  `$XDG_DATA_HOME/droidlinux/gapps` / `$XDG_DATA_HOME/droidlinux/gapps` /
   `/usr/local/share/droidlinux/gapps` / `/opt/droidlinux/gapps`) layers a
   read-only overlayfs `product` and `system_ext` above the base bundle. The
   curated overlay from the verified LiteGapps x86_64 Android 17 archive contains
@@ -106,23 +106,6 @@ property permissions, SELinux gaps, DisplayManager integration), ANGLE GLES
 rendering validation, Wayland touch injection, audio/network, and production
 r2 payload rebuild.
 
-## Repository layout
-
-    crates/                 Rust host runtime (glibc)
-      andlink-sandbox/      session namespace sandbox + in-session supervisor
-      andlink-runtime/      config, layout, bundle contract, ID maps, doctor, IPC
-      andlinkd/             host daemon: supervision, restarts, state, control, Wayland presenter
-      andlink-cli/          `andlink` CLI (init, doctor, status, shutdown, install, uninstall, launch, apk)
-    android/                pinned upstream source lock, forks and patches
-      graphics/             project-owned host-backed allocator/mapper/composer HAL
-      patches/              minimal ordered upstream patch series
-    build/                  toolchain pins and remote AOSP build contract
-    packaging/              systemd unit template and future distribution packaging
-    scripts/                payload bootstrap, system installer, dev builds and acceptance scripts
-    tests/                  APK test project and C/payload probes
-    .phase1-work/           staged official Android 17 payload (ignored, not in git)
-    .phase2-work/           dev build/overlay/run scratch (ignored, not in git)
-
 ## Build and test (host Rust)
 
 Prerequisites: Linux x86_64 with unprivileged user namespaces, subordinate UID/GID
@@ -135,9 +118,9 @@ recommended), and a network-free Cargo cache or network access.
 
 ## Install the host runtime
 
-Use the system installer to build/install `andlink`, `andlinkd`,
-`andlink-presenter` and `andlink-sandbox`, install the
-`andlinkd.service` systemd unit, and
+Use the system installer to build/install `droidlinux`, `droidlinuxd`,
+`droidlinux-presenter` and `droidlinux-sandbox`, install the
+`droidlinuxd.service` systemd unit, and
 optionally initialize a per-user config:
 
     # Regular user install into ~/.local/bin (with user systemd unit)
@@ -152,26 +135,26 @@ optionally initialize a per-user config:
     # Remove installed binaries and unit (config, data and APKs are preserved)
     scripts/install-system.sh --uninstall
 
-`andlink init --bundle PATH` writes the canonical Android runtime task list
-and boot properties from `packaging/andlink-config.toml.in`, so a fresh
+`droidlinux init --bundle PATH` writes the canonical Android runtime task list
+and boot properties from `packaging/droidlinux-config.toml.in`, so a fresh
 install starts a working session. Use `--force-config` with the installer to
 replace an existing config (for example a config created by an older build).
 
 Installed APKs get a managed desktop entry under
-`$XDG_DATA_HOME/applications/andlink-<package>.desktop` (default
+`$XDG_DATA_HOME/applications/droidlinux-<package>.desktop` (default
 `~/.local/share/applications`). The default config path is
-`$XDG_CONFIG_HOME/andlink/config.toml` (normally
-`~/.config/andlink/config.toml`), used automatically by the CLI and daemon
+`$XDG_CONFIG_HOME/droidlinux/config.toml` (normally
+`~/.config/droidlinux/config.toml`), used automatically by the CLI and daemon
 without `--config`; shortcuts omit `--config` when they use that default.
 Installing/updating a package rewrites the
 entry with its current label, launcher activity, and the APK's best raster
 application icon (extracted to
-`$XDG_DATA_HOME/icons/hicolor/256x256/apps/andlink-<package>.*`, with a
+`$XDG_DATA_HOME/icons/hicolor/256x256/apps/droidlinux-<package>.*`, with a
 theme fallback when the APK has no raster icon); uninstalling removes both the
 entry and its icon. Shortcut launches use the installed
-`andlink launch <package>` command, so the daemon must be
-running (`systemctl --user start andlinkd`). Launching an app also starts
-`andlink-presenter`, which opens its native Wayland window on the host
+`droidlinux launch <package>` command, so the daemon must be
+running (`systemctl --user start droidlinuxd`). Launching an app also starts
+`droidlinux-presenter`, which opens its native Wayland window on the host
 compositor and closes when the app is uninstalled or the daemon stops.
 
 Development payload and graphics HAL:

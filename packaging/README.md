@@ -6,13 +6,13 @@ Android 17 runtime bundle are not built yet.
 
 Current host installer capabilities:
 
-- `scripts/install-system.sh` atomically installs `andlink`, `andlinkd`,
-  `andlink-presenter` and `andlink-sandbox` into `$PREFIX/bin`, renders
-  `packaging/andlinkd.service.in`
+- `scripts/install-system.sh` atomically installs `droidlinux`, `droidlinuxd`,
+  `droidlinux-presenter` and `droidlinux-sandbox` into `$PREFIX/bin`, renders
+  `packaging/droidlinuxd.service.in`
   into the systemd user unit directory, and can initialize the per-user config
   from `--bundle PATH`.
-- `packaging/andlink-config.toml.in` is the canonical runtime task list and
-  boot-property template embedded by `andlink init`.
+- `packaging/droidlinux-config.toml.in` is the canonical runtime task list and
+  boot-property template embedded by `droidlinux init`.
 - Supports `--prefix`, `--destdir` for packaging/tests, `--no-build`,
   `--force-config`, and `--uninstall` (which preserves user config, runtime
   data and APKs). `--enable-service` restarts the unit so reinstallations
@@ -22,7 +22,7 @@ Arch/CachyOS split package:
 
 - `packaging/PKGBUILD` builds two mutually exclusive packages from the checked
   out runtime tree:
-  - `droidlinux`: host runtime binaries and the `andlinkd` user unit without
+  - `droidlinux`: host runtime binaries and the `droidlinuxd` user unit without
     Google Apps. It conflicts with `droidlinux-gapps`.
   - `droidlinux-gapps`: the same runtime plus the curated Play Store / Google
     Play services / Google Services Framework overlay under
@@ -33,7 +33,7 @@ Arch/CachyOS split package:
   existing download). Set `DROIDLINUX_REPO` to a published repository URL for a
   release build.
 - The runtime bundle is still provisioned separately from the host package with
-  `andlink init --bundle PATH` (see the bundle contract below). The GApps
+  `droidlinux init --bundle PATH` (see the bundle contract below). The GApps
   variant's overlay is discovered automatically by the daemon; no config edit
   is required. GApps contents and verification evidence are documented in
   `packaging/gapps/README.md`.

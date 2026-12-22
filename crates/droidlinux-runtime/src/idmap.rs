@@ -1,5 +1,5 @@
 use crate::config::SessionConfig;
-use andlink_sandbox::{BundleDirs, GappsOverlayDirs, IdMapEntry, SandboxSpec};
+use droidlinux_sandbox::{BundleDirs, GappsOverlayDirs, IdMapEntry, SandboxSpec};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
@@ -183,11 +183,11 @@ pub fn build_sandbox_spec(
     let mut graphics_sockets = Vec::new();
     let mut env = BTreeMap::new();
     if cfg.graphics.enabled {
-        graphics_sockets.push(andlink_sandbox::GraphicSocketBind {
+        graphics_sockets.push(droidlinux_sandbox::GraphicSocketBind {
             host_path: cfg.graphics.gpu_socket_path.clone(),
             guest_path: "/tmp/kumquat-gpu-0".into(),
         });
-        graphics_sockets.push(andlink_sandbox::GraphicSocketBind {
+        graphics_sockets.push(droidlinux_sandbox::GraphicSocketBind {
             host_path: cfg.graphics.allocator_socket_path.clone(),
             guest_path: "/tmp/kumquat-alloc-0".into(),
         });
@@ -232,7 +232,7 @@ mod tests {
 
     fn tmp_file(name: &str, body: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
-            "andlink-idmap-test-{}-{}",
+            "droidlinux-idmap-test-{}-{}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));

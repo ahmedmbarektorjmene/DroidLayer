@@ -1,12 +1,12 @@
 [Unit]
 Description=Android-Linux runtime host daemon
-Documentation=https://github.com/andlink/andlink
+Documentation=https://github.com/ahmedmbarektorjmene/droidlinux
 After=graphical-session.target
 PartOf=graphical-session.target
 
 [Service]
 Type=simple
-ExecStart=@BINDIR@/andlinkd
+ExecStart=@BINDIR@/droidlinuxd
 Restart=on-failure
 RestartSec=2
 TimeoutStopSec=15

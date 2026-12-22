@@ -154,9 +154,9 @@ pub struct TaskConfig {
     #[serde(default)]
     pub interfaces: Vec<String>,
     #[serde(default)]
-    pub sockets: Vec<andlink_sandbox::ServiceSocketSpec>,
+    pub sockets: Vec<droidlinux_sandbox::ServiceSocketSpec>,
     #[serde(default)]
-    pub stdio: andlink_sandbox::StdioMode,
+    pub stdio: droidlinux_sandbox::StdioMode,
     #[serde(default)]
     pub restart: RestartPolicy,
     #[serde(default = "default_restart_backoff_ms")]
@@ -221,7 +221,7 @@ impl ResolvedConfig {
             }
             None => discover_gapps_overlay(),
         };
-        let data_home = xdg_dir("XDG_DATA_HOME", ".local/share").join("andlink");
+        let data_home = xdg_dir("XDG_DATA_HOME", ".local/share").join("droidlinux");
         let data_dir = resolve_rel(
             parsed
                 .paths
@@ -242,8 +242,8 @@ impl ResolvedConfig {
         );
         let uid = unsafe { libc::getuid() };
         let default_run = match std::env::var_os("XDG_RUNTIME_DIR") {
-            Some(v) if !v.is_empty() => PathBuf::from(v).join("andlink"),
-            _ => PathBuf::from(format!("/tmp/andlink-{uid}")),
+            Some(v) if !v.is_empty() => PathBuf::from(v).join("droidlinux"),
+            _ => PathBuf::from(format!("/tmp/droidlinux-{uid}")),
         };
         let run_dir = resolve_rel(parsed.paths.run_dir.unwrap_or(default_run));
         let resolved = Self {
@@ -274,7 +274,7 @@ impl ResolvedConfig {
             }
         }
         for (name, value) in &self.session.boot_properties {
-            andlink_sandbox::property::validate_configured_boot_property(name, value)
+            droidlinux_sandbox::property::validate_configured_boot_property(name, value)
                 .map_err(|e| format!("session.boot_properties: {e}"))?;
         }
         if self.graphics.enabled {
@@ -327,7 +327,7 @@ impl ResolvedConfig {
                 ));
             }
             for pattern in &t.property_permissions {
-                if !andlink_sandbox::property::is_valid_permission_pattern(pattern) {
+                if !droidlinux_sandbox::property::is_valid_permission_pattern(pattern) {
                     return Err(format!(
                         "task {} has invalid property_permissions pattern {pattern:?}",
                         t.id
@@ -335,7 +335,7 @@ impl ResolvedConfig {
                 }
             }
             for capability in &t.capabilities {
-                if andlink_sandbox::parse_capability(capability).is_none() {
+                if droidlinux_sandbox::parse_capability(capability).is_none() {
                     return Err(format!(
                         "task {} has invalid capability {capability:?}",
                         t.id
@@ -471,7 +471,7 @@ fn discover_gapps_overlay_with(candidates: impl IntoIterator<Item = PathBuf>) ->
 fn discover_gapps_overlay() -> Option<PathBuf> {
     let data_home = xdg_dir("XDG_DATA_HOME", ".local/share");
     discover_gapps_overlay_with([
-        data_home.join("andlink").join("gapps"),
+        data_home.join("droidlinux").join("gapps"),
         data_home.join("droidlinux").join("gapps"),
         PathBuf::from("/usr/local/share/droidlinux/gapps"),
         // Package-installed overlay from droidlinux-gapps
@@ -500,7 +500,7 @@ mod tests {
 
     fn tmp_dir(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
-            "andlink-config-test-{tag}-{}-{}",
+            "droidlinux-config-test-{tag}-{}-{}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
@@ -621,7 +621,7 @@ restart_backoff_ms = 200
             capabilities: vec!["SYS_NICE".into()],
             interfaces: vec!["aidl/test.IFoo/default".into()],
             sockets: Vec::new(),
-            stdio: andlink_sandbox::StdioMode::Inherit,
+            stdio: droidlinux_sandbox::StdioMode::Inherit,
             restart: RestartPolicy::Never,
             restart_backoff_ms: 500,
         }];
@@ -734,12 +734,12 @@ restart_backoff_ms = 200
 /// Config path used when --config is not supplied.
 pub fn default_config_path() -> PathBuf {
     xdg_dir("XDG_CONFIG_HOME", ".config")
-        .join("andlink")
+        .join("droidlinux")
         .join("config.toml")
 }
 
 /// Canonical Android runtime task configuration shipped with the host.
-const DEFAULT_CONFIG_TEMPLATE: &str = include_str!("../../../packaging/andlink-config.toml.in");
+const DEFAULT_CONFIG_TEMPLATE: &str = include_str!("../../../packaging/droidlinux-config.toml.in");
 
 /// Render the default working Android runtime configuration for a bundle.
 pub fn render_default_config(bundle: &Path) -> String {

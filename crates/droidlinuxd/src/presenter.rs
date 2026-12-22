@@ -154,7 +154,7 @@ impl DisplayFrameSocket {
                 self.stream = Some(stream);
                 self.warned = false;
                 eprintln!(
-                    "andlink-presenter: display socket connected at {}",
+                    "droidlinux-presenter: display socket connected at {}",
                     self.path.display()
                 );
             }
@@ -162,7 +162,7 @@ impl DisplayFrameSocket {
                 if !self.warned {
                     self.warned = true;
                     eprintln!(
-                        "andlink-presenter: display socket {} not ready: {e}",
+                        "droidlinux-presenter: display socket {} not ready: {e}",
                         self.path.display()
                     );
                 }
@@ -196,13 +196,13 @@ impl DisplayFrameSocket {
             if err.kind() != std::io::ErrorKind::WouldBlock
                 && err.kind() != std::io::ErrorKind::Interrupted
             {
-                eprintln!("andlink-presenter: display socket error: {err}");
+                eprintln!("droidlinux-presenter: display socket error: {err}");
                 self.stream = None;
             }
             return None;
         }
         if n == 0 {
-            eprintln!("andlink-presenter: display socket closed");
+            eprintln!("droidlinux-presenter: display socket closed");
             self.stream = None;
             return None;
         }
@@ -230,11 +230,11 @@ impl DisplayFrameSocket {
             for raw in raw_fds {
                 unsafe { libc::close(raw) };
             }
-            eprintln!("andlink-presenter: malformed display frame message");
+            eprintln!("droidlinux-presenter: malformed display frame message");
             return None;
         };
         if raw_fds.is_empty() {
-            eprintln!("andlink-presenter: display frame without dma-buf fd");
+            eprintln!("droidlinux-presenter: display frame without dma-buf fd");
             return None;
         }
         let mut iter = raw_fds.into_iter();
@@ -753,7 +753,7 @@ impl State {
             self.input_pending.drain(..written);
         }
         if failed {
-            eprintln!("andlink-presenter: input bridge disconnected");
+            eprintln!("droidlinux-presenter: input bridge disconnected");
             self.input_client = None;
             self.input_pending.clear();
         }
@@ -767,7 +767,7 @@ impl State {
                     Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => None,
                     Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
                     Err(e) => {
-                        eprintln!("andlink-presenter: input accept: {e}");
+                        eprintln!("droidlinux-presenter: input accept: {e}");
                         None
                     }
                 },
@@ -779,7 +779,7 @@ impl State {
             let _ = stream.set_nonblocking(true);
             self.input_client = Some(stream);
             self.input_pending.clear();
-            eprintln!("andlink-presenter: input bridge connected");
+            eprintln!("droidlinux-presenter: input bridge connected");
         }
         self.flush_input();
     }
@@ -998,12 +998,12 @@ impl State {
                 self.published_dpi = dpi;
                 self.settle_since = None;
                 eprintln!(
-                    "andlink-presenter: requested Android display {width}x{height} at {dpi} dpi"
+                    "droidlinux-presenter: requested Android display {width}x{height} at {dpi} dpi"
                 );
             }
             Err(e) => {
                 self.settle_since = Some(Instant::now());
-                eprintln!("andlink-presenter: write display control: {e}");
+                eprintln!("droidlinux-presenter: write display control: {e}");
             }
         }
     }
@@ -1083,11 +1083,11 @@ impl State {
         };
         for index in 0..2usize {
             let fd = unsafe {
-                libc::memfd_create(b"andlink-frame\0".as_ptr().cast(), libc::MFD_CLOEXEC)
+                libc::memfd_create(b"droidlinux-frame\0".as_ptr().cast(), libc::MFD_CLOEXEC)
             };
             if fd < 0 {
                 eprintln!(
-                    "andlink-presenter: memfd_create failed: {}",
+                    "droidlinux-presenter: memfd_create failed: {}",
                     std::io::Error::last_os_error()
                 );
                 return false;
@@ -1490,10 +1490,10 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for State {
                             unsafe { libc::munmap(ptr, size) };
                             if state.key_translator.set_keymap(&text) {
                                 eprintln!(
-                                    "andlink-presenter: installed XKB keymap from compositor"
+                                    "droidlinux-presenter: installed XKB keymap from compositor"
                                 );
                             } else {
-                                eprintln!("andlink-presenter: failed to compile XKB keymap");
+                                eprintln!("droidlinux-presenter: failed to compile XKB keymap");
                             }
                         }
                     }
@@ -1605,7 +1605,7 @@ impl Dispatch<zwp_linux_buffer_params_v1::ZwpLinuxBufferParamsV1, ()> for State 
         _: &QueueHandle<Self>,
     ) {
         if let zwp_linux_buffer_params_v1::Event::Failed = event {
-            eprintln!("andlink-presenter: linux-dmabuf import failed");
+            eprintln!("droidlinux-presenter: linux-dmabuf import failed");
         }
     }
 }
@@ -1714,14 +1714,14 @@ fn parse_args() -> Result<Args, String> {
         frame
             .parent()
             .and_then(|p| p.parent())
-            .map(|p| p.join(".andlink-input.sock"))
-            .unwrap_or_else(|| PathBuf::from("/data/.andlink-input.sock"))
+            .map(|p| p.join(".droidlinux-input.sock"))
+            .unwrap_or_else(|| PathBuf::from("/data/.droidlinux-input.sock"))
     });
     Ok(Args {
         frame,
         display_socket,
         title: title.unwrap_or_else(|| "Android app".into()),
-        app_id: app_id.unwrap_or_else(|| "andlink".into()),
+        app_id: app_id.unwrap_or_else(|| "droidlinux".into()),
         control,
         input_socket,
     })
@@ -1731,7 +1731,7 @@ fn run() -> Result<(), String> {
     let args = parse_args()?;
     if let Some(parent) = args.input_socket.parent() {
         if let Err(e) = fs::create_dir_all(parent) {
-            eprintln!("andlink-presenter: create input socket dir: {e}");
+            eprintln!("droidlinux-presenter: create input socket dir: {e}");
         }
     }
     let _ = fs::remove_file(&args.input_socket);
@@ -1740,19 +1740,19 @@ fn run() -> Result<(), String> {
             if let Err(e) =
                 fs::set_permissions(&args.input_socket, fs::Permissions::from_mode(0o666))
             {
-                eprintln!("andlink-presenter: chmod input socket: {e}");
+                eprintln!("droidlinux-presenter: chmod input socket: {e}");
             }
             match listener.set_nonblocking(true) {
                 Ok(()) => Some(listener),
                 Err(e) => {
-                    eprintln!("andlink-presenter: input socket nonblocking: {e}");
+                    eprintln!("droidlinux-presenter: input socket nonblocking: {e}");
                     None
                 }
             }
         }
         Err(e) => {
             eprintln!(
-                "andlink-presenter: bind input socket {}: {e}",
+                "droidlinux-presenter: bind input socket {}: {e}",
                 args.input_socket.display()
             );
             None
@@ -1899,7 +1899,7 @@ fn run() -> Result<(), String> {
             if frame.is_none() && args.frame.exists() {
                 match FrameSource::open(args.frame.clone()) {
                     Ok(source) => frame = Some(source),
-                    Err(e) => eprintln!("andlink-presenter: frame fallback unavailable: {e}"),
+                    Err(e) => eprintln!("droidlinux-presenter: frame fallback unavailable: {e}"),
                 }
             }
             if let Some(source) = frame.as_mut() {
@@ -1928,7 +1928,7 @@ fn run() -> Result<(), String> {
 
 fn print_help() {
     println!(
-        "usage: andlink-presenter --frame PATH --title TITLE --app-id ID [--control PATH]\n\n\
+        "usage: droidlinux-presenter --frame PATH --title TITLE --app-id ID [--control PATH]\n\n\
          Presents the Android primary display frame published by the composer HAL\n\
          in a native Wayland xdg-shell window, requests the Android display size\n\
          to match the window, and adapts Android density to the window size.\n\
@@ -1943,7 +1943,7 @@ fn main() {
         return;
     }
     if let Err(e) = run() {
-        eprintln!("andlink-presenter: {e}");
+        eprintln!("droidlinux-presenter: {e}");
         std::process::exit(1);
     }
 }
@@ -1993,7 +1993,7 @@ mod tests {
     #[test]
     fn writes_display_control_atomically() {
         let dir = std::env::temp_dir().join(format!(
-            "andlink-presenter-test-{}-{}",
+            "droidlinux-presenter-test-{}-{}",
             std::process::id(),
             Instant::now().elapsed().as_nanos()
         ));

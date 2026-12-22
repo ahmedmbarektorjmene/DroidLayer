@@ -109,7 +109,7 @@ impl DelegatedCgroup {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
             .as_nanos();
-        let name = format!("andlink-session-{}-{nonce}", std::process::id());
+        let name = format!("droidlinux-session-{}-{nonce}", std::process::id());
 
         // Nearest writable ancestor with delegated controllers wins. The
         // current leaf usually has no subtree controllers enabled; its parent

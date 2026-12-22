@@ -1,7 +1,7 @@
-<!-- Host-backed mapper implementation (@5.0/andlink) -->
+<!-- Host-backed mapper implementation (@5.0/droidlinux) -->
 <manifest version="9.0" type="device">
     <hal format="native">
         <name>mapper</name>
-        <fqname>@5.0/andlink</fqname>
+        <fqname>@5.0/droidlinux</fqname>
     </hal>
 </manifest>

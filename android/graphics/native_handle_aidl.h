@@ -10,7 +10,7 @@
 #include <cstring>
 #include <vector>
 
-namespace andlink::graphics {
+namespace droidlinux::graphics {
 
 inline bool isAidlNativeHandleEmpty(
         const aidl::android::hardware::common::NativeHandle& handle) {
@@ -71,4 +71,4 @@ inline aidl::android::hardware::common::NativeHandle dupToAidl(
     return toAidl(handle, true);
 }
 
-}  // namespace andlink::graphics
+}  // namespace droidlinux::graphics

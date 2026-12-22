@@ -1328,7 +1328,7 @@ mod tests {
     fn tmp_path(name: &str) -> PathBuf {
         let mut p = std::env::temp_dir();
         p.push(format!(
-            "andlink-apk-test-{}-{}-{}.apk",
+            "droidlinux-apk-test-{}-{}-{}.apk",
             std::process::id(),
             std::thread::current().name().unwrap_or("t"),
             name

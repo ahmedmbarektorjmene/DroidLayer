@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Phase 2 Milestone 1 end-to-end acceptance test.
-# Exercises the production Rust host runtime (andlinkd, andlink, andlink-sandbox)
+# Exercises the production Rust host runtime (andlinkd, droidlinux, droidlinux-sandbox)
 # against the genuine Android 17 runtime bundle payload prepared for local
 # verification. It proves session creation, multi-UID app isolation, Landlock,
 # persistent /data across daemon restarts, binderfs presence, restart policy,
@@ -80,7 +80,7 @@ wait_status() {
   local pattern="$1" tries="${2:-100}" out=""
   local i
   for ((i = 0; i < tries; i++)); do
-    if out="$("$ROOT/target/debug/andlink" --config "$CFG" status 2>/dev/null)"; then
+    if out="$("$ROOT/target/debug/droidlinux" --config "$CFG" status 2>/dev/null)"; then
       if printf '%s\n' "$out" | grep -Eq -- "$pattern"; then
         printf '%s\n' "$out"
         return 0
@@ -100,12 +100,12 @@ export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 export WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-1}"
 (
   export XDG_CONFIG_HOME="$WORK/xdg"
-  "$ROOT/target/debug/andlink" init --bundle "$BUNDLE" >/dev/null
-  test -f "$WORK/xdg/andlink/config.toml" || fail "init did not write default config"
-  if "$ROOT/target/debug/andlink" init --bundle "$BUNDLE" >/dev/null 2>&1; then
+  "$ROOT/target/debug/droidlinux" init --bundle "$BUNDLE" >/dev/null
+  test -f "$WORK/xdg/droidlinux/config.toml" || fail "init did not write default config"
+  if "$ROOT/target/debug/droidlinux" init --bundle "$BUNDLE" >/dev/null 2>&1; then
     fail "init overwrote existing config without --force"
   fi
-  "$ROOT/target/debug/andlink" init --bundle "$BUNDLE" --force >/dev/null
+  "$ROOT/target/debug/droidlinux" init --bundle "$BUNDLE" --force >/dev/null
 )
 
 cat > "$CFG" <<EOF
@@ -134,7 +134,7 @@ gid = 10000
 restart = "never"
 EOF
 
-doctor_out="$("$ROOT/target/debug/andlink" --config "$CFG" doctor)"
+doctor_out="$("$ROOT/target/debug/droidlinux" --config "$CFG" doctor)"
 printf '%s\n' "$doctor_out"
 printf '%s\n' "$doctor_out" | grep -Fq "doctor: OK" || fail "doctor did not report OK"
 
@@ -163,7 +163,7 @@ EXPECTED_OWNER="$((SUBUID_BASE + 10000 - 1))"
 ACTUAL_OWNER="$(stat -c %u "$DATA_FILE")"
 [ "$ACTUAL_OWNER" = "$EXPECTED_OWNER" ] || fail "persistent app file owner $ACTUAL_OWNER != expected host subordinate id $EXPECTED_OWNER"
 
-"$ROOT/target/debug/andlink" --config "$CFG" shutdown >/dev/null
+"$ROOT/target/debug/droidlinux" --config "$CFG" shutdown >/dev/null
 wait "$DAEMON_PID"
 DAEMON_PID=""
 [ -f "$WORK/state/state.json" ] || fail "state.json missing after shutdown"
@@ -258,7 +258,7 @@ wait_status 'task landlock-probe: state=exited' 100 >/dev/null
 wait_status 'task binder-check: state=exited' 100 >/dev/null
 wait_status 'task tmpfs-check: state=exited' 100 >/dev/null
 wait_status 'task restart-probe: state=(running|restarting|starting).*restarts=[1-9]' 100 >/dev/null
-status2="$("$ROOT/target/debug/andlink" --config "$CFG" status)"
+status2="$("$ROOT/target/debug/droidlinux" --config "$CFG" status)"
 printf '%s\n' "$status2"
 
 LOG2="$WORK/logs/session.log"
@@ -277,7 +277,7 @@ ACTUAL_OWNER_10001="$(stat -c %u "$WORK/data/user/10001")"
 EXPECTED_OWNER_10001="$((SUBUID_BASE + 10001 - 1))"
 [ "$ACTUAL_OWNER_10001" = "$EXPECTED_OWNER_10001" ] || fail "app 10001 data owner mismatch: $ACTUAL_OWNER_10001 != $EXPECTED_OWNER_10001"
 
-"$ROOT/target/debug/andlink" --config "$CFG" shutdown >/dev/null
+"$ROOT/target/debug/droidlinux" --config "$CFG" shutdown >/dev/null
 wait "$DAEMON_PID"
 DAEMON_PID=""
 assert_contains "$WORK/state/state.json" '"clean_shutdown": true'

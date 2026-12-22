@@ -1,4 +1,4 @@
-// Stable-C AIMapperV5 implementation ("mapper.andlink.so") backing the
+// Stable-C AIMapperV5 implementation ("mapper.droidlinux.so") backing the
 // host-backed allocator's gfxstream cb_handle_t buffers. The primary fd is a
 // host-exported dma-buf; the optional second fd carries the shared metadata
 // page and cross-process import refcount.
@@ -26,7 +26,7 @@
 
 namespace {
 
-using namespace andlink::graphics;
+using namespace droidlinux::graphics;
 using namespace android::hardware::graphics::mapper;
 using ::aidl::android::hardware::graphics::common::StandardMetadataType;
 

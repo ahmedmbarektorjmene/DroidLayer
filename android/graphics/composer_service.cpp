@@ -104,8 +104,8 @@ static bool traceEnabled() {
         }                                                 \
     } while (0)
 
-using andlink::graphics::DisplayFrameMessage;
-using andlink::graphics::SharedMetadataPage;
+using droidlinux::graphics::DisplayFrameMessage;
+using droidlinux::graphics::SharedMetadataPage;
 namespace composer3 = aidl::android::hardware::graphics::composer3;
 namespace common = aidl::android::hardware::graphics::common;
 
@@ -172,7 +172,7 @@ constexpr int32_t kMaxDimension = 16384;
 
 std::string displayFramePath() {
     const char* env = getenv("ANDLINK_DISPLAY_FRAME");
-    return (env && *env) ? std::string(env) : std::string("/data/.andlink-display/frame.bin");
+    return (env && *env) ? std::string(env) : std::string("/data/.droidlinux-display/frame.bin");
 }
 
 std::string displayControlPath() {
@@ -286,7 +286,7 @@ struct CbInfo {
 
 bool parseCbHandleAidl(const ::aidl::android::hardware::common::NativeHandle& handle,
                        CbInfo* out) {
-    using namespace andlink::graphics;
+    using namespace droidlinux::graphics;
     if (!out) return false;
     if (handle.fds.size() < static_cast<size_t>(kCbNumFds) ||
         handle.ints.size() < static_cast<size_t>(kCbNumInts)) {
@@ -307,7 +307,7 @@ bool parseCbHandleAidl(const ::aidl::android::hardware::common::NativeHandle& ha
 }
 
 bool readMetadataHeader(int fd, SharedMetadataPage* out) {
-    using namespace andlink::graphics;
+    using namespace droidlinux::graphics;
     if (fd < 0 || !out) return false;
     void* mapped = mmap(nullptr, kMetadataPageSize, PROT_READ, MAP_SHARED, fd, 0);
     if (mapped == MAP_FAILED) return false;
@@ -319,7 +319,7 @@ bool readMetadataHeader(int fd, SharedMetadataPage* out) {
 
 static LayerBufferInfo inspectBufferHandle(
         const ::aidl::android::hardware::common::NativeHandle& handle) {
-    using namespace andlink::graphics;
+    using namespace droidlinux::graphics;
     LayerBufferInfo info;
     CbInfo cb;
     if (!parseCbHandleAidl(handle, &cb)) return info;
@@ -377,7 +377,7 @@ struct BufferSnapshot {
         return *this;
     }
     bool valid() const {
-        using namespace andlink::graphics;
+        using namespace droidlinux::graphics;
         return fd >= 0 && metaFd >= 0 && meta.magic == kMetadataPageMagic &&
                meta.version == kMetadataPageVersion && meta.width > 0 && meta.height > 0 &&
                meta.stride > 0 && cb.bufferSize > 0;
@@ -429,7 +429,7 @@ public:
         if (!ensureSocket()) return;
         acceptClients();
 
-        using namespace andlink::graphics;
+        using namespace droidlinux::graphics;
         const uint32_t width = meta.width;
         const uint32_t height = meta.height;
         const uint32_t stride = meta.stride;
@@ -559,7 +559,7 @@ private:
         int fds[2];
         size_t fdCount = 0;
         fds[fdCount++] = srcFd;
-        if ((msg.flags & andlink::graphics::kDisplayFrameFlagHasFence) != 0 && fenceFd >= 0) {
+        if ((msg.flags & droidlinux::graphics::kDisplayFrameFlagHasFence) != 0 && fenceFd >= 0) {
             fds[fdCount++] = fenceFd;
         }
         mh.msg_control = control;
@@ -1002,8 +1002,8 @@ public:
         std::lock_guard<std::mutex> lock(mMutex);
         DisplayState* display = findDisplayLocked(in_display);
         if (!display) return serviceError(IComposerClient::EX_BAD_DISPLAY);
-        *_aidl_return = display->primary ? "andlink-primary-display"
-                                         : "andlink-virtual-display-" +
+        *_aidl_return = display->primary ? "droidlinux-primary-display"
+                                         : "droidlinux-virtual-display-" +
                                                    std::to_string(display->id);
         return ::ndk::ScopedAStatus::ok();
     }

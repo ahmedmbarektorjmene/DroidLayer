@@ -1,13 +1,13 @@
 [package]
-name = "andlink-cli"
+name = "droidlinux-cli"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 
 [[bin]]
-name = "andlink"
+name = "droidlinux"
 path = "src/main.rs"
 
 [dependencies]
-andlink-runtime = { path = "../andlink-runtime" }
+droidlinux-runtime = { path = "../droidlinux-runtime" }
 serde_json = "1"

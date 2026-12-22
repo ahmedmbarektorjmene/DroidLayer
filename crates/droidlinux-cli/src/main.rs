@@ -1,14 +1,14 @@
-use andlink_runtime::apk::{inspect_apk, preflight_apk, ApkInfo};
-use andlink_runtime::config::{self, default_config_path, render_default_config, ResolvedConfig};
-use andlink_runtime::control::{send_request, ControlRequest, ControlResponse, StatusReport};
-use andlink_runtime::hostcheck;
-use andlink_runtime::layout::RuntimeLayout;
+use droidlinux_runtime::apk::{inspect_apk, preflight_apk, ApkInfo};
+use droidlinux_runtime::config::{self, default_config_path, render_default_config, ResolvedConfig};
+use droidlinux_runtime::control::{send_request, ControlRequest, ControlResponse, StatusReport};
+use droidlinux_runtime::hostcheck;
+use droidlinux_runtime::layout::RuntimeLayout;
 use std::fs;
 use std::path::PathBuf;
 use std::process::exit;
 
 fn usage() -> ! {
-    eprintln!("usage: andlink [--config PATH] <command>");
+    eprintln!("usage: droidlinux [--config PATH] <command>");
     eprintln!("commands:");
     eprintln!("  init --bundle PATH [--config PATH] [--force]   write initial version-1 config");
     eprintln!(
@@ -70,11 +70,11 @@ fn print_apk_info(info: &ApkInfo) {
 
 fn cmd_apk(sub: Option<&str>, path: Option<&PathBuf>, json: bool) -> ! {
     let Some(sub) = sub else {
-        eprintln!("andlink apk: expected subcommand 'inspect' or 'check'");
+        eprintln!("droidlinux apk: expected subcommand 'inspect' or 'check'");
         exit(2);
     };
     let Some(path) = path else {
-        eprintln!("andlink apk {sub}: APK path is required");
+        eprintln!("droidlinux apk {sub}: APK path is required");
         exit(2);
     };
     match sub {
@@ -84,7 +84,7 @@ fn cmd_apk(sub: Option<&str>, path: Option<&PathBuf>, json: bool) -> ! {
                     match serde_json::to_string_pretty(&info) {
                         Ok(s) => println!("{s}"),
                         Err(e) => {
-                            eprintln!("andlink apk inspect: serialize: {e}");
+                            eprintln!("droidlinux apk inspect: serialize: {e}");
                             exit(1);
                         }
                     }
@@ -100,7 +100,7 @@ fn cmd_apk(sub: Option<&str>, path: Option<&PathBuf>, json: bool) -> ! {
                         serde_json::to_string_pretty(&e).unwrap_or_else(|_| e.to_string())
                     );
                 }
-                eprintln!("andlink apk inspect: {e}");
+                eprintln!("droidlinux apk inspect: {e}");
                 exit(1);
             }
         },
@@ -135,12 +135,12 @@ fn cmd_apk(sub: Option<&str>, path: Option<&PathBuf>, json: bool) -> ! {
                         serde_json::to_string_pretty(&e).unwrap_or_else(|_| e.to_string())
                     );
                 }
-                eprintln!("andlink apk check: FAILED ({e})");
+                eprintln!("droidlinux apk check: FAILED ({e})");
                 exit(1);
             }
         },
         other => {
-            eprintln!("andlink apk: unknown subcommand {other}");
+            eprintln!("droidlinux apk: unknown subcommand {other}");
             exit(2);
         }
     }
@@ -182,7 +182,7 @@ fn report_operation(label: &str, resp: ControlResponse) {
         }
     } else {
         eprintln!(
-            "andlink {label}: {}",
+            "droidlinux {label}: {}",
             resp.error.unwrap_or_else(|| "request failed".into())
         );
     }
@@ -216,7 +216,7 @@ fn main() {
             "--force" => force = true,
             "--json" => json = true,
             other if other.starts_with('-') => {
-                eprintln!("andlink: unknown option {other}");
+                eprintln!("droidlinux: unknown option {other}");
                 usage();
             }
             other => positional.push(other.to_string()),
@@ -230,23 +230,23 @@ fn main() {
 
     match cmd.as_str() {
         "version" => {
-            println!("andlink {}", env!("CARGO_PKG_VERSION"));
+            println!("droidlinux {}", env!("CARGO_PKG_VERSION"));
         }
         "init" => {
             let Some(bundle) = bundle else {
-                eprintln!("andlink init: --bundle PATH is required");
+                eprintln!("droidlinux init: --bundle PATH is required");
                 exit(2);
             };
             if config_path.exists() && !force {
                 eprintln!(
-                    "andlink init: {} already exists (use --force to overwrite)",
+                    "droidlinux init: {} already exists (use --force to overwrite)",
                     config_path.display()
                 );
                 exit(1);
             }
             if let Some(parent) = config_path.parent() {
                 if let Err(e) = fs::create_dir_all(parent) {
-                    eprintln!("andlink init: create {}: {e}", parent.display());
+                    eprintln!("droidlinux init: create {}: {e}", parent.display());
                     exit(1);
                 }
             }
@@ -256,14 +256,14 @@ fn main() {
                 match std::env::current_dir() {
                     Ok(cwd) => cwd.join(bundle),
                     Err(e) => {
-                        eprintln!("andlink init: cwd: {e}");
+                        eprintln!("droidlinux init: cwd: {e}");
                         exit(1);
                     }
                 }
             };
             let text = render_default_config(&bundle_abs);
             if let Err(e) = fs::write(&config_path, text) {
-                eprintln!("andlink init: write {}: {e}", config_path.display());
+                eprintln!("droidlinux init: write {}: {e}", config_path.display());
                 exit(1);
             }
             println!("wrote {}", config_path.display());
@@ -272,7 +272,7 @@ fn main() {
             let cfg = match ResolvedConfig::load(&config_path) {
                 Ok(c) => c,
                 Err(e) => {
-                    eprintln!("andlink doctor: {e}");
+                    eprintln!("droidlinux doctor: {e}");
                     exit(2);
                 }
             };
@@ -286,7 +286,7 @@ fn main() {
             let cfg = match ResolvedConfig::load(&config_path) {
                 Ok(c) => c,
                 Err(e) => {
-                    eprintln!("andlink status: {e}");
+                    eprintln!("droidlinux status: {e}");
                     exit(2);
                 }
             };
@@ -301,13 +301,13 @@ fn main() {
                 }
                 Ok(resp) => {
                     eprintln!(
-                        "andlink status: {}",
+                        "droidlinux status: {}",
                         resp.error.unwrap_or_else(|| "request failed".into())
                     );
                     exit(1);
                 }
                 Err(e) => {
-                    eprintln!("andlink status: {e}");
+                    eprintln!("droidlinux status: {e}");
                     exit(1);
                 }
             }
@@ -316,7 +316,7 @@ fn main() {
             let cfg = match ResolvedConfig::load(&config_path) {
                 Ok(c) => c,
                 Err(e) => {
-                    eprintln!("andlink shutdown: {e}");
+                    eprintln!("droidlinux shutdown: {e}");
                     exit(2);
                 }
             };
@@ -327,41 +327,41 @@ fn main() {
                 }
                 Ok(resp) => {
                     eprintln!(
-                        "andlink shutdown: {}",
+                        "droidlinux shutdown: {}",
                         resp.error.unwrap_or_else(|| "request failed".into())
                     );
                     exit(1);
                 }
                 Err(e) => {
-                    eprintln!("andlink shutdown: {e}");
+                    eprintln!("droidlinux shutdown: {e}");
                     exit(1);
                 }
             }
         }
         "install" => {
             let Some(apk) = positional.get(1) else {
-                eprintln!("andlink install: APK path is required");
+                eprintln!("droidlinux install: APK path is required");
                 exit(2);
             };
             if positional.len() > 2 {
-                eprintln!("andlink install: too many arguments");
+                eprintln!("droidlinux install: too many arguments");
                 exit(2);
             }
             let apk_path = match fs::canonicalize(apk) {
                 Ok(p) => p,
                 Err(e) => {
-                    eprintln!("andlink install: {apk}: {e}");
+                    eprintln!("droidlinux install: {apk}: {e}");
                     exit(1);
                 }
             };
             if let Err(e) = preflight_apk(&apk_path) {
-                eprintln!("andlink install: preflight failed: {e}");
+                eprintln!("droidlinux install: preflight failed: {e}");
                 exit(1);
             }
             let cfg = match ResolvedConfig::load(&config_path) {
                 Ok(c) => c,
                 Err(e) => {
-                    eprintln!("andlink install: {e}");
+                    eprintln!("droidlinux install: {e}");
                     exit(2);
                 }
             };
@@ -378,24 +378,24 @@ fn main() {
                     }
                 }
                 Err(e) => {
-                    eprintln!("andlink install: {e}");
+                    eprintln!("droidlinux install: {e}");
                     exit(1);
                 }
             }
         }
         "uninstall" => {
             let Some(package) = positional.get(1) else {
-                eprintln!("andlink uninstall: package name is required");
+                eprintln!("droidlinux uninstall: package name is required");
                 exit(2);
             };
             if positional.len() > 2 {
-                eprintln!("andlink uninstall: too many arguments");
+                eprintln!("droidlinux uninstall: too many arguments");
                 exit(2);
             }
             let cfg = match ResolvedConfig::load(&config_path) {
                 Ok(c) => c,
                 Err(e) => {
-                    eprintln!("andlink uninstall: {e}");
+                    eprintln!("droidlinux uninstall: {e}");
                     exit(2);
                 }
             };
@@ -412,25 +412,25 @@ fn main() {
                     }
                 }
                 Err(e) => {
-                    eprintln!("andlink uninstall: {e}");
+                    eprintln!("droidlinux uninstall: {e}");
                     exit(1);
                 }
             }
         }
         "launch" => {
             let Some(package) = positional.get(1) else {
-                eprintln!("andlink launch: package name is required");
+                eprintln!("droidlinux launch: package name is required");
                 exit(2);
             };
             if positional.len() > 3 {
-                eprintln!("andlink launch: too many arguments");
+                eprintln!("droidlinux launch: too many arguments");
                 exit(2);
             }
             let activity = positional.get(2).cloned();
             let cfg = match ResolvedConfig::load(&config_path) {
                 Ok(c) => c,
                 Err(e) => {
-                    eprintln!("andlink launch: {e}");
+                    eprintln!("droidlinux launch: {e}");
                     exit(2);
                 }
             };
@@ -448,7 +448,7 @@ fn main() {
                     }
                 }
                 Err(e) => {
-                    eprintln!("andlink launch: {e}");
+                    eprintln!("droidlinux launch: {e}");
                     exit(1);
                 }
             }
@@ -460,7 +460,7 @@ fn main() {
         }
         other => {
             let _ = config::default_config_path();
-            eprintln!("andlink: unknown command {other}");
+            eprintln!("droidlinux: unknown command {other}");
             usage();
         }
     }

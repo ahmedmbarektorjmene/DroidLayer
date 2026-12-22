@@ -202,13 +202,13 @@ echo "== generating HIDL headers for hwservicemanager =="
 echo "== generating HIDL headers/sources for the B3 probe =="
 "$HOST/hidl-gen" -o "$OUT/hidl" -L c++-headers \
   -r android.hidl:"$LIBHIDL/transport" \
-  -r andlink.test:"$PROBE_DIR/interface" \
-  andlink.test@1.0::IEcho
+  -r droidlinux.test:"$PROBE_DIR/interface" \
+  droidlinux.test@1.0::IEcho
 "$HOST/hidl-gen" -o "$OUT/hidl-src" -L c++-sources \
   -r android.hidl:"$LIBHIDL/transport" \
-  -r andlink.test:"$PROBE_DIR/interface" \
-  andlink.test@1.0::IEcho
-need "$OUT/hidl-src/andlink/test/1.0/EchoAll.cpp" "generated IEcho sources"
+  -r droidlinux.test:"$PROBE_DIR/interface" \
+  droidlinux.test@1.0::IEcho
+need "$OUT/hidl-src/droidlinux/test/1.0/EchoAll.cpp" "generated IEcho sources"
 
 echo "== preparing payload-ABI libc++ config site =="
 mkdir -p "$OUT/libcxx-config" "$OUT/openssl-inc"
@@ -266,7 +266,7 @@ done
 "$CXX" -pie -o "$OUT/hwservicemanager" "$OUT"/obj/*.o "${LINK_LIBS[@]}"
 
 echo "== compiling B3 HIDL probe =="
-for src in "$PROBE_DIR/hidl_probe.cpp" "$OUT/hidl-src/andlink/test/1.0/EchoAll.cpp"; do
+for src in "$PROBE_DIR/hidl_probe.cpp" "$OUT/hidl-src/droidlinux/test/1.0/EchoAll.cpp"; do
   bn="$(basename "$src" .cpp)"
   "$CXX" "${TARGET_FLAGS[@]}" "${INC_FLAGS[@]}" -c "$src" -o "$OUT/obj-probe/$bn.o"
 done

@@ -1,10 +1,10 @@
 # Android-Linux default runtime configuration.
-# @BUNDLE@ is replaced with the runtime bundle path by andlink init / installer.
+# @BUNDLE@ is replaced with the runtime bundle path by droidlinux init / installer.
 version = 1
 [paths]
 bundle = @BUNDLE@
 # Optional Google Apps overlay root containing product/ and system_ext/.
-# If omitted, $XDG_DATA_HOME/andlink/gapps and
+# If omitted, $XDG_DATA_HOME/droidlinux/gapps and
 # /usr/share/droidlinux/gapps (installed by droidlinux-gapps) are auto-detected.
 # gapps_overlay = "/usr/share/droidlinux/gapps"
 
@@ -104,7 +104,7 @@ id = "keystore2"
 program = "/system/bin/sh"
 args = ["-c", "sleep 1; exec /system/bin/keystore2 /data/misc/keystore"]
 profile = "system"
-env = { LD_PRELOAD = "/system/lib64/libandlink_keystore_sid_preload.so" }
+env = { LD_PRELOAD = "/system/lib64/libdroidlinux_keystore_sid_preload.so" }
 property_permissions = ["keystore.*"]
 
 [[tasks]]
@@ -145,7 +145,7 @@ profile = "system"
 id = "apexd"
 program = "/system/bin/apexd"
 profile = "system"
-env = { LD_PRELOAD = "/system/lib64/libandlink_apex_mounts_preload.so" }
+env = { LD_PRELOAD = "/system/lib64/libdroidlinux_apex_mounts_preload.so" }
 property_permissions = ["apexd.*", "ro.apex.*", "sys.apex.*"]
 
 [[tasks]]
@@ -165,7 +165,7 @@ program = "/system/bin/vold"
 args = ["--blkid_context=u:r:blkid:s0", "--blkid_untrusted_context=u:r:blkid_untrusted:s0", "--fsck_context=u:r:fsck:s0", "--fsck_untrusted_context=u:r:fsck_untrusted:s0"]
 profile = "system"
 property_permissions = ["selinux.restorecon_recursive"]
-env = { LD_PRELOAD = "/system/lib64/libandlink_selinux_preload.so" }
+env = { LD_PRELOAD = "/system/lib64/libdroidlinux_selinux_preload.so" }
 
 [[tasks]]
 id = "storaged"
@@ -185,12 +185,12 @@ sockets = [
 
 [[tasks]]
 id = "allocator"
-program = "/system/vendor/bin/hw/android.hardware.graphics.allocator-service.andlink"
+program = "/system/vendor/bin/hw/android.hardware.graphics.allocator-service.droidlinux"
 profile = "system"
 
 [[tasks]]
 id = "composer"
-program = "/system/vendor/bin/hw/android.hardware.graphics.composer3-service.andlink"
+program = "/system/vendor/bin/hw/android.hardware.graphics.composer3-service.droidlinux"
 profile = "system"
 env = { ANDLINK_GRAPHICS_TRACE = "1" }
 
@@ -247,7 +247,7 @@ env = { BOOTCLASSPATH = "/apex/com.android.art/javalib/core-oj.jar:/apex/com.and
 [[tasks]]
 id = "input_bridge"
 program = "/system/bin/app_process64"
-args = ["-cp", "/system/framework/andlink-input-bridge.jar", "/system/bin", "--nice-name=andlink-input", "andlink.input.InputBridge"]
+args = ["-cp", "/system/framework/droidlinux-input-bridge.jar", "/system/bin", "--nice-name=droidlinux-input", "droidlinux.input.InputBridge"]
 profile = "system"
 uid = 1000
 gid = 1000
@@ -256,7 +256,7 @@ env = { BOOTCLASSPATH = "/apex/com.android.art/javalib/core-oj.jar:/apex/com.and
 [[tasks]]
 id = "system_server"
 program = "/system/bin/app_process64"
-args = ["-cp", "/system/framework/andlink-launcher.jar", "/system/bin", "--nice-name=system_server", "andlink.dev.SystemServerLauncher"]
+args = ["-cp", "/system/framework/droidlinux-launcher.jar", "/system/bin", "--nice-name=system_server", "droidlinux.dev.SystemServerLauncher"]
 profile = "system"
 uid = 1000
 gid = 1000

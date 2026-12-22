@@ -1,4 +1,4 @@
-package andlink.input;
+package droidlinux.input;
 
 import android.hardware.input.InputManagerGlobal;
 import android.net.LocalSocket;
@@ -28,7 +28,7 @@ import java.util.Map;
  */
 public final class InputBridge {
     private static final int INJECT_SYNC_WAIT_FOR_FINISHED = 2;
-    private static final String DEFAULT_SOCKET = "/data/.andlink-input.sock";
+    private static final String DEFAULT_SOCKET = "/data/.droidlinux-input.sock";
 
     private static InputManagerGlobal sInputManager;
     private static Method sSetActionButton;
@@ -37,7 +37,7 @@ public final class InputBridge {
     private static long sPointerDownTime;
 
     private static void log(String message) {
-        System.out.println("andlink-input: " + message);
+        System.out.println("droidlinux-input: " + message);
     }
 
     private static InputManagerGlobal inputManager() {

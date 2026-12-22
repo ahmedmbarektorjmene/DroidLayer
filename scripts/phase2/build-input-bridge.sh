@@ -24,6 +24,6 @@ javac -source 8 -target 8 -bootclasspath "$ANDROID_JAR" -d "$TMP/stub-classes" \
 javac -source 8 -target 8 -bootclasspath "$ANDROID_JAR" -cp "$TMP/stub-classes" -d "$TMP/classes" "$SRC"
 "$D8" --lib "$W/android-37.0/lib/d8.jar" --min-api 26 --output "$TMP/dex" \
   $(find "$TMP/classes" -name '*.class' -print)
-rm -f "$OUT/system/framework/andlink-input-bridge.jar"
-(cd "$TMP/dex" && zip -q -j "$OUT/system/framework/andlink-input-bridge.jar" classes.dex)
-echo "build-input-bridge: staged $OUT/system/framework/andlink-input-bridge.jar"
+rm -f "$OUT/system/framework/droidlinux-input-bridge.jar"
+(cd "$TMP/dex" && zip -q -j "$OUT/system/framework/droidlinux-input-bridge.jar" classes.dex)
+echo "build-input-bridge: staged $OUT/system/framework/droidlinux-input-bridge.jar"

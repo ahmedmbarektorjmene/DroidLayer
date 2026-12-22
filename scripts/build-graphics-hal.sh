@@ -43,7 +43,7 @@ need "$CXX" "Android NDK r30"
 need "$AIDL" "Android SDK build-tools 37 aidl"
 need "$SYSTEM_LIBDIR/libbinder_ndk.so" "payload system libs"
 need "$VENDOR_LIBDIR/android.hardware.graphics.allocator-V3-ndk.so" "payload vendor allocator V3"
-for f in allocator_service.cpp mapper_andlink.cpp composer_service.cpp graphics_hal_probe.cpp common.h native_handle_aidl.h; do
+for f in allocator_service.cpp mapper_droidlinux.cpp composer_service.cpp graphics_hal_probe.cpp common.h native_handle_aidl.h; do
   need "$HAL_DIR/$f"
 done
 
@@ -134,20 +134,20 @@ VENDOR_COMMON="$VENDOR_LIBDIR/android.hardware.common-V2-ndk.so"
 VENDOR_DRM="$VENDOR_LIBDIR/android.hardware.drm.common-V1-ndk.so"
 VENDOR_COMPOSER="$VENDOR_LIBDIR/android.hardware.graphics.composer3-V5-ndk.so"
 
-echo "== building mapper.andlink.so =="
-"$CXX" "${COMMON_FLAGS[@]}" "${INC[@]}" -shared "$HAL_DIR/mapper_andlink.cpp" \
-  -o "$OUT/mapper.andlink.so" -Wl,-soname,mapper.andlink.so "${LIB_SEARCH[@]}" \
+echo "== building mapper.droidlinux.so =="
+"$CXX" "${COMMON_FLAGS[@]}" "${INC[@]}" -shared "$HAL_DIR/mapper_droidlinux.cpp" \
+  -o "$OUT/mapper.droidlinux.so" -Wl,-soname,mapper.droidlinux.so "${LIB_SEARCH[@]}" \
   -lcutils -lc++ -lc -ldl -lm
 
 echo "== building allocator service =="
 "$CXX" "${COMMON_FLAGS[@]}" "${INC[@]}" "$HAL_DIR/allocator_service.cpp" \
-  -o "$OUT/android.hardware.graphics.allocator-service.andlink" "${LIB_SEARCH[@]}" \
+  -o "$OUT/android.hardware.graphics.allocator-service.droidlinux" "${LIB_SEARCH[@]}" \
   "$VENDOR_ALLOCATOR" "$VENDOR_GRAPHICS_COMMON" "$VENDOR_COMMON" \
   -lbinder_ndk -lbase -lcutils -llog -lc++ -lc -ldl -lm
 
 echo "== building composer3 service =="
 "$CXX" "${COMMON_FLAGS[@]}" "${INC[@]}" "$HAL_DIR/composer_service.cpp" \
-  -o "$OUT/android.hardware.graphics.composer3-service.andlink" "${LIB_SEARCH[@]}" \
+  -o "$OUT/android.hardware.graphics.composer3-service.droidlinux" "${LIB_SEARCH[@]}" \
   "$SYS_AIDL" "$SYS_GRAPHICS_COMMON" "$SYS_COMMON" "$SYS_DRM" \
   -lbinder_ndk -lbase -lcutils -llog -lc++ -lc -ldl -lm
 
@@ -174,7 +174,7 @@ echo "== provenance =="
   echo "target_libdirs: $SYSTEM_LIBDIR (system payload), $VENDOR_LIBDIR (vendor payload)"
   echo "note: dev-only build for blocker B8; not the release AOSP/Soong build"
 } > "$OUT/provenance.txt"
-(cd "$OUT" && sha256sum mapper.andlink.so android.hardware.graphics.allocator-service.andlink android.hardware.graphics.composer3-service.andlink graphics_hal_probe > SHA256SUMS)
+(cd "$OUT" && sha256sum mapper.droidlinux.so android.hardware.graphics.allocator-service.droidlinux android.hardware.graphics.composer3-service.droidlinux graphics_hal_probe > SHA256SUMS)
 cat "$OUT/SHA256SUMS"
 
 if [ "$STAGE" = 1 ]; then
@@ -187,10 +187,10 @@ if [ "$STAGE" = 1 ]; then
     cp "$src" "$dst"
     chmod "$mode" "$dst"
   }
-  stage "$OUT/android.hardware.graphics.allocator-service.andlink" "$OVERLAY/vendor/bin/hw/android.hardware.graphics.allocator-service.andlink" 755
-  stage "$OUT/android.hardware.graphics.composer3-service.andlink" "$OVERLAY/vendor/bin/hw/android.hardware.graphics.composer3-service.andlink" 755
-  stage "$OUT/mapper.andlink.so" "$OVERLAY/vendor/lib64/hw/mapper.andlink.so" 644
-  stage "$HAL_DIR/mapper.andlink.xml" "$OVERLAY/vendor/etc/vintf/manifest/mapper.andlink.xml" 644
+  stage "$OUT/android.hardware.graphics.allocator-service.droidlinux" "$OVERLAY/vendor/bin/hw/android.hardware.graphics.allocator-service.droidlinux" 755
+  stage "$OUT/android.hardware.graphics.composer3-service.droidlinux" "$OVERLAY/vendor/bin/hw/android.hardware.graphics.composer3-service.droidlinux" 755
+  stage "$OUT/mapper.droidlinux.so" "$OVERLAY/vendor/lib64/hw/mapper.droidlinux.so" 644
+  stage "$HAL_DIR/mapper.droidlinux.xml" "$OVERLAY/vendor/etc/vintf/manifest/mapper.droidlinux.xml" 644
   stage "$OUT/graphics_hal_probe" "$OVERLAY/vendor/bin/graphics_hal_probe" 755
   echo "staged: host-backed allocator/mapper/composer HALs + probe"
 fi

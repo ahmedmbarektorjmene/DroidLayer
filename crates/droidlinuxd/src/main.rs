@@ -1,14 +1,14 @@
-use andlink_runtime::apk::{inspect_apk, preflight_apk};
-use andlink_runtime::bundle::Bundle;
-use andlink_runtime::config::{self, Profile, ResolvedConfig, RestartPolicy, TaskConfig};
-use andlink_runtime::control::{
+use droidlinux_runtime::apk::{inspect_apk, preflight_apk};
+use droidlinux_runtime::bundle::Bundle;
+use droidlinux_runtime::config::{self, Profile, ResolvedConfig, RestartPolicy, TaskConfig};
+use droidlinux_runtime::control::{
     ControlRequest, ControlResponse, DaemonStatus, ExitReport, OperationResult, SessionStatus,
     StatusReport, TaskStatusReport,
 };
-use andlink_runtime::desktop;
-use andlink_runtime::idmap;
-use andlink_runtime::layout::{InstanceLock, RuntimeLayout};
-use andlink_sandbox::{
+use droidlinux_runtime::desktop;
+use droidlinux_runtime::idmap;
+use droidlinux_runtime::layout::{InstanceLock, RuntimeLayout};
+use droidlinux_sandbox::{
     SandboxSpec, SessionCommand, SessionEvent, StdioMode, TaskProfile, TaskSpec,
 };
 use std::collections::HashMap;
@@ -184,7 +184,7 @@ fn find_presenter_bin() -> Result<PathBuf, String> {
     }
     let exe = std::env::current_exe().map_err(|e| format!("current_exe: {e}"))?;
     let dir = exe.parent().unwrap_or_else(|| Path::new("."));
-    let candidate = dir.join("andlink-presenter");
+    let candidate = dir.join("droidlinux-presenter");
     let md = fs::metadata(&candidate).map_err(|e| {
         format!(
             "cannot find Wayland presenter {} ({e}); build the workspace or set ANDLINK_PRESENTER_BIN",
@@ -212,7 +212,7 @@ fn find_sandbox_bin() -> Result<PathBuf, String> {
     }
     let exe = std::env::current_exe().map_err(|e| format!("current_exe: {e}"))?;
     let dir = exe.parent().unwrap_or_else(|| Path::new("."));
-    let candidate = dir.join("andlink-sandbox");
+    let candidate = dir.join("droidlinux-sandbox");
     let md = fs::metadata(&candidate).map_err(|e| {
         format!(
             "cannot find sandbox helper {} ({e}); build the workspace or set ANDLINK_SANDBOX_BIN",
@@ -243,7 +243,7 @@ fn find_gpu_daemon(cfg: &ResolvedConfig) -> Result<PathBuf, String> {
     }
     let exe = std::env::current_exe().map_err(|e| format!("current_exe: {e}"))?;
     let dir = exe.parent().unwrap_or_else(|| Path::new("."));
-    for candidate in [dir.join("kumquat"), dir.join("andlink-gpu-daemon")] {
+    for candidate in [dir.join("kumquat"), dir.join("droidlinux-gpu-daemon")] {
         if let Ok(md) = fs::metadata(&candidate) {
             if md.is_file() && md.permissions().mode() & 0o111 != 0 {
                 return Ok(candidate);
@@ -326,7 +326,7 @@ impl Daemon {
             Err(e) => {
                 self.log(
                     "WARN",
-                    &format!("gapps shortcut: cannot resolve andlink CLI executable: {e}"),
+                    &format!("gapps shortcut: cannot resolve droidlinux CLI executable: {e}"),
                 );
                 return;
             }
@@ -860,7 +860,7 @@ exit 0
     }
 
     fn staging_root(&self) -> PathBuf {
-        self.layout.data_dir.join(".andlink-staging")
+        self.layout.data_dir.join(".droidlinux-staging")
     }
 
     fn clean_staging_root(&mut self) {
@@ -927,7 +927,7 @@ exit 0
         script: &str,
         args: Vec<String>,
     ) -> Result<(), String> {
-        let mut argv = vec!["-c".to_string(), script.to_string(), "andlink".to_string()];
+        let mut argv = vec!["-c".to_string(), script.to_string(), "droidlinux".to_string()];
         argv.extend(args);
         let task = TaskSpec {
             id: id.to_string(),
@@ -1136,7 +1136,7 @@ exit 0
             return ControlResponse::error(format!("install: chmod staged APK: {e}"));
         }
         let output_host = stage_dir.join("output");
-        let guest_dir = format!("/data/.andlink-staging/{id}");
+        let guest_dir = format!("/data/.droidlinux-staging/{id}");
         let guest_apk = format!("{guest_dir}/base.apk");
         let guest_output = format!("{guest_dir}/output");
         let script = r#"out="$1"; apk="$2"; exec >"$out" 2>&1
@@ -1180,7 +1180,7 @@ exec /system/bin/cmd package install -r --user 0 "$apk"
                 Ok(p) => p,
                 Err(e) => {
                     let err = format!(
-                        "installed package {} but cannot resolve andlink CLI executable: {e}",
+                        "installed package {} but cannot resolve droidlinux CLI executable: {e}",
                         pf.package_name
                     );
                     self.log("ERROR", &err);
@@ -1247,7 +1247,7 @@ exec /system/bin/cmd package install -r --user 0 "$apk"
             Err(e) => return ControlResponse::error(format!("launch: {e}")),
         };
         let output_host = stage_dir.join("output");
-        let guest_dir = format!("/data/.andlink-staging/{id}");
+        let guest_dir = format!("/data/.droidlinux-staging/{id}");
         let guest_output = format!("{guest_dir}/output");
         let component_arg = component.clone().unwrap_or_else(|| "-".to_string());
         let script = r#"out="$1"; pkg="$2"; component="$3"; exec >"$out" 2>&1
@@ -1339,7 +1339,7 @@ exec /system/bin/cmd activity start-activity -W -n "$component"
             Err(e) => return ControlResponse::error(format!("uninstall: {e}")),
         };
         let output_host = stage_dir.join("output");
-        let guest_dir = format!("/data/.andlink-staging/{id}");
+        let guest_dir = format!("/data/.droidlinux-staging/{id}");
         let guest_output = format!("{guest_dir}/output");
         let script = r#"out="$1"; pkg="$2"; exec >"$out" 2>&1
 i=0
@@ -1655,7 +1655,7 @@ exec /system/bin/cmd package uninstall --user 0 "$pkg"
         let frame = self
             .layout
             .data_dir
-            .join(".andlink-display")
+            .join(".droidlinux-display")
             .join("frame.bin");
         let log_path = self.layout.logs_dir.join("presenter.log");
         let log = match OpenOptions::new()
@@ -1687,8 +1687,8 @@ exec /system/bin/cmd package uninstall --user 0 "$pkg"
                 return;
             }
         };
-        let app_id = format!("andlink-{package}");
-        let input_socket = self.layout.data_dir.join(".andlink-input.sock");
+        let app_id = format!("droidlinux-{package}");
+        let input_socket = self.layout.data_dir.join(".droidlinux-input.sock");
         let mut command = Command::new(&bin);
         command
             .arg("--frame")
@@ -1915,7 +1915,7 @@ fn usage() -> ! {
     eprintln!("usage: andlinkd [--config PATH]");
     eprintln!("  Runs the Android runtime host daemon in the foreground.");
     eprintln!(
-        "  Default config: XDG_CONFIG_HOME/andlink/config.toml (or ~/.config/andlink/config.toml)"
+        "  Default config: XDG_CONFIG_HOME/droidlinux/config.toml (or ~/.config/droidlinux/config.toml)"
     );
     std::process::exit(2);
 }
@@ -1995,7 +1995,7 @@ fn main() {
     };
     // The presenter rewrites this file for every launched window; never let a
     // previous session's window geometry leak into a fresh Android boot.
-    let _ = fs::remove_file(layout.data_dir.join(".andlink-display").join("display.cfg"));
+    let _ = fs::remove_file(layout.data_dir.join(".droidlinux-display").join("display.cfg"));
     let socket = layout.socket_path();
     let _ = fs::remove_file(&socket);
     let listener = match UnixListener::bind(&socket) {

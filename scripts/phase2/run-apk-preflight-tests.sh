@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Phase 2 APK preflight acceptance test.
 # Builds the project-owned test APK, validates it through the production
-# 'andlink apk' CLI/library, and checks negative cases (corrupt, unsupported
+# 'droidlinux apk' CLI/library, and checks negative cases (corrupt, unsupported
 # ABI, unsigned). This does NOT claim PackageManager installation; see
 # android/graphics.
 set -euo pipefail
@@ -10,12 +10,12 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 cd "$ROOT"
 
-ANDLINK="$ROOT/target/debug/andlink"
+ANDLINK="$ROOT/target/debug/droidlinux"
 cargo build --workspace --offline --quiet
 "$ROOT/scripts/phase2/build-test-apk.sh"
 
 WORK="${ANDLINK_PREFLIGHT_WORK:-$ROOT/.phase2-work/apk-preflight}"
-APK="$ROOT/.phase2-work/test-apk/andlink-test.apk"
+APK="$ROOT/.phase2-work/test-apk/droidlinux-test.apk"
 LOG="$ROOT/.phase2-work/test-apk/build.log"
 rm -rf "$WORK"
 mkdir -p "$WORK"

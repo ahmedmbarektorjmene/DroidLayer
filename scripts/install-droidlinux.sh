@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Install or remove the Android-Linux host runtime system integration.
 #
-# Installs the host binaries (andlink, andlinkd, andlink-presenter, andlink-sandbox) into
+# Installs the host binaries (droidlinux, droidlinuxd, droidlinux-presenter, droidlinux-sandbox) into
 # PREFIX/bin, installs a systemd user unit by default, and can initialize the
 # per-user config with --bundle. Installation is idempotent and replaces
 # binaries atomically. DESTDIR is supported for packaging and tests.
@@ -9,7 +9,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
-SERVICE_TEMPLATE="$ROOT/packaging/andlinkd.service.in"
+SERVICE_TEMPLATE="$ROOT/packaging/droidlinuxd.service.in"
 
 PREFIX=""
 DESTDIR="${DESTDIR:-}"
@@ -38,7 +38,7 @@ Options:
   --bundle PATH        Initialize config for this runtime bundle if missing
   --config PATH        Config path for --bundle (default: user config path)
   --force-config       Overwrite an existing config when used with --bundle
-  --enable-service     Reload and enable/start andlinkd.service (user systemd)
+  --enable-service     Reload and enable/start droidlinuxd.service (user systemd)
   --uninstall          Remove installed binaries and the systemd user unit
   -h, --help           Show this help
 
@@ -149,13 +149,13 @@ reload_user_systemd() {
 
 if [ "$UNINSTALL" -eq 1 ]; then
   if [ -z "$DEST" ] && [ -n "${XDG_RUNTIME_DIR:-}" ] && command -v systemctl >/dev/null 2>&1; then
-    systemctl --user disable --now andlinkd.service >/dev/null 2>&1 || true
+    systemctl --user disable --now droidlinuxd.service >/dev/null 2>&1 || true
   fi
-  for bin in andlink andlinkd andlink-presenter andlink-sandbox; do
+  for bin in droidlinux droidlinuxd droidlinux-presenter droidlinux-sandbox; do
     rm -f "$BIN_DIR/$bin"
   done
   if [ "$DO_SYSTEMD" -eq 1 ]; then
-    rm -f "$UNIT_DIR_STAGED/andlinkd.service"
+    rm -f "$UNIT_DIR_STAGED/droidlinuxd.service"
   fi
   reload_user_systemd
   echo "install-system: removed Android-Linux binaries from $BIN_REAL"
@@ -177,25 +177,25 @@ if [ "$DO_BUILD" -eq 1 ]; then
 fi
 
 RELEASE_DIR="${CARGO_TARGET_DIR:-$ROOT/target}/release"
-for bin in andlink andlinkd andlink-presenter andlink-sandbox; do
+for bin in droidlinux droidlinuxd droidlinux-presenter droidlinux-sandbox; do
   [ -x "$RELEASE_DIR/$bin" ] || die "missing $RELEASE_DIR/$bin (run without --no-build or build the workspace first)"
 done
 
-for bin in andlink andlinkd andlink-presenter andlink-sandbox; do
+for bin in droidlinux droidlinuxd droidlinux-presenter droidlinux-sandbox; do
   install_atomic "$RELEASE_DIR/$bin" "$BIN_DIR/$bin" 0755
 done
-"$BIN_DIR/andlink" version >/dev/null || die "installed andlink binary failed to start"
-"$BIN_DIR/andlinkd" --version >/dev/null || die "installed andlinkd binary failed to start"
-"$BIN_DIR/andlink-presenter" --help >/dev/null || die "installed andlink-presenter binary failed to start"
+"$BIN_DIR/droidlinux" version >/dev/null || die "installed droidlinux binary failed to start"
+"$BIN_DIR/droidlinuxd" --version >/dev/null || die "installed droidlinuxd binary failed to start"
+"$BIN_DIR/droidlinux-presenter" --help >/dev/null || die "installed droidlinux-presenter binary failed to start"
 
 if [ "$DO_SYSTEMD" -eq 1 ]; then
   [ -f "$SERVICE_TEMPLATE" ] || die "missing unit template $SERVICE_TEMPLATE"
   mkdir -p "$UNIT_DIR_STAGED"
   escaped_bin="$(printf '%s' "$BIN_REAL" | sed 's/[\\&|]/\\&/g')"
-  tmp="$UNIT_DIR_STAGED/.andlinkd.service.new.$$"
+  tmp="$UNIT_DIR_STAGED/.droidlinuxd.service.new.$$"
   sed "s|@BINDIR@|${escaped_bin}|g" "$SERVICE_TEMPLATE" >"$tmp"
   chmod 0644 "$tmp"
-  mv -f "$tmp" "$UNIT_DIR_STAGED/andlinkd.service"
+  mv -f "$tmp" "$UNIT_DIR_STAGED/droidlinuxd.service"
   reload_user_systemd
 fi
 
@@ -209,16 +209,16 @@ if [ -n "$BUNDLE" ]; then
     if [ "$(id -u)" -eq 0 ] && [ -n "${SUDO_USER:-}" ]; then
       die "run --bundle as the desktop user, or pass --config explicitly"
     fi
-    CONFIG="${XDG_CONFIG_HOME:-${HOME}/.config}/andlink/config.toml"
+    CONFIG="${XDG_CONFIG_HOME:-${HOME}/.config}/droidlinux/config.toml"
   fi
   if [ -e "$CONFIG" ] && [ "$FORCE_CONFIG" -ne 1 ]; then
     echo "install-system: config already exists at $CONFIG (use --force-config to replace)"
   else
     mkdir -p "$(dirname "$CONFIG")"
     if [ "$FORCE_CONFIG" -eq 1 ]; then
-      "$BIN_DIR/andlink" --config "$CONFIG" init --bundle "$BUNDLE" --force >/dev/null
+      "$BIN_DIR/droidlinux" --config "$CONFIG" init --bundle "$BUNDLE" --force >/dev/null
     else
-      "$BIN_DIR/andlink" --config "$CONFIG" init --bundle "$BUNDLE" >/dev/null
+      "$BIN_DIR/droidlinux" --config "$CONFIG" init --bundle "$BUNDLE" >/dev/null
     fi
     echo "install-system: wrote config $CONFIG"
   fi
@@ -237,7 +237,7 @@ if [ "$ENABLE_SERVICE" -eq 1 ]; then
   [ -z "$DEST" ] || die "--enable-service cannot be combined with --destdir"
   command -v systemctl >/dev/null 2>&1 || die "systemctl not found"
   systemctl --user daemon-reload
-  systemctl --user enable andlinkd.service
-  systemctl --user restart andlinkd.service
-  echo "install-system: enabled and (re)started andlinkd.service"
+  systemctl --user enable droidlinuxd.service
+  systemctl --user restart droidlinuxd.service
+  echo "install-system: enabled and (re)started droidlinuxd.service"
 fi

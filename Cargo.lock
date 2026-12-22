@@ -3,49 +3,6 @@
 version = 4
 
 [[package]]
-name = "andlink-cli"
-version = "0.1.0"
-dependencies = [
- "andlink-runtime",
- "serde_json",
-]
-
-[[package]]
-name = "andlink-runtime"
-version = "0.1.0"
-dependencies = [
- "andlink-sandbox",
- "libc",
- "serde",
- "serde_json",
- "sha2",
- "toml",
- "zip",
-]
-
-[[package]]
-name = "andlink-sandbox"
-version = "0.1.0"
-dependencies = [
- "libc",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "andlinkd"
-version = "0.1.0"
-dependencies = [
- "andlink-runtime",
- "andlink-sandbox",
- "libc",
- "serde_json",
- "wayland-client",
- "wayland-protocols",
- "xkbcommon",
-]
-
-[[package]]
 name = "bitflags"
 version = "2.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -140,6 +97,49 @@ name = "downcast-rs"
 version = "1.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "75b325c5dbd37f80359721ad39aca5a29fb04c89279657cffdda8736d0c0b9d2"
+
+[[package]]
+name = "droidlinux-cli"
+version = "0.1.0"
+dependencies = [
+ "droidlinux-runtime",
+ "serde_json",
+]
+
+[[package]]
+name = "droidlinux-runtime"
+version = "0.1.0"
+dependencies = [
+ "droidlinux-sandbox",
+ "libc",
+ "serde",
+ "serde_json",
+ "sha2",
+ "toml",
+ "zip",
+]
+
+[[package]]
+name = "droidlinux-sandbox"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "droidlinuxd"
+version = "0.1.0"
+dependencies = [
+ "droidlinux-runtime",
+ "droidlinux-sandbox",
+ "libc",
+ "serde_json",
+ "wayland-client",
+ "wayland-protocols",
+ "xkbcommon",
+]
 
 [[package]]
 name = "equivalent"

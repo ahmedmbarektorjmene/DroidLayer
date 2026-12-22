@@ -13,7 +13,7 @@ pkgname=('droidlinux' 'droidlinux-gapps')
 pkgver=0.1.0
 pkgrel=2
 arch=('x86_64')
-url="https://github.com/andlink/andlink"
+url="https://github.com/droidlinux/droidlinux"
 license=('Apache-2.0' 'MIT')
 
 source=(
@@ -39,15 +39,15 @@ build() {
 
 _install_common() {
   install -Dm755 "$srcdir/droidlinux/target/release/droidlinux" "$pkgdir/usr/bin/droidlinux"
-  install -Dm755 "$srcdir/droidlinux/target/release/andlinkd" "$pkgdir/usr/bin/andlinkd"
-  install -Dm755 "$srcdir/droidlinux/target/release/andlink-presenter" "$pkgdir/usr/bin/andlink-presenter"
-  install -Dm755 "$srcdir/droidlinux/target/release/andlink-sandbox" "$pkgdir/usr/bin/andlink-sandbox"
+  install -Dm755 "$srcdir/droidlinux/target/release/droidlinuxd" "$pkgdir/usr/bin/droidlinuxd"
+  install -Dm755 "$srcdir/droidlinux/target/release/droidlinux-presenter" "$pkgdir/usr/bin/droidlinux-presenter"
+  install -Dm755 "$srcdir/droidlinux/target/release/droidlinux-sandbox" "$pkgdir/usr/bin/droidlinux-sandbox"
 
   install -d "$pkgdir/usr/lib/systemd/user"
   sed 's|@BINDIR@|/usr/bin|g' \
-    "$srcdir/droidlinux/packaging/andlinkd.service.in" \
-    > "$pkgdir/usr/lib/systemd/user/andlinkd.service"
-  chmod 0644 "$pkgdir/usr/lib/systemd/user/andlinkd.service"
+    "$srcdir/droidlinux/packaging/droidlinuxd.service.in" \
+    > "$pkgdir/usr/lib/systemd/user/droidlinuxd.service"
+  chmod 0644 "$pkgdir/usr/lib/systemd/user/droidlinuxd.service"
 }
 
 package_droidlinux() {

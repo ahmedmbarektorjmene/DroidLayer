@@ -58,7 +58,7 @@ user-facing Google apps other than Play Store are included.
 On Android 17 the GmsCore manifest also requests
 `android.permission.ACCESS_COMPANION_INFO`, a new signature|privileged
 permission absent from the pinned archive's allowlists. The staging script adds
-one supplementary file, `product/etc/permissions/privapp-permissions-andlink-gapps.xml`
+one supplementary file, `product/etc/permissions/privapp-permissions-droidlinux-gapps.xml`
 from `packaging/gapps/overlay/`, that grants only that missing permission to
 `com.google.android.gms`. The extracted LiteGapps files themselves remain
 byte-for-byte unchanged.
@@ -76,7 +76,7 @@ from the archive; entries for absent packages are inert.
       --out .phase2-work/gapps-overlay
 
 Set `paths.gapps_overlay` in the runtime config to that directory, or place the
-overlay at `$XDG_DATA_HOME/andlink/gapps` or
+overlay at `$XDG_DATA_HOME/droidlinux/gapps` or
 `/usr/share/droidlinux/gapps` (the packaged `droidlinux-gapps` location) for
 automatic discovery. The script requires `apksigner` (via `--apksigner PATH`
 or `APKSIGNER`) and re-verifies all three APK signers and pinned certificate

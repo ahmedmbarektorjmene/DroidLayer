@@ -1039,7 +1039,7 @@ impl PropertyService {
     ) -> Result<Option<Self>, String> {
         let info_path = root.join("property_info");
         if !info_path.exists() {
-            eprintln!("[andlink-property] property_info absent; property service disabled");
+            eprintln!("[droidlinux-property] property_info absent; property service disabled");
             return Ok(None);
         }
         let info = PropertyInfo::load(&info_path)?;
@@ -1102,7 +1102,7 @@ impl PropertyService {
         };
         service.seed_boot_properties(prop_files, boot_properties)?;
         eprintln!(
-            "[andlink-property] ready: {} contexts, {} seeded property values (serial {})",
+            "[droidlinux-property] ready: {} contexts, {} seeded property values (serial {})",
             service.info.contexts().len(),
             service.seeded_count(),
             service.serial_serial()
@@ -1138,19 +1138,19 @@ impl PropertyService {
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
                 Err(e) => {
-                    eprintln!("[andlink-property] accept failed: {e}");
+                    eprintln!("[droidlinux-property] accept failed: {e}");
                     break;
                 }
             };
             let _ = stream.set_nonblocking(false);
             let Some(cred) = peer_cred(stream.as_raw_fd()) else {
-                eprintln!("[andlink-property] failed to read SO_PEERCRED");
+                eprintln!("[droidlinux-property] failed to read SO_PEERCRED");
                 continue;
             };
             let task = lookup(cred.pid);
             let deadline = Instant::now() + Duration::from_secs(5);
             if let Err(e) = self.handle_client(&mut stream, cred, task, deadline) {
-                eprintln!("[andlink-property] client error: {e}");
+                eprintln!("[droidlinux-property] client error: {e}");
             }
             let _ = stream.shutdown(Shutdown::Both);
         }
@@ -1187,7 +1187,7 @@ impl PropertyService {
                 let result = self.handle_property_set(&name, &value, &cred, task);
                 if result != PROP_SUCCESS {
                     eprintln!(
-                        "[andlink-property] v1 set '{name}' from pid={} uid={} denied/failed: {:#x}",
+                        "[droidlinux-property] v1 set '{name}' from pid={} uid={} denied/failed: {:#x}",
                         cred.pid, cred.uid, result
                     );
                 }
@@ -1288,7 +1288,7 @@ impl PropertyService {
             self.control_requests
                 .push((name.to_string(), value.to_string()));
             eprintln!(
-                "[andlink-property] task={} pid={} uid={} control {}={}",
+                "[droidlinux-property] task={} pid={} uid={} control {}={}",
                 task.map(|t| t.id.as_str()).unwrap_or("?"),
                 cred.pid,
                 cred.uid,
@@ -1305,7 +1305,7 @@ impl PropertyService {
             // so no labels can be applied here; complete the property protocol
             // under the same explicit per-task ACL instead of hanging vold.
             eprintln!(
-                "[andlink-property] task={} pid={} uid={} restorecon {} (host has no SELinux; no relabel)",
+                "[droidlinux-property] task={} pid={} uid={} restorecon {} (host has no SELinux; no relabel)",
                 task.map(|t| t.id.as_str()).unwrap_or("?"),
                 cred.pid,
                 cred.uid,
@@ -1314,7 +1314,7 @@ impl PropertyService {
             let res = self.set_internal(name, value, Some(&info));
             if res == PROP_SUCCESS {
                 eprintln!(
-                    "[andlink-property] task={} pid={} uid={} set {}={} (context {})",
+                    "[droidlinux-property] task={} pid={} uid={} set {}={} (context {})",
                     task.map(|t| t.id.as_str()).unwrap_or("?"),
                     cred.pid,
                     cred.uid,
@@ -1328,7 +1328,7 @@ impl PropertyService {
         let res = self.set_internal(name, value, Some(&info));
         if res == PROP_SUCCESS {
             eprintln!(
-                "[andlink-property] task={} pid={} uid={} set {}={} (context {})",
+                "[droidlinux-property] task={} pid={} uid={} set {}={} (context {})",
                 task.map(|t| t.id.as_str()).unwrap_or("?"),
                 cred.pid,
                 cred.uid,
@@ -1342,7 +1342,7 @@ impl PropertyService {
 
     fn log_deny(&self, cred: &PeerCred, task: Option<&crate::TaskSpec>, name: &str, reason: &str) {
         eprintln!(
-            "[andlink-property] deny '{}' task={} pid={} uid={} gid={}: {}",
+            "[droidlinux-property] deny '{}' task={} pid={} uid={} gid={}: {}",
             name,
             task.map(|t| t.id.as_str()).unwrap_or("unmanaged"),
             cred.pid,
@@ -1435,12 +1435,12 @@ impl PropertyService {
                 Ok(text) => {
                     let count = parse_prop_file(&text, &mut props);
                     eprintln!(
-                        "[andlink-property] loaded {count} entries from {}",
+                        "[droidlinux-property] loaded {count} entries from {}",
                         file.display()
                     );
                 }
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-                Err(e) => eprintln!("[andlink-property] cannot read {}: {e}", file.display()),
+                Err(e) => eprintln!("[droidlinux-property] cannot read {}: {e}", file.display()),
             }
         }
         // product/etc/build.prop is canonical since S; older bundles used /product/build.prop.
@@ -1452,7 +1452,7 @@ impl PropertyService {
         match self.set_trusted("ro.property_service.version", "2") {
             PROP_SUCCESS => self.seeded += 1,
             code => {
-                eprintln!("[andlink-property] failed to set ro.property_service.version: {code:#x}")
+                eprintln!("[droidlinux-property] failed to set ro.property_service.version: {code:#x}")
             }
         }
         let attempted = props.len();
@@ -1462,12 +1462,12 @@ impl PropertyService {
             if code == PROP_SUCCESS {
                 applied += 1;
             } else {
-                eprintln!("[andlink-property] boot prop {name} rejected: {code:#x}");
+                eprintln!("[droidlinux-property] boot prop {name} rejected: {code:#x}");
             }
         }
         self.seeded += applied;
         eprintln!(
-            "[andlink-property] applied {applied}/{attempted} boot properties from build.prop files"
+            "[droidlinux-property] applied {applied}/{attempted} boot properties from build.prop files"
         );
         let boot_attempted = boot_properties.len();
         let mut boot_applied = 0usize;
@@ -1488,12 +1488,12 @@ impl PropertyService {
                 ));
             }
             boot_applied += 1;
-            eprintln!("[andlink-property] configured boot property {name}={value}");
+            eprintln!("[droidlinux-property] configured boot property {name}={value}");
         }
         if boot_attempted > 0 {
             self.seeded += boot_applied;
             eprintln!(
-                "[andlink-property] applied {boot_applied}/{boot_attempted} configured boot properties"
+                "[droidlinux-property] applied {boot_applied}/{boot_attempted} configured boot properties"
             );
         }
         self.derive_boot_properties();
@@ -1508,10 +1508,10 @@ impl PropertyService {
         if code == PROP_SUCCESS {
             self.seeded += 1;
             if log {
-                eprintln!("[andlink-property] derived {name}={value}");
+                eprintln!("[droidlinux-property] derived {name}={value}");
             }
         } else {
-            eprintln!("[andlink-property] derive {name}={value} rejected: {code:#x}");
+            eprintln!("[droidlinux-property] derive {name}={value} rejected: {code:#x}");
         }
     }
 
@@ -1732,7 +1732,7 @@ mod tests {
 
     fn tmpdir(tag: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!(
-            "andlink-property-test-{tag}-{}-{}",
+            "droidlinux-property-test-{tag}-{}-{}",
             std::process::id(),
             NEXT.fetch_add(1, AtomicOrdering::Relaxed)
         ));

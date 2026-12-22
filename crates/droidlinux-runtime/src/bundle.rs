@@ -99,7 +99,7 @@ mod tests {
 
     fn fixture(tag: &str, manifest: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
-            "andlink-bundle-test-{tag}-{}-{}",
+            "droidlinux-bundle-test-{tag}-{}-{}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
