@@ -71,7 +71,7 @@ command -v unzip >/dev/null 2>&1 || die "unzip not found"
 command -v tar >/dev/null 2>&1 || die "tar not found"
 command -v python3 >/dev/null 2>&1 || die "python3 not found"
 
-size="$(stat -c '%s' "$ARCHIVE")"
+size="$(stat -Lc '%s' "$ARCHIVE")"
 [ "$size" = "$EXPECTED_SIZE" ] || die "archive size $size, expected $EXPECTED_SIZE"
 actual_sha256="$(sha256sum "$ARCHIVE" | awk '{print $1}')"
 [ "$actual_sha256" = "$EXPECTED_SHA256" ] || die "archive SHA-256 $actual_sha256, expected $EXPECTED_SHA256"

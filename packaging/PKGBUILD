@@ -28,6 +28,7 @@ sha256sums=(
   'SKIP'
   '664da494bde0ca2d11e68905137738da81b3c4b1da716784ac20e487e4823fc1'
 )
+noextract=("$_gapps_zip")
 
 makedepends=('cargo' 'git' 'android-tools')
 depends=('glibc' 'gcc-libs' 'libxkbcommon' 'wayland' 'shadow' 'systemd')
