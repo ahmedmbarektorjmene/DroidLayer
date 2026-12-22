@@ -1,4 +1,4 @@
-use andlink_runtime::apk::preflight_apk;
+use andlink_runtime::apk::{inspect_apk, preflight_apk};
 use andlink_runtime::bundle::Bundle;
 use andlink_runtime::config::{self, Profile, ResolvedConfig, RestartPolicy, TaskConfig};
 use andlink_runtime::control::{
@@ -46,6 +46,25 @@ fn now_ms() -> u128 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis()
+}
+
+fn collect_apk_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
+    let entries = fs::read_dir(dir).map_err(|e| format!("read {}: {e}", dir.display()))?;
+    for entry in entries {
+        let entry = entry.map_err(|e| format!("read {}: {e}", dir.display()))?;
+        let path = entry.path();
+        let file_type = entry
+            .file_type()
+            .map_err(|e| format!("stat {}: {e}", path.display()))?;
+        if file_type.is_dir() {
+            collect_apk_files(&path, out)?;
+        } else if file_type.is_file()
+            && path.extension().and_then(|ext| ext.to_str()) == Some("apk")
+        {
+            out.push(path);
+        }
+    }
+    Ok(())
 }
 
 struct Logger {
@@ -244,6 +263,71 @@ fn send_session_command(stream: &mut UnixStream, cmd: &SessionCommand) -> Result
 impl Daemon {
     fn log(&mut self, level: &str, msg: &str) {
         self.logger.log(level, msg);
+    }
+
+    /// Publish desktop shortcuts for launcher apps that are already present in
+    /// the optional GApps overlay. Unlike the install command there is no
+    /// PackageManager install operation to hook into for preinstalled APKs.
+    fn sync_gapps_overlay_shortcuts(&mut self) {
+        let Some(overlay) = self.spec.gapps_overlay.clone() else {
+            return;
+        };
+        let mut apks = Vec::new();
+        for root in [&overlay.product, &overlay.system_ext] {
+            if let Err(e) = collect_apk_files(root, &mut apks) {
+                self.log(
+                    "WARN",
+                    &format!("gapps shortcut: scanning {}: {e}", root.display()),
+                );
+            }
+        }
+        apks.sort();
+        if apks.is_empty() {
+            return;
+        }
+        let executable = match std::env::current_exe()
+            .map_err(|e| format!("current_exe: {e}"))
+            .and_then(|p| desktop::resolve_cli_executable(&p))
+        {
+            Ok(p) => p,
+            Err(e) => {
+                self.log(
+                    "WARN",
+                    &format!("gapps shortcut: cannot resolve andlink CLI executable: {e}"),
+                );
+                return;
+            }
+        };
+        for apk in apks {
+            let info = match inspect_apk(&apk) {
+                Ok(info) => info,
+                Err(e) => {
+                    self.log(
+                        "WARN",
+                        &format!("gapps shortcut: inspect {}: {e}", apk.display()),
+                    );
+                    continue;
+                }
+            };
+            match desktop::sync_installed_app(&info, &self.cfg.config_path, &executable) {
+                Ok(outcome) => {
+                    self.log(
+                        "INFO",
+                        &format!(
+                            "preinstalled package {}: {}",
+                            info.package_name,
+                            outcome.describe()
+                        ),
+                    );
+                }
+                Err(e) => {
+                    self.log(
+                        "WARN",
+                        &format!("gapps shortcut: package {}: {e}", info.package_name),
+                    );
+                }
+            }
+        }
     }
 
     fn status_report(&self) -> StatusReport {
@@ -1542,6 +1626,7 @@ exec /system/bin/cmd package uninstall --user 0 "$pkg"
             ),
         );
         self.clean_staging_root();
+        self.sync_gapps_overlay_shortcuts();
         self.start_session();
         loop {
             if STOP_REQUESTED.load(Ordering::Relaxed) {
@@ -1752,6 +1837,21 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn collects_apk_files_recursively() {
+        let dir =
+            std::env::temp_dir().join(format!("andlinkd-overlay-apks-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("system_ext/priv-app/App")).unwrap();
+        fs::write(dir.join("system_ext/priv-app/App/App.apk"), b"apk").unwrap();
+        fs::write(dir.join("system_ext/priv-app/App/readme.txt"), b"txt").unwrap();
+        let mut found = Vec::new();
+        collect_apk_files(&dir, &mut found).unwrap();
+        found.sort();
+        assert_eq!(found, vec![dir.join("system_ext/priv-app/App/App.apk")]);
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn validates_package_names() {

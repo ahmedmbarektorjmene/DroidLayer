@@ -12,7 +12,7 @@
 pkgbase=droidlinux
 pkgname=('droidlinux' 'droidlinux-gapps')
 pkgver=0.1.0
-pkgrel=1
+pkgrel=2
 arch=('x86_64')
 url="https://github.com/andlink/andlink"
 license=('Apache-2.0' 'MIT')
