@@ -1330,7 +1330,7 @@ impl State {
                 return false;
             }
         };
-        if let Some(surface) = self.surface.as_ref() {
+        if let Some(surface) = self.content_surface.as_ref().or(self.surface.as_ref()) {
             surface.attach(Some(&copied), 0, 0);
             surface.damage(0, 0, target_width as i32, target_height as i32);
             surface.commit();
