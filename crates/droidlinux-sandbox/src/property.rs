@@ -1452,7 +1452,9 @@ impl PropertyService {
         match self.set_trusted("ro.property_service.version", "2") {
             PROP_SUCCESS => self.seeded += 1,
             code => {
-                eprintln!("[droidlinux-property] failed to set ro.property_service.version: {code:#x}")
+                eprintln!(
+                    "[droidlinux-property] failed to set ro.property_service.version: {code:#x}"
+                )
             }
         }
         let attempted = props.len();

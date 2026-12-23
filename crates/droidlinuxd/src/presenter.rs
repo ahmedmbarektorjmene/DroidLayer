@@ -19,8 +19,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{fence, Ordering};
 use std::time::{Duration, Instant};
 use wayland_client::protocol::{
-    wl_buffer, wl_compositor, wl_subcompositor, wl_subsurface, wl_keyboard, wl_pointer, wl_registry, wl_seat, wl_shm, wl_shm_pool,
-    wl_surface,
+    wl_buffer, wl_compositor, wl_keyboard, wl_pointer, wl_registry, wl_seat, wl_shm, wl_shm_pool,
+    wl_subcompositor, wl_subsurface, wl_surface,
 };
 use wayland_client::{delegate_noop, Connection, Dispatch, QueueHandle, WEnum};
 use wayland_protocols::wp::cursor_shape::v1::client::{
@@ -139,10 +139,7 @@ impl DisplayFrameSocket {
     }
 
     fn poll_fd(&self) -> RawFd {
-        self.stream
-            .as_ref()
-            .map(|s| s.as_raw_fd())
-            .unwrap_or(-1)
+        self.stream.as_ref().map(|s| s.as_raw_fd()).unwrap_or(-1)
     }
 
     fn ensure_connected(&mut self) {
@@ -211,9 +208,7 @@ impl DisplayFrameSocket {
         unsafe {
             let mut cmsg = libc::CMSG_FIRSTHDR(&msg);
             while !cmsg.is_null() {
-                if (*cmsg).cmsg_level == libc::SOL_SOCKET
-                    && (*cmsg).cmsg_type == libc::SCM_RIGHTS
-                {
+                if (*cmsg).cmsg_level == libc::SOL_SOCKET && (*cmsg).cmsg_type == libc::SCM_RIGHTS {
                     let payload = (*cmsg).cmsg_len as usize - libc::CMSG_LEN(0) as usize;
                     let count = payload / std::mem::size_of::<RawFd>();
                     let ptr = libc::CMSG_DATA(cmsg).cast::<RawFd>();
@@ -241,7 +236,9 @@ impl DisplayFrameSocket {
         let mut iter = raw_fds.into_iter();
         let fd = unsafe { OwnedFd::from_raw_fd(iter.next().unwrap()) };
         let want_fence = (parsed.flags & DISPLAY_FRAME_FLAG_HAS_FENCE) != 0;
-        let fence = iter.map(|raw| unsafe { OwnedFd::from_raw_fd(raw) }).find(|_| want_fence);
+        let fence = iter
+            .map(|raw| unsafe { OwnedFd::from_raw_fd(raw) })
+            .find(|_| want_fence);
         Some(ReceivedFrame {
             msg: parsed,
             fd,
@@ -1056,8 +1053,7 @@ impl State {
     }
 
     fn render_titlebar(&mut self, qh: &QueueHandle<Self>) {
-        let (Some(shm), Some(surface)) = (self.shm.as_ref(), self.titlebar_surface.as_ref())
-        else {
+        let (Some(shm), Some(surface)) = (self.shm.as_ref(), self.titlebar_surface.as_ref()) else {
             return;
         };
         const WIDTH: i32 = 1280;
@@ -1092,7 +1088,8 @@ impl State {
                 }
             }
             let size = (WIDTH * TITLEBAR_HEIGHT * 4) as i32;
-            let fd = unsafe { libc::memfd_create(b"titlebar\0".as_ptr().cast(), libc::MFD_CLOEXEC) };
+            let fd =
+                unsafe { libc::memfd_create(b"titlebar\0".as_ptr().cast(), libc::MFD_CLOEXEC) };
             if fd < 0 {
                 return;
             }
@@ -1116,11 +1113,7 @@ impl State {
                 return;
             }
             unsafe {
-                std::ptr::copy_nonoverlapping(
-                    data.as_ptr(),
-                    ptr.cast::<u8>(),
-                    data.len(),
-                );
+                std::ptr::copy_nonoverlapping(data.as_ptr(), ptr.cast::<u8>(), data.len());
             }
             unsafe {
                 libc::munmap(ptr.cast::<libc::c_void>(), size);
@@ -1185,7 +1178,8 @@ impl State {
         if self.viewport.is_some() {
             return;
         }
-        let (Some(manager), Some(surface)) = (self.viewporter.as_ref(), self.content_surface.as_ref())
+        let (Some(manager), Some(surface)) =
+            (self.viewporter.as_ref(), self.content_surface.as_ref())
         else {
             return;
         };
@@ -1341,11 +1335,7 @@ impl State {
             false
         }
     }
-    fn present_dmabuf(
-        &mut self,
-        frame: &ReceivedFrame,
-        qh: &QueueHandle<Self>,
-    ) -> bool {
+    fn present_dmabuf(&mut self, frame: &ReceivedFrame, qh: &QueueHandle<Self>) -> bool {
         if !self.configured {
             return false;
         }
@@ -1385,7 +1375,8 @@ impl State {
             BufferSlot::Dmabuf(index),
         );
         params.destroy();
-        self.dmabuf_buffers.push(DmabufBuffer { buffer, busy: true });
+        self.dmabuf_buffers
+            .push(DmabufBuffer { buffer, busy: true });
         // The wl_buffer request references the fd, so the client-side fd can
         // be dropped after the Wayland connection has flushed the request; we
         // retain the source frame for resize re-presentation instead.
@@ -1475,18 +1466,21 @@ impl Dispatch<wl_registry::WlRegistry, ()> for State {
                     state.shm = Some(shm);
                 }
                 "zwp_linux_dmabuf_v1" => {
-                    let dmabuf = registry
-                        .bind::<zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1, _, _>(
-                            name,
-                            version.min(4),
-                            qh,
-                            (),
-                        );
+                    let dmabuf = registry.bind::<zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1, _, _>(
+                        name,
+                        version.min(4),
+                        qh,
+                        (),
+                    );
                     state.dmabuf = Some(dmabuf);
                 }
                 "wp_viewporter" => {
-                    let viewporter = registry
-                        .bind::<wp_viewporter::WpViewporter, _, _>(name, version.min(1), qh, ());
+                    let viewporter = registry.bind::<wp_viewporter::WpViewporter, _, _>(
+                        name,
+                        version.min(1),
+                        qh,
+                        (),
+                    );
                     state.viewporter = Some(viewporter);
                     state.try_init_window(qh);
                 }
@@ -2153,9 +2147,7 @@ mod tests {
 
     #[test]
     fn back_button_hit_test() {
-        let in_btn = |x: f64, y: f64| -> bool {
-            x >= 12.0 && x < 44.0 && y >= 8.0 && y < 40.0
-        };
+        let in_btn = |x: f64, y: f64| -> bool { x >= 12.0 && x < 44.0 && y >= 8.0 && y < 40.0 };
         assert!(in_btn(20.0, 20.0));
         assert!(!in_btn(50.0, 20.0));
         assert!(!in_btn(20.0, 50.0));

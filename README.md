@@ -91,15 +91,14 @@ by it.
   derives the internal display's logical density from the active display mode
   DPI reported by the composer HAL instead of the fixed static panel density,
   so the Android UI scales when the Wayland window is resized.
-- **Optional Google Apps overlay:** `paths.gapps_overlay` (or auto-discovery at
-  `$XDG_DATA_HOME/droidlinux/gapps` / `$XDG_DATA_HOME/droidlinux/gapps` /
-  `/usr/local/share/droidlinux/gapps` / `/opt/droidlinux/gapps`) layers a
-  read-only overlayfs `product` and `system_ext` above the base bundle. The
-  curated overlay from the verified LiteGapps x86_64 Android 17 archive contains
-  only Play Store, Google Play services, Google Services Framework and their
-  required permission/sysconfig files; no other Google apps are included.
-  `packaging/PKGBUILD` defines the mutually exclusive `droidlinux` and
-  `droidlinux-gapps` Arch packages.
+- **Optional Google Apps:** `droidlinux init --gapps` (with
+  `--gapps-archive PATH` or `LITEGAPPS_ARCHIVE`) verifies the pinned LiteGapps
+  x86_64 Android 17 archive, its SHA-256, and the original APK signer
+  certificates, then merges only Play Store, Google Play services, Google
+  Services Framework and their required permission/sysconfig files directly
+  into the staged bundle's `product/` and `system_ext/`. No other Google apps
+  are included and the Google APKs are never re-signed. Without `--gapps` the
+  runtime is installed without Google packages.
 
 **Not yet achieved:** complete framework/desktop bring-up (SystemUI/Bluetooth
 property permissions, SELinux gaps, DisplayManager integration), ANGLE GLES
@@ -135,9 +134,13 @@ optionally initialize a per-user config:
     # Remove installed binaries and unit (config, data and APKs are preserved)
     scripts/install-system.sh --uninstall
 
-`droidlinux init --bundle PATH` writes the canonical Android runtime task list
-and boot properties from `packaging/droidlinux-config.toml.in`, so a fresh
-install starts a working session. Use `--force-config` with the installer to
+`droidlinux init` installs the Android runtime bundle (default
+`/opt/droidlinux`) through `scripts/install.sh` and then writes the canonical
+Android runtime task list and boot properties from
+`packaging/droidlinux-config.toml.in`, so a fresh install starts a working
+session. Pass `--gapps --gapps-archive PATH` to include the verified Google
+Apps packages; `--apksigner PATH` overrides the auto-detected
+`android-tools`/SDK `apksigner`. Use `--force-config` with the installer to
 replace an existing config (for example a config created by an older build).
 
 Installed APKs get a managed desktop entry under

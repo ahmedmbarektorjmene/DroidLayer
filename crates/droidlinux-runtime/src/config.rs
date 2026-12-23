@@ -271,17 +271,21 @@ impl ResolvedConfig {
                 return Err("graphics socket paths must not be empty".into());
             }
             if self.graphics.gpu_socket_path == self.graphics.allocator_socket_path {
-                return Err("graphics.gpu_socket_path and graphics.allocator_socket_path must differ".into());
+                return Err(
+                    "graphics.gpu_socket_path and graphics.allocator_socket_path must differ"
+                        .into(),
+                );
             }
             if self.graphics.renderer_features.len() > 4096 {
                 return Err("graphics.renderer_features is too long".into());
             }
             if let Some(m) = &self.graphics.drm_modifier {
-                let parsed = if let Some(hex) = m.strip_prefix("0x").or_else(|| m.strip_prefix("0X")) {
-                    u64::from_str_radix(hex, 16)
-                } else {
-                    m.parse::<u64>()
-                };
+                let parsed =
+                    if let Some(hex) = m.strip_prefix("0x").or_else(|| m.strip_prefix("0X")) {
+                        u64::from_str_radix(hex, 16)
+                    } else {
+                        m.parse::<u64>()
+                    };
                 if parsed.is_err() {
                     return Err("graphics.drm_modifier must be an unsigned integer".into());
                 }

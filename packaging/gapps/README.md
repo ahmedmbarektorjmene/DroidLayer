@@ -71,16 +71,19 @@ from the archive; entries for absent packages are inert.
 
 ## Staging
 
-    scripts/prepare-gapps-overlay.sh \
-      --archive /path/to/LiteGapps-x86_64-17.0-20261204-official.zip \
-      --out .phase2-work/gapps-overlay
+    droidlinux init --gapps \
+      --gapps-archive /path/to/LiteGapps-x86_64-17.0-20261204-official.zip
 
-Set `paths.gapps_overlay` in the runtime config to that directory, or place the
-overlay at `$XDG_DATA_HOME/droidlinux/gapps` or
-`/usr/share/droidlinux/gapps` (the packaged `droidlinux-gapps` location) for
-automatic discovery. The script requires `apksigner` (via `--apksigner PATH`
-or `APKSIGNER`) and re-verifies all three APK signers and pinned certificate
-digests on every run.
+`droidlinux init` runs `scripts/install.sh`, which verifies the archive
+SHA-256, extracts only the 11 allowlisted files, re-verifies all three APK
+signers against the pinned certificate digests, checks the native library ABIs,
+and merges the files into the staged bundle's `product/` and `system_ext/`.
+The three pinned signer fingerprints are built into `scripts/install.sh`;
+`--apksigner PATH` (or the `APKSIGNER` environment variable) overrides the
+automatic lookup of `apksigner` in `PATH`, repo build-tools or Android SDK
+build-tools. The supplementary Android 17 allowlist file is installed from
+`packaging/gapps/overlay/` (or `/usr/share/droidlinux/gapps/overlay/` in a
+package installation).
 
 ## Certification caveat
 

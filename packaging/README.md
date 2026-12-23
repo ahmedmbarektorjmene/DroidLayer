@@ -33,10 +33,12 @@ Arch/CachyOS split package:
   existing download). Set `DROIDLINUX_REPO` to a published repository URL for a
   release build.
 - The runtime bundle is still provisioned separately from the host package with
-  `droidlinux init --bundle PATH` (see the bundle contract below). The GApps
-  variant's overlay is discovered automatically by the daemon; no config edit
-  is required. GApps contents and verification evidence are documented in
-  `packaging/gapps/README.md`.
+  `droidlinux init` (default bundle path `/opt/droidlinux`; see the bundle
+  contract below). The package installs the supplementary GApps assets under
+  `/usr/share/droidlinux/gapps`, and `droidlinux init --gapps
+  --gapps-archive PATH` merges the verified Google packages into the bundle's
+  `product/` and `system_ext/`. GApps contents and verification evidence are
+  documented in `packaging/gapps/README.md`.
 
 Planned separation:
 

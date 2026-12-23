@@ -48,7 +48,6 @@ fn now_ms() -> u128 {
         .as_millis()
 }
 
-
 struct Logger {
     file: File,
 }
@@ -209,17 +208,25 @@ fn find_sandbox_bin() -> Result<PathBuf, String> {
 
 fn find_gpu_daemon(cfg: &ResolvedConfig) -> Result<PathBuf, String> {
     if let Some(p) = cfg.graphics.gpu_daemon.as_ref() {
-        let md = fs::metadata(p).map_err(|e| format!("graphics.gpu_daemon {}: {e}", p.display()))?;
+        let md =
+            fs::metadata(p).map_err(|e| format!("graphics.gpu_daemon {}: {e}", p.display()))?;
         if !md.is_file() || md.permissions().mode() & 0o111 == 0 {
-            return Err(format!("graphics.gpu_daemon {} is not executable", p.display()));
+            return Err(format!(
+                "graphics.gpu_daemon {} is not executable",
+                p.display()
+            ));
         }
         return Ok(p.clone());
     }
     if let Some(p) = std::env::var_os("ANDLINK_GPU_DAEMON") {
         let p = PathBuf::from(p);
-        let md = fs::metadata(&p).map_err(|e| format!("ANDLINK_GPU_DAEMON {}: {e}", p.display()))?;
+        let md =
+            fs::metadata(&p).map_err(|e| format!("ANDLINK_GPU_DAEMON {}: {e}", p.display()))?;
         if !md.is_file() || md.permissions().mode() & 0o111 == 0 {
-            return Err(format!("ANDLINK_GPU_DAEMON {} is not executable", p.display()));
+            return Err(format!(
+                "ANDLINK_GPU_DAEMON {} is not executable",
+                p.display()
+            ));
         }
         return Ok(p);
     }
@@ -844,7 +851,11 @@ exit 0
         script: &str,
         args: Vec<String>,
     ) -> Result<(), String> {
-        let mut argv = vec!["-c".to_string(), script.to_string(), "droidlinux".to_string()];
+        let mut argv = vec![
+            "-c".to_string(),
+            script.to_string(),
+            "droidlinux".to_string(),
+        ];
         argv.extend(args);
         let task = TaskSpec {
             id: id.to_string(),
@@ -1421,7 +1432,12 @@ exec /system/bin/cmd package uninstall --user 0 "$pkg"
 exec /system/bin/cmd activity force-stop "$pkg"
 "#;
                 if self
-                    .spawn_op_task(&id, "force-stop", script, vec![guest_output, package.clone()])
+                    .spawn_op_task(
+                        &id,
+                        "force-stop",
+                        script,
+                        vec![guest_output, package.clone()],
+                    )
                     .is_ok()
                 {
                     let _ = self.wait_for_op(&id, std::time::Duration::from_secs(30));
@@ -1436,10 +1452,7 @@ exec /system/bin/cmd activity force-stop "$pkg"
             let pid = child.id();
             let _ = child.kill();
             let _ = child.wait();
-            self.log(
-                "INFO",
-                &format!("stopped GPU daemon pid={pid} ({reason})"),
-            );
+            self.log("INFO", &format!("stopped GPU daemon pid={pid} ({reason})"));
         }
     }
 
@@ -1591,11 +1604,17 @@ exec /system/bin/cmd activity force-stop "$pkg"
                         "GPU daemon sockets not ready yet; continuing startup",
                     );
                 }
-                self.log("INFO", &format!("started GPU daemon pid={pid} bin={}", bin.display()));
+                self.log(
+                    "INFO",
+                    &format!("started GPU daemon pid={pid} bin={}", bin.display()),
+                );
                 self.gpu_daemon = Some(child);
             }
             Err(e) => {
-                self.log("ERROR", &format!("GPU daemon: spawn {}: {e}", bin.display()));
+                self.log(
+                    "ERROR",
+                    &format!("GPU daemon: spawn {}: {e}", bin.display()),
+                );
                 self.gpu_retry_at = Some(Instant::now() + Duration::from_secs(2));
             }
         }
@@ -1969,7 +1988,12 @@ fn main() {
     };
     // The presenter rewrites this file for every launched window; never let a
     // previous session's window geometry leak into a fresh Android boot.
-    let _ = fs::remove_file(layout.data_dir.join(".droidlinux-display").join("display.cfg"));
+    let _ = fs::remove_file(
+        layout
+            .data_dir
+            .join(".droidlinux-display")
+            .join("display.cfg"),
+    );
     let socket = layout.socket_path();
     let _ = fs::remove_file(&socket);
     let listener = match UnixListener::bind(&socket) {

@@ -1,59 +1,86 @@
+
 # Maintainer: Android-Linux contributors
-#
-# Build from a checked-out Android-Linux tree. The runtime bundle is installed
-# separately with `droidlinux init --bundle PATH`; the droidlinux-gapps variant
-# additionally installs the verified curated Google Apps overlay in the Android
-# system directory, which the runtime discovers automatically.
-#
-# The working tree is copied from the local Git repository by default. For a
-# release build set DROIDLINUX_REPO to a published repository URL.
 
 pkgbase=droidlinux
 pkgname=('droidlinux')
 pkgver=0.1.0
 pkgrel=2
+pkgdesc="Android application runtime"
 arch=('x86_64')
 url="https://github.com/ahmedmbarektorjmene/droidlinux"
 license=('Apache-2.0')
 
-source=(
-  "droidlinux::git+$_repo"
+makedepends=(
+  'cargo'
+  'git'
+  'android-tools'
 )
-sha256sums=(
-  'SKIP'
-)
-noextract=()
 
-makedepends=('cargo' 'git' 'android-tools')
-depends=('glibc' 'gcc-libs' 'libxkbcommon' 'wayland' 'shadow' 'systemd')
+depends=(
+  'glibc'
+  'gcc-libs'
+  'libxkbcommon'
+  'wayland'
+  'shadow'
+  'systemd'
+)
+
+# Local repository source; no remote Git checkout required.
+source=()
+sha256sums=()
 
 prepare() {
-  # GApps overlay is prepared during first runtime init, not during build
-  :
+  local repo_root
+  repo_root="$(realpath "$startdir/..")"
+
+  echo "==> Preparing local source: $repo_root"
+
+  mkdir -p "$srcdir/droidlinux"
+
+  tar \
+    --exclude='./.git' \
+    --exclude='./target' \
+    --exclude='./.phase1-work' \
+    --exclude='./.phase2-work' \
+    --exclude='./packaging/src' \
+    --exclude='./packaging/pkg' \
+    -C "$repo_root" \
+    -cf - . |
+    tar -C "$srcdir/droidlinux" -xf -
 }
 
 build() {
   cd "$srcdir/droidlinux"
+
   cargo build --release --workspace --locked
 }
 
-_install_common() {
-  install -Dm755 "$srcdir/droidlinux/target/release/droidlinux" "$pkgdir/usr/bin/droidlinux"
-  install -Dm755 "$srcdir/droidlinux/target/release/droidlinuxd" "$pkgdir/usr/bin/droidlinuxd"
-  install -Dm755 "$srcdir/droidlinux/target/release/droidlinux-presenter" "$pkgdir/usr/bin/droidlinux-presenter"
-  install -Dm755 "$srcdir/droidlinux/target/release/droidlinux-sandbox" "$pkgdir/usr/bin/droidlinux-sandbox"
-  install -Dm755 "$srcdir/droidlinux/scripts/install.sh" "$pkgdir/usr/share/droidlinux/install.sh"
+package_droidlinux() {
+  local root="$srcdir/droidlinux"
+
+  install -Dm755 "$root/target/release/droidlinux" \
+    "$pkgdir/usr/bin/droidlinux"
+
+  install -Dm755 "$root/target/release/droidlinuxd" \
+    "$pkgdir/usr/bin/droidlinuxd"
+
+  install -Dm755 "$root/target/release/droidlinux-presenter" \
+    "$pkgdir/usr/bin/droidlinux-presenter"
+
+  install -Dm755 "$root/target/release/droidlinux-sandbox" \
+    "$pkgdir/usr/bin/droidlinux-sandbox"
+
+  install -Dm755 "$root/scripts/install.sh" \
+    "$pkgdir/usr/share/droidlinux/install.sh"
+
+  install -d "$pkgdir/usr/share/droidlinux/gapps"
+  cp -a "$root/packaging/gapps/." "$pkgdir/usr/share/droidlinux/gapps/"
 
   install -d "$pkgdir/usr/lib/systemd/user"
+
   sed 's|@BINDIR@|/usr/bin|g' \
-    "$srcdir/droidlinux/packaging/droidlinuxd.service.in" \
+    "$root/packaging/droidlinuxd.service.in" \
     > "$pkgdir/usr/lib/systemd/user/droidlinuxd.service"
+
   chmod 0644 "$pkgdir/usr/lib/systemd/user/droidlinuxd.service"
-}
-
-package_droidlinux() {
-  pkgdesc="Android application runtime"
-  provides=('droidlinux-runtime')
-
-  _install_common
 }

@@ -12,12 +12,17 @@ use std::process::exit;
 fn usage() -> ! {
     eprintln!("usage: droidlinux [--config PATH] <command>");
     eprintln!("commands:");
-    eprintln!("  init --bundle PATH [--config PATH] [--force]   write initial version-1 config");
+    eprintln!(
+        "  init [--bundle PATH] [--config PATH] [--force] [--gapps] [--gapps-archive ZIP] [--apksigner PATH]"
+    );
+    eprintln!("                                                 write initial config and install the bundle (default /opt/droidlinux)");
     eprintln!(
         "  doctor [--config PATH]                         check host and bundle prerequisites"
     );
-    eprintln!("  status [--config PATH]                         query andlinkd status
-  applications [--config PATH]                    list installed Android apps");
+    eprintln!(
+        "  status [--config PATH]                         query andlinkd status
+  applications [--config PATH]                    list installed Android apps"
+    );
     eprintln!("  shutdown [--config PATH]                       request graceful daemon shutdown");
     eprintln!("  install <FILE.apk> [--config PATH]             install APK and synchronize its desktop shortcut");
     eprintln!("  uninstall <PACKAGE> [--config PATH]            uninstall APK and remove its desktop shortcut");
@@ -191,6 +196,79 @@ fn report_operation(label: &str, resp: ControlResponse) {
     }
 }
 
+const GAPPS_ARCHIVE_NAME: &str = "LiteGapps-x86_64-17.0-20261204-official.zip";
+
+fn find_install_script() -> Option<PathBuf> {
+    if let Some(value) = std::env::var_os("DROIDLINUX_INSTALL_SCRIPT") {
+        let path = PathBuf::from(value);
+        if path.is_file() {
+            return Some(path);
+        }
+        eprintln!(
+            "droidlinux init: DROIDLINUX_INSTALL_SCRIPT is not a file: {}",
+            path.display()
+        );
+        return None;
+    }
+
+    if let Ok(exe) = std::env::current_exe() {
+        let exe = fs::canonicalize(&exe).unwrap_or(exe);
+        if let Some(bin_dir) = exe.parent() {
+            // Repo checkout: target/{release,debug}/droidlinux -> scripts/install.sh.
+            for ancestor in bin_dir.ancestors().take(5) {
+                let candidate = ancestor.join("scripts").join("install.sh");
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+            }
+            // Installed prefix layout: <prefix>/bin/droidlinux -> <prefix>/share/droidlinux/install.sh.
+            let candidate = bin_dir
+                .join("..")
+                .join("share")
+                .join("droidlinux")
+                .join("install.sh");
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+
+    let system = PathBuf::from("/usr/share/droidlinux/install.sh");
+    system.is_file().then_some(system)
+}
+
+fn resolve_path(path: PathBuf) -> PathBuf {
+    if path.is_absolute() {
+        return path;
+    }
+    match std::env::current_dir() {
+        Ok(cwd) => cwd.join(path),
+        Err(_) => path,
+    }
+}
+
+fn discover_gapps_archive() -> Option<PathBuf> {
+    if let Some(value) = std::env::var_os("LITEGAPPS_ARCHIVE") {
+        if !value.is_empty() {
+            return Some(resolve_path(PathBuf::from(value)));
+        }
+    }
+
+    let mut candidates = Vec::new();
+    if let Ok(cwd) = std::env::current_dir() {
+        candidates.push(cwd.join(GAPPS_ARCHIVE_NAME));
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        let exe = fs::canonicalize(&exe).unwrap_or(exe);
+        if let Some(bin_dir) = exe.parent() {
+            for ancestor in bin_dir.ancestors().take(5) {
+                candidates.push(ancestor.join(GAPPS_ARCHIVE_NAME));
+            }
+        }
+    }
+    candidates.into_iter().find(|path| path.is_file())
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut config_path: Option<PathBuf> = None;
@@ -198,6 +276,7 @@ fn main() {
     let mut force = false;
     let mut gapps = false;
     let mut gapps_archive: Option<PathBuf> = None;
+    let mut apksigner: Option<PathBuf> = None;
     let mut json = false;
     let mut positional: Vec<String> = Vec::new();
     let mut i = 0usize;
@@ -227,6 +306,13 @@ fn main() {
                 }
                 gapps_archive = Some(PathBuf::from(&args[i]));
             }
+            "--apksigner" => {
+                i += 1;
+                if i >= args.len() {
+                    usage();
+                }
+                apksigner = Some(PathBuf::from(&args[i]));
+            }
             "--json" => json = true,
             other if other.starts_with('-') => {
                 eprintln!("droidlinux: unknown option {other}");
@@ -254,47 +340,69 @@ fn main() {
                 );
                 exit(1);
             }
+            let bundle_abs = resolve_path(bundle);
+
+            let mut gapps_archive = gapps_archive.map(resolve_path);
+            let want_gapps = gapps || gapps_archive.is_some();
+            if want_gapps && gapps_archive.is_none() {
+                gapps_archive = discover_gapps_archive();
+            }
+            if want_gapps {
+                let Some(archive) = gapps_archive.as_ref() else {
+                    eprintln!(
+                        "droidlinux init: --gapps requires --gapps-archive PATH or LITEGAPPS_ARCHIVE"
+                    );
+                    exit(1);
+                };
+                if !archive.is_file() {
+                    eprintln!(
+                        "droidlinux init: GApps archive not found: {}",
+                        archive.display()
+                    );
+                    exit(1);
+                }
+            }
+
+            let Some(install_script) = find_install_script() else {
+                eprintln!(
+                    "droidlinux init: cannot find scripts/install.sh (searched repo checkout, prefix share directory and /usr/share/droidlinux)"
+                );
+                exit(1);
+            };
+
+            let mut cmd = std::process::Command::new("bash");
+            cmd.arg(&install_script).env("PHASE2_BUNDLE", &bundle_abs);
+            if want_gapps {
+                cmd.arg("--gapps");
+                if let Some(archive) = gapps_archive.as_ref() {
+                    cmd.arg("--archive").arg(archive);
+                }
+            }
+            if let Some(signer) = apksigner.as_ref() {
+                cmd.arg("--apksigner").arg(resolve_path(signer.clone()));
+            }
+            match cmd.status() {
+                Ok(status) if status.success() => {
+                    println!("droidlinux init: bundle setup complete");
+                }
+                _ => {
+                    eprintln!("droidlinux init: bundle setup failed");
+                    exit(1);
+                }
+            }
+
             if let Some(parent) = config_path.parent() {
                 if let Err(e) = fs::create_dir_all(parent) {
                     eprintln!("droidlinux init: create {}: {e}", parent.display());
                     exit(1);
                 }
             }
-            let bundle_abs = if bundle.is_absolute() {
-                bundle
-            } else {
-                match std::env::current_dir() {
-                    Ok(cwd) => cwd.join(bundle),
-                    Err(e) => {
-                        eprintln!("droidlinux init: cwd: {e}");
-                        exit(1);
-                    }
-                }
-            };
             let text = render_default_config(&bundle_abs);
             if let Err(e) = fs::write(&config_path, text) {
                 eprintln!("droidlinux init: write {}: {e}", config_path.display());
                 exit(1);
             }
             println!("wrote {}", config_path.display());
-
-            let mut cmd = std::process::Command::new("bash");
-            cmd.arg("/usr/share/droidlinux/install.sh")
-                .env("PHASE2_BUNDLE", &bundle_abs);
-            if gapps {
-                cmd.arg("--gapps");
-                if let Some(a) = &gapps_archive {
-                    cmd.arg("--archive").arg(a);
-                }
-            }
-            let status = cmd.status();
-            match status {
-                Ok(s) if s.success() => println!("droidlinux init: bundle setup complete"),
-                _ => {
-                    eprintln!("droidlinux init: bundle setup failed");
-                    exit(1);
-                }
-            }
         }
         "doctor" => {
             let cfg = match ResolvedConfig::load(&config_path) {

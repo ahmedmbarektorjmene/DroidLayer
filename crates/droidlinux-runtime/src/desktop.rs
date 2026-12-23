@@ -556,8 +556,10 @@ mod tests {
     fn temp_paths() -> DesktopPaths {
         let n = SEQ.fetch_add(1, Ordering::Relaxed);
         DesktopPaths {
-            data_home: env::temp_dir()
-                .join(format!("droidlinux-desktop-test-{}-{n}", std::process::id())),
+            data_home: env::temp_dir().join(format!(
+                "droidlinux-desktop-test-{}-{n}",
+                std::process::id()
+            )),
         }
     }
 
@@ -606,7 +608,9 @@ mod tests {
             &info,
             Path::new("/tmp/config.toml"),
             Path::new("/opt/droidlinux/bin/droidlinux"),
-            Some(Path::new("/home/user/.local/share/icons/droidlinux-app.png")),
+            Some(Path::new(
+                "/home/user/.local/share/icons/droidlinux-app.png",
+            )),
         )
         .unwrap();
         assert!(with_icon.contains("Icon=/home/user/.local/share/icons/droidlinux-app.png\n"));

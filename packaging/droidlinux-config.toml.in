@@ -3,10 +3,6 @@
 version = 1
 [paths]
 bundle = @BUNDLE@
-# Optional Google Apps overlay root containing product/ and system_ext/.
-# If omitted, $XDG_DATA_HOME/droidlinux/gapps and
-# /usr/share/droidlinux/gapps (installed by droidlinux-gapps) are auto-detected.
-# gapps_overlay = "/usr/share/droidlinux/gapps"
 
 [daemon]
 shutdown_grace_ms = 3000
