@@ -1371,6 +1371,23 @@ exec /system/bin/cmd package uninstall --user 0 "$pkg"
                 "INFO",
                 &format!("presenter pid={pid} for {package} exited status={status}"),
             );
+            // Close the Android app when its window closes so it does not
+            // keep running in the background and consume memory.
+            let id = self.allocate_op_id("force-stop");
+            if let Ok(stage_dir) = self.ensure_staging_dir(&id) {
+                let guest_dir = format!("/data/.droidlinux-staging/{id}");
+                let guest_output = format!("{guest_dir}/output");
+                let script = r#"out="$1"; pkg="$2"; exec >"$out" 2>&1
+exec /system/bin/cmd activity force-stop "$pkg"
+"#;
+                if self
+                    .spawn_op_task(&id, "force-stop", script, vec![guest_output, package.clone()])
+                    .is_ok()
+                {
+                    let _ = self.wait_for_op(&id, std::time::Duration::from_secs(30));
+                }
+                self.cleanup_staging_dir(&stage_dir);
+            }
         }
     }
 
