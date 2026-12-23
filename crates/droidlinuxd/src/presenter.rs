@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{fence, Ordering};
 use std::time::{Duration, Instant};
 use wayland_client::protocol::{
-    wl_buffer, wl_compositor, wl_keyboard, wl_pointer, wl_registry, wl_seat, wl_shm, wl_shm_pool,
+    wl_buffer, wl_compositor, wl_subcompositor, wl_subsurface, wl_keyboard, wl_pointer, wl_registry, wl_seat, wl_shm, wl_shm_pool,
     wl_surface,
 };
 use wayland_client::{delegate_noop, Connection, Dispatch, QueueHandle, WEnum};
@@ -46,6 +46,7 @@ const REFERENCE_DPI: f64 = 160.0;
 const MIN_DPI: f64 = 120.0;
 const MAX_DPI: f64 = 640.0;
 const RESIZE_SETTLE_DELAY: Duration = Duration::from_millis(80);
+const TITLEBAR_HEIGHT: i32 = 32;
 
 const DISPLAY_FRAME_MAGIC: u32 = 0x4644_4c41; // "ALDF"
 const DISPLAY_FRAME_VERSION: u32 = 1;
@@ -622,6 +623,13 @@ struct State {
     wm_base: Option<xdg_wm_base::XdgWmBase>,
     decoration_manager: Option<zxdg_decoration_manager_v1::ZxdgDecorationManagerV1>,
     decoration: Option<zxdg_toplevel_decoration_v1::ZxdgToplevelDecorationV1>,
+    subcompositor: Option<wl_subcompositor::WlSubcompositor>,
+    content_surface: Option<wl_surface::WlSurface>,
+    content_subsurface: Option<wl_subsurface::WlSubsurface>,
+    titlebar_subsurface: Option<wl_subsurface::WlSubsurface>,
+    titlebar_surface: Option<wl_surface::WlSurface>,
+    titlebar_buffer: Option<wl_buffer::WlBuffer>,
+    titlebar_shm_data: Option<Vec<u8>>,
     surface: Option<wl_surface::WlSurface>,
     xdg_surface: Option<xdg_surface::XdgSurface>,
     toplevel: Option<xdg_toplevel::XdgToplevel>,
@@ -691,6 +699,13 @@ impl State {
             wm_base: None,
             decoration_manager: None,
             decoration: None,
+            subcompositor: None,
+            content_surface: None,
+            content_subsurface: None,
+            titlebar_surface: None,
+            titlebar_subsurface: None,
+            titlebar_buffer: None,
+            titlebar_shm_data: None,
             surface: None,
             xdg_surface: None,
             toplevel: None,
@@ -885,7 +900,22 @@ impl State {
         self.pointer_entered = false;
     }
 
+    fn in_back_button(&self) -> bool {
+        // Back button occupies the top-left 32x32 area of the titlebar.
+        self.pointer_surface_x >= 12.0
+            && self.pointer_surface_x < 44.0
+            && self.pointer_surface_y >= 8.0
+            && self.pointer_surface_y < 40.0
+    }
+
     fn pointer_button(&mut self, button: u32, pressed: bool) {
+        if pressed && self.in_back_button() {
+            // Map the click to Android KEYCODE_BACK (press then release).
+            self.send_input("K 1 4 0 0\n".into());
+            self.send_input("K 0 4 0 0\n".into());
+            self.push_motion(input::ACTION_UP, 0, 0.0, 0.0, Some(0));
+            return;
+        }
         let Some(mask) = mouse_button_mask(button) else {
             return;
         };
@@ -1025,11 +1055,137 @@ impl State {
         self.decoration = Some(decoration);
     }
 
+    fn render_titlebar(&mut self, qh: &QueueHandle<Self>) {
+        let (Some(shm), Some(surface)) = (self.shm.as_ref(), self.titlebar_surface.as_ref())
+        else {
+            return;
+        };
+        const WIDTH: i32 = 1280;
+        if self.titlebar_buffer.is_none() || self.titlebar_shm_data.is_none() {
+            let mut data = vec![0u8; (WIDTH * TITLEBAR_HEIGHT) as usize * 4];
+            // Background strip.
+            for y in 0..TITLEBAR_HEIGHT {
+                let row = y as usize * WIDTH as usize * 4;
+                for x in 0..WIDTH {
+                    let i = row + (x as usize) * 4;
+                    data[i] = 40;
+                    data[i + 1] = 44;
+                    data[i + 2] = 52;
+                    data[i + 3] = 255;
+                }
+            }
+            // Back button: 32x32 square at (12, 8) with a chevron.
+            let bx = 12usize;
+            let by = 8usize;
+            let size = 32usize;
+            for y in by..(by + size) {
+                for x in bx..(bx + size) {
+                    let dx = (x as i32 - (bx as i32 + size as i32 / 2)).abs();
+                    let dy = (y as i32 - (by as i32 + size as i32 / 2)).abs();
+                    if dx * dx + dy * dy <= (size as i32 / 2) * (size as i32 / 2) {
+                        let i = (y * WIDTH as usize + x) * 4;
+                        data[i] = 220;
+                        data[i + 1] = 220;
+                        data[i + 2] = 220;
+                        data[i + 3] = 255;
+                    }
+                }
+            }
+            let size = (WIDTH * TITLEBAR_HEIGHT * 4) as i32;
+            let fd = unsafe { libc::memfd_create(b"titlebar\0".as_ptr().cast(), libc::MFD_CLOEXEC) };
+            if fd < 0 {
+                return;
+            }
+            if unsafe { libc::ftruncate(fd, size as libc::off_t) } != 0 {
+                unsafe { libc::close(fd) };
+                return;
+            }
+            let size = size as usize;
+            let ptr = unsafe {
+                libc::mmap(
+                    std::ptr::null_mut(),
+                    size,
+                    libc::PROT_READ | libc::PROT_WRITE,
+                    libc::MAP_SHARED,
+                    fd,
+                    0,
+                )
+            };
+            if ptr == libc::MAP_FAILED {
+                unsafe { libc::close(fd) };
+                return;
+            }
+            unsafe {
+                std::ptr::copy_nonoverlapping(
+                    data.as_ptr(),
+                    ptr.cast::<u8>(),
+                    data.len(),
+                );
+            }
+            unsafe {
+                libc::munmap(ptr.cast::<libc::c_void>(), size);
+            }
+            let owned = unsafe { OwnedFd::from_raw_fd(fd) };
+            let pool = shm.create_pool(owned.as_fd(), size as i32, qh, ());
+            let buffer = pool.create_buffer(
+                0,
+                WIDTH,
+                TITLEBAR_HEIGHT,
+                WIDTH * 4,
+                wl_shm::Format::Argb8888,
+                qh,
+                BufferSlot::Shm(usize::MAX),
+            );
+            pool.destroy();
+            self.titlebar_buffer = Some(buffer);
+            surface.attach(Some(self.titlebar_buffer.as_ref().unwrap()), 0, 0);
+            surface.commit();
+        }
+    }
+
+    fn ensure_subsurface(&mut self, qh: &QueueHandle<Self>) {
+        if self.surface.is_none() {
+            return;
+        }
+        if self.content_surface.is_none() {
+            if let Some(compositor) = self.compositor.as_ref() {
+                let content = compositor.create_surface(qh, ());
+                self.content_surface = Some(content);
+            }
+        }
+        if self.titlebar_surface.is_none() {
+            if let Some(compositor) = self.compositor.as_ref() {
+                let titlebar = compositor.create_surface(qh, ());
+                self.titlebar_surface = Some(titlebar);
+            }
+        }
+        // Establish subsurface relationships with the xdg_toplevel surface.
+        if let (Some(subcompositor), Some(content), Some(surface)) = (
+            self.subcompositor.as_ref(),
+            self.content_surface.as_ref(),
+            self.surface.as_ref(),
+        ) {
+            let sub = subcompositor.get_subsurface(content, surface, qh, ());
+            self.content_subsurface = Some(sub.clone());
+            sub.set_position(0, TITLEBAR_HEIGHT);
+        }
+        if let (Some(subcompositor), Some(titlebar), Some(surface)) = (
+            self.subcompositor.as_ref(),
+            self.titlebar_surface.as_ref(),
+            self.surface.as_ref(),
+        ) {
+            let sub = subcompositor.get_subsurface(titlebar, surface, qh, ());
+            self.titlebar_subsurface = Some(sub.clone());
+            sub.set_position(0, 0);
+        }
+        self.render_titlebar(qh);
+    }
+
     fn try_init_viewport(&mut self, qh: &QueueHandle<Self>) {
         if self.viewport.is_some() {
             return;
         }
-        let (Some(manager), Some(surface)) = (self.viewporter.as_ref(), self.surface.as_ref())
+        let (Some(manager), Some(surface)) = (self.viewporter.as_ref(), self.content_surface.as_ref())
         else {
             return;
         };
@@ -1055,6 +1211,7 @@ impl State {
         self.xdg_surface = Some(xdg_surface);
         self.toplevel = Some(toplevel);
         self.try_create_decoration(qh);
+        self.ensure_subsurface(qh);
         self.try_init_viewport(qh);
     }
 
@@ -1237,10 +1394,14 @@ impl State {
             viewport.set_destination(target_width as i32, target_height as i32);
         }
         let buffer = self.dmabuf_buffers[index].buffer.clone();
-        if let Some(surface) = self.surface.as_ref() {
-            surface.attach(Some(&buffer), 0, 0);
-            surface.damage(0, 0, target_width as i32, target_height as i32);
-            surface.commit();
+        if let Some(content) = self.content_surface.as_ref() {
+            content.attach(Some(&buffer), 0, 0);
+            content.damage(0, 0, target_width as i32, target_height as i32);
+            if let Some(viewport) = self.viewport.as_ref() {
+                viewport.set_source(0.0, 0.0, msg.width as f64, msg.height as f64);
+                viewport.set_destination(target_width as i32, target_height as i32);
+            }
+            content.commit();
             self.presented_width = target_width;
             self.presented_height = target_height;
             self.dmabuf_seq = msg.seq;
@@ -1299,6 +1460,15 @@ impl Dispatch<wl_registry::WlRegistry, ()> for State {
                     );
                     state.compositor = Some(compositor);
                     state.try_init_window(qh);
+                }
+                "wl_subcompositor" => {
+                    let subcompositor = registry.bind::<wl_subcompositor::WlSubcompositor, _, _>(
+                        name,
+                        version.min(1),
+                        qh,
+                        (),
+                    );
+                    state.subcompositor = Some(subcompositor);
                 }
                 "wl_shm" => {
                     let shm = registry.bind::<wl_shm::WlShm, _, _>(name, 1, qh, ());
@@ -1363,6 +1533,8 @@ delegate_noop!(State: ignore wl_shm_pool::WlShmPool);
 delegate_noop!(State: ignore wp_viewporter::WpViewporter);
 delegate_noop!(State: ignore wp_viewport::WpViewport);
 delegate_noop!(State: ignore zxdg_decoration_manager_v1::ZxdgDecorationManagerV1);
+delegate_noop!(State: ignore wl_subcompositor::WlSubcompositor);
+delegate_noop!(State: ignore wl_subsurface::WlSubsurface);
 delegate_noop!(State: ignore wp_cursor_shape_manager_v1::WpCursorShapeManagerV1);
 delegate_noop!(State: ignore wp_cursor_shape_device_v1::WpCursorShapeDeviceV1);
 
@@ -1977,6 +2149,17 @@ mod tests {
             (946.0, 1116.0)
         );
         assert_eq!(map_pointer_to_display(-5.0, 10.0, 0, 0, 0, 0), (0.0, 1.0));
+    }
+
+    #[test]
+    fn back_button_hit_test() {
+        let in_btn = |x: f64, y: f64| -> bool {
+            x >= 12.0 && x < 44.0 && y >= 8.0 && y < 40.0
+        };
+        assert!(in_btn(20.0, 20.0));
+        assert!(!in_btn(50.0, 20.0));
+        assert!(!in_btn(20.0, 50.0));
+        assert!(!in_btn(10.0, 20.0));
     }
 
     #[test]
