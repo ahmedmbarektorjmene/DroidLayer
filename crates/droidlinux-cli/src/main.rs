@@ -16,7 +16,8 @@ fn usage() -> ! {
     eprintln!(
         "  doctor [--config PATH]                         check host and bundle prerequisites"
     );
-    eprintln!("  status [--config PATH]                         query andlinkd status");
+    eprintln!("  status [--config PATH]                         query andlinkd status
+  applications [--config PATH]                    list installed Android apps");
     eprintln!("  shutdown [--config PATH]                       request graceful daemon shutdown");
     eprintln!("  install <FILE.apk> [--config PATH]             install APK and synchronize its desktop shortcut");
     eprintln!("  uninstall <PACKAGE> [--config PATH]            uninstall APK and remove its desktop shortcut");
@@ -440,6 +441,31 @@ fn main() {
                 }
                 Err(e) => {
                     eprintln!("droidlinux uninstall: {e}");
+                    exit(1);
+                }
+            }
+        }
+        "applications" => {
+            let cfg = match ResolvedConfig::load(&config_path) {
+                Ok(c) => c,
+                Err(e) => {
+                    eprintln!("droidlinux applications: {e}");
+                    exit(2);
+                }
+            };
+            let layout = RuntimeLayout::from_config(&cfg);
+            let request = ControlRequest::ListApps;
+            match send_request(&layout, &request) {
+                Ok(resp) => {
+                    if let Some(m) = resp.message {
+                        print!("{m}");
+                    }
+                    if !resp.ok {
+                        exit(1);
+                    }
+                }
+                Err(e) => {
+                    eprintln!("droidlinux applications: {e}");
                     exit(1);
                 }
             }

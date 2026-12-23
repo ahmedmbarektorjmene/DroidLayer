@@ -1342,6 +1342,46 @@ exec /system/bin/cmd package uninstall --user 0 "$pkg"
         }
     }
 
+    fn handle_list_apps(&mut self) -> ControlResponse {
+        if let Err(e) = self.wait_for_session_ready(std::time::Duration::from_secs(15)) {
+            return ControlResponse::error(format!("applications: {e}"));
+        }
+        let id = self.allocate_op_id("list-apps");
+        let stage_dir = match self.ensure_staging_dir(&id) {
+            Ok(d) => d,
+            Err(e) => return ControlResponse::error(format!("applications: {e}")),
+        };
+        let guest_output = format!("/data/.droidlinux-staging/{id}/output");
+        let output_host = stage_dir.join("output");
+        let script = r#"out="$1"; exec >"$out" 2>&1
+/system/bin/cmd package list packages
+"#;
+        if let Err(e) = self.spawn_op_task(&id, "list-apps", script, vec![guest_output]) {
+            self.cleanup_staging_dir(&stage_dir);
+            return ControlResponse::error(format!("applications: {e}"));
+        }
+        let completion = match self.wait_for_op(&id, std::time::Duration::from_secs(60)) {
+            Ok(c) => c,
+            Err(e) => {
+                self.cleanup_staging_dir(&stage_dir);
+                return ControlResponse::error(format!("applications: {e}"));
+            }
+        };
+        let output = Self::read_op_output(&output_host);
+        self.cleanup_staging_dir(&stage_dir);
+        if completion.code == Some(0) {
+            ControlResponse {
+                ok: true,
+                error: None,
+                message: Some(output),
+                status: None,
+                result: None,
+            }
+        } else {
+            ControlResponse::error(format!("applications: exit={:?}", completion.code))
+        }
+    }
+
     fn stop_presenter(&mut self, reason: &str) {
         if let Some(mut presenter) = self.presenter.take() {
             let pid = presenter.child.id();
@@ -1742,6 +1782,7 @@ exec /system/bin/cmd activity force-stop "$pkg"
                 self.handle_launch(&package, activity.as_deref())
             }
             Ok(ControlRequest::Uninstall { package }) => self.handle_uninstall(&package),
+            Ok(ControlRequest::ListApps) => self.handle_list_apps(),
             Err(e) => ControlResponse::error(format!("invalid request: {e}")),
         };
         if let Ok(mut s) = serde_json::to_string(&resp) {

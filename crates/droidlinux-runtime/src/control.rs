@@ -28,6 +28,8 @@ pub enum ControlRequest {
     Uninstall {
         package: String,
     },
+    /// List installed packages in the running Android session.
+    ListApps,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -167,6 +169,7 @@ pub fn send_request(
         ControlRequest::Install { .. } => Duration::from_secs(150),
         ControlRequest::Launch { .. } => Duration::from_secs(90),
         ControlRequest::Uninstall { .. } => Duration::from_secs(90),
+        ControlRequest::ListApps => Duration::from_secs(60),
         _ => Duration::from_secs(5),
     };
     stream
