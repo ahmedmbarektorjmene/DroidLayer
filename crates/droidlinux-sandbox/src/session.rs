@@ -126,29 +126,6 @@ fn bind_mount(rootfs: &Path, src: &Path, guest_abs: &str, ro: bool) -> Result<()
     Ok(())
 }
 
-fn overlay_mount(rootfs: &Path, upper: &Path, base: &Path, guest_abs: &str) -> Result<(), String> {
-    let dst = ensure_target(rootfs, guest_abs, false)?;
-    let upper_s = upper.to_string_lossy();
-    let base_s = base.to_string_lossy();
-    if upper_s.contains(':')
-        || upper_s.contains(',')
-        || base_s.contains(':')
-        || base_s.contains(',')
-    {
-        return Err(format!(
-            "overlay path for {guest_abs} contains a colon or comma"
-        ));
-    }
-    let data = format!("lowerdir={upper_s}:{base_s}");
-    do_mount(
-        Some(Path::new("overlay")),
-        &dst,
-        Some("overlay"),
-        libc::MS_RDONLY,
-        Some(&data),
-    )
-}
-
 fn bind_device(rootfs: &Path, src: &str, guest_abs: &str, mode: u32) -> Result<(), String> {
     let dst = ensure_target(rootfs, guest_abs, true)?;
     do_mount(Some(Path::new(src)), &dst, None, libc::MS_BIND, None)?;
@@ -256,18 +233,8 @@ fn setup_mounts(
         fs::create_dir_all(rootfs.join(d)).map_err(|e| format!("mkdir {d}: {e}"))?;
     }
     bind_mount(rootfs, &spec.bundle.system, "/system", true)?;
-    if let Some(overlay) = &spec.gapps_overlay {
-        overlay_mount(
-            rootfs,
-            &overlay.system_ext,
-            &spec.bundle.system_ext,
-            "/system_ext",
-        )?;
-        overlay_mount(rootfs, &overlay.product, &spec.bundle.product, "/product")?;
-    } else {
-        bind_mount(rootfs, &spec.bundle.system_ext, "/system_ext", true)?;
-        bind_mount(rootfs, &spec.bundle.product, "/product", true)?;
-    }
+    bind_mount(rootfs, &spec.bundle.system_ext, "/system_ext", true)?;
+    bind_mount(rootfs, &spec.bundle.product, "/product", true)?;
     bind_mount(rootfs, &spec.bundle.vendor, "/vendor", true)?;
     bind_mount(rootfs, &spec.bundle.apex, "/apex", true)?;
     bind_mount(rootfs, &spec.bundle.linkerconfig, "/linkerconfig", true)?;
@@ -545,7 +512,10 @@ pub fn run_session(spec: SandboxSpec, control_fd: RawFd) -> i32 {
         .run_dir
         .join(format!("rootfs-{}-{nonce}", std::process::id()));
     if let Err(e) = fs::create_dir_all(&rootfs) {
-        eprintln!("droidlinux-sandbox: create rootfs {}: {e}", rootfs.display());
+        eprintln!(
+            "droidlinux-sandbox: create rootfs {}: {e}",
+            rootfs.display()
+        );
         return 125;
     }
     let props = match spec.bundle.property_info.as_ref() {
@@ -591,12 +561,18 @@ pub fn run_session(spec: SandboxSpec, control_fd: RawFd) -> i32 {
     let mut c2p = [0i32; 2];
     if unsafe { libc::pipe(p2c.as_mut_ptr()) } != 0 || unsafe { libc::pipe(c2p.as_mut_ptr()) } != 0
     {
-        eprintln!("droidlinux-sandbox: pipe: {}", std::io::Error::last_os_error());
+        eprintln!(
+            "droidlinux-sandbox: pipe: {}",
+            std::io::Error::last_os_error()
+        );
         return 125;
     }
     let pid = unsafe { libc::fork() };
     if pid < 0 {
-        eprintln!("droidlinux-sandbox: fork: {}", std::io::Error::last_os_error());
+        eprintln!(
+            "droidlinux-sandbox: fork: {}",
+            std::io::Error::last_os_error()
+        );
         return 125;
     }
     if pid == 0 {
@@ -1734,7 +1710,11 @@ fn spawn_task(
                 }
                 if let Ok(cfile) = CString::new(dst.as_str()) {
                     let fd = unsafe {
-                        libc::open(cfile.as_ptr(), libc::O_CREAT | libc::O_WRONLY | libc::O_CLOEXEC, 0o666)
+                        libc::open(
+                            cfile.as_ptr(),
+                            libc::O_CREAT | libc::O_WRONLY | libc::O_CLOEXEC,
+                            0o666,
+                        )
                     };
                     if fd >= 0 {
                         unsafe { libc::close(fd) };

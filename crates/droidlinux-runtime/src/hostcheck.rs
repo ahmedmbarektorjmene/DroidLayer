@@ -276,21 +276,6 @@ pub fn run(cfg: &ResolvedConfig) -> DoctorReport {
         Err(e) => add(&mut checks, "bundle", CheckStatus::Fail, e),
     }
 
-    if let Some(root) = &cfg.gapps_overlay {
-        match crate::config::validate_gapps_overlay(root) {
-            Ok(()) => add(
-                &mut checks,
-                "gapps_overlay",
-                CheckStatus::Pass,
-                format!(
-                    "Google Apps overlay at {} (Play Store, Google Play services, Google Services Framework)",
-                    root.display()
-                ),
-            ),
-            Err(e) => add(&mut checks, "gapps_overlay", CheckStatus::Fail, e),
-        }
-    }
-
     let layout = RuntimeLayout::from_config(cfg);
     match layout.ensure() {
         Ok(()) => add(

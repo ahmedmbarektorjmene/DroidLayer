@@ -1,5 +1,5 @@
 use crate::config::SessionConfig;
-use droidlinux_sandbox::{BundleDirs, GappsOverlayDirs, IdMapEntry, SandboxSpec};
+use droidlinux_sandbox::{BundleDirs, IdMapEntry, SandboxSpec};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
@@ -173,13 +173,6 @@ pub fn build_sandbox_spec(
             }
         }
     }
-    let gapps_overlay = match &cfg.gapps_overlay {
-        Some(root) => Some(GappsOverlayDirs {
-            product: root.join("product"),
-            system_ext: root.join("system_ext"),
-        }),
-        None => None,
-    };
     let mut graphics_sockets = Vec::new();
     let mut env = BTreeMap::new();
     if cfg.graphics.enabled {
@@ -210,7 +203,6 @@ pub fn build_sandbox_spec(
             linkerconfig: bundle.linkerconfig.clone(),
             property_info: Some(bundle.property_info.clone()),
         },
-        gapps_overlay,
         data_dir: layout.data_dir.clone(),
         run_dir: layout.rootfs_dir(),
         uid_map,

@@ -9,12 +9,12 @@
 # release build set DROIDLINUX_REPO to a published repository URL.
 
 pkgbase=droidlinux
-pkgname=('droidlinux' 'droidlinux-gapps')
+pkgname=('droidlinux')
 pkgver=0.1.0
 pkgrel=2
 arch=('x86_64')
-url="https://github.com/droidlinux/droidlinux"
-license=('Apache-2.0' 'MIT')
+url="https://github.com/ahmedmbarektorjmene/droidlinux"
+license=('Apache-2.0')
 
 source=(
   "droidlinux::git+$_repo"
@@ -42,6 +42,7 @@ _install_common() {
   install -Dm755 "$srcdir/droidlinux/target/release/droidlinuxd" "$pkgdir/usr/bin/droidlinuxd"
   install -Dm755 "$srcdir/droidlinux/target/release/droidlinux-presenter" "$pkgdir/usr/bin/droidlinux-presenter"
   install -Dm755 "$srcdir/droidlinux/target/release/droidlinux-sandbox" "$pkgdir/usr/bin/droidlinux-sandbox"
+  install -Dm755 "$srcdir/droidlinux/scripts/install.sh" "$pkgdir/usr/share/droidlinux/install.sh"
 
   install -d "$pkgdir/usr/lib/systemd/user"
   sed 's|@BINDIR@|/usr/bin|g' \
@@ -51,21 +52,8 @@ _install_common() {
 }
 
 package_droidlinux() {
-  pkgdesc="Android 17 application runtime (without Google Apps)"
-  conflicts=('droidlinux-gapps')
+  pkgdesc="Android application runtime"
   provides=('droidlinux-runtime')
 
   _install_common
-}
-
-package_droidlinux-gapps() {
-  pkgdesc="Android 17 application runtime with Google Play Store, Google Play services and Google Services Framework"
-  depends=('glibc' 'gcc-libs' 'libxkbcommon' 'wayland' 'shadow' 'systemd')
-  conflicts=('droidlinux')
-  provides=('droidlinux' 'droidlinux-runtime')
-
-  _install_common
-  # Install GApps overlay in the Android system directory
-  install -d "$pkgdir/opt/droidlinux/gapps"
-  cp -a "$srcdir/gapps-overlay/." "$pkgdir/opt/droidlinux/gapps/"
 }

@@ -1,7 +1,6 @@
 /.phase1-work/
 /.phase2-work/
-/experiments/phase1/target/
-/experiments/phase1/guest/target/
+/experiments/
 /target/
 **/target/
 **/__pycache__/
@@ -11,4 +10,3 @@
 packaging/droidlinux-0.1.0-2-x86_64.pkg.tar.zst
 packaging/droidlinux-gapps-0.1.0-2-x86_64.pkg.tar.zst
 packaging/pkg/
-

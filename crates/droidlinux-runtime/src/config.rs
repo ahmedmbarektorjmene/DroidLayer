@@ -23,8 +23,6 @@ struct ConfigFile {
 struct PathsFile {
     bundle: PathBuf,
     #[serde(default)]
-    gapps_overlay: Option<PathBuf>,
-    #[serde(default)]
     data_dir: Option<PathBuf>,
     #[serde(default)]
     logs_dir: Option<PathBuf>,
@@ -168,8 +166,6 @@ pub struct ResolvedConfig {
     pub config_path: PathBuf,
     pub version: u32,
     pub bundle_dir: PathBuf,
-    /// Optional Google Apps overlay root with product/ and system_ext/ trees.
-    pub gapps_overlay: Option<PathBuf>,
     pub data_dir: PathBuf,
     pub logs_dir: PathBuf,
     pub state_dir: PathBuf,
@@ -213,14 +209,6 @@ impl ResolvedConfig {
             }
         };
         let bundle_dir = resolve_rel(parsed.paths.bundle);
-        let gapps_overlay = match parsed.paths.gapps_overlay {
-            Some(path) => {
-                let root = resolve_rel(path);
-                validate_gapps_overlay(&root)?;
-                Some(root)
-            }
-            None => discover_gapps_overlay(),
-        };
         let data_home = xdg_dir("XDG_DATA_HOME", ".local/share").join("droidlinux");
         let data_dir = resolve_rel(
             parsed
@@ -250,7 +238,6 @@ impl ResolvedConfig {
             config_path,
             version: parsed.version,
             bundle_dir,
-            gapps_overlay,
             data_dir,
             logs_dir,
             state_dir,
@@ -434,51 +421,6 @@ impl ResolvedConfig {
 
 /// Validate a Google Apps overlay root. Both partition directories must be
 /// present; the overlay is layered above the base bundle at session setup.
-pub fn validate_gapps_overlay(root: &Path) -> Result<(), String> {
-    let md = fs::metadata(root).map_err(|e| format!("gapps_overlay {}: {e}", root.display()))?;
-    if !md.is_dir() {
-        return Err(format!(
-            "gapps_overlay {} is not a directory",
-            root.display()
-        ));
-    }
-    for part in ["product", "system_ext"] {
-        let p = root.join(part);
-        let md =
-            fs::metadata(&p).map_err(|e| format!("gapps_overlay {part} {}: {e}", p.display()))?;
-        if !md.is_dir() {
-            return Err(format!(
-                "gapps_overlay {part} {} is not a directory",
-                p.display()
-            ));
-        }
-    }
-    Ok(())
-}
-
-fn gapps_overlay_is_valid(root: &Path) -> bool {
-    validate_gapps_overlay(root).is_ok()
-}
-
-fn discover_gapps_overlay_with(candidates: impl IntoIterator<Item = PathBuf>) -> Option<PathBuf> {
-    candidates
-        .into_iter()
-        .find(|root| gapps_overlay_is_valid(root))
-}
-
-/// Discover a packaged GApps overlay when config does not name one. Per-user
-/// staging locations take precedence over system-wide package locations.
-fn discover_gapps_overlay() -> Option<PathBuf> {
-    let data_home = xdg_dir("XDG_DATA_HOME", ".local/share");
-    discover_gapps_overlay_with([
-        data_home.join("droidlinux").join("gapps"),
-        data_home.join("droidlinux").join("gapps"),
-        PathBuf::from("/usr/local/share/droidlinux/gapps"),
-        // Package-installed overlay from droidlinux-gapps
-        PathBuf::from("/opt/droidlinux/gapps"),
-    ])
-}
-
 fn xdg_dir(var: &str, fallback: &str) -> PathBuf {
     match std::env::var_os(var) {
         Some(v) if !v.is_empty() => PathBuf::from(v),
@@ -645,57 +587,6 @@ restart_backoff_ms = 200
             cfg.tasks[0].interfaces,
             vec!["aidl/test.IFoo/default".to_string()]
         );
-        let _ = fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn loads_explicit_gapps_overlay_and_rejects_incomplete_trees() {
-        let dir = tmp_dir("gapps");
-        let overlay = dir.join("gapps");
-        fs::create_dir_all(overlay.join("product")).unwrap();
-        fs::create_dir_all(overlay.join("system_ext")).unwrap();
-        let cfg_path = dir.join("config.toml");
-        fs::write(
-            &cfg_path,
-            "version = 1\n[paths]\nbundle = \"bundle\"\ngapps_overlay = \"gapps\"\n",
-        )
-        .unwrap();
-        let cfg = ResolvedConfig::load(&cfg_path).unwrap();
-        assert_eq!(cfg.gapps_overlay, Some(dir.join("gapps")));
-
-        let partial = dir.join("partial");
-        fs::create_dir_all(partial.join("product")).unwrap();
-        fs::write(
-            &cfg_path,
-            "version = 1\n[paths]\nbundle = \"bundle\"\ngapps_overlay = \"partial\"\n",
-        )
-        .unwrap();
-        let err = ResolvedConfig::load(&cfg_path).unwrap_err();
-        assert!(
-            err.contains("gapps_overlay system_ext"),
-            "unexpected error: {err}"
-        );
-
-        fs::write(
-            &cfg_path,
-            "version = 1\n[paths]\nbundle = \"bundle\"\ngapps_overlay = \"missing\"\n",
-        )
-        .unwrap();
-        let err = ResolvedConfig::load(&cfg_path).unwrap_err();
-        assert!(err.contains("gapps_overlay"), "unexpected error: {err}");
-        let _ = fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn discovers_first_valid_gapps_overlay_candidate() {
-        let dir = tmp_dir("gapps-discovery");
-        let first = dir.join("missing");
-        let second = dir.join("valid");
-        fs::create_dir_all(second.join("product")).unwrap();
-        fs::create_dir_all(second.join("system_ext")).unwrap();
-        let found = discover_gapps_overlay_with([first, second.clone()]);
-        assert_eq!(found, Some(second));
-        assert_eq!(discover_gapps_overlay_with([dir.join("none")]), None);
         let _ = fs::remove_dir_all(dir);
     }
 

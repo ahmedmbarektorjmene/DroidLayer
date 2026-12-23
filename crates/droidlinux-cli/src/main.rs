@@ -1,5 +1,7 @@
 use droidlinux_runtime::apk::{inspect_apk, preflight_apk, ApkInfo};
-use droidlinux_runtime::config::{self, default_config_path, render_default_config, ResolvedConfig};
+use droidlinux_runtime::config::{
+    self, default_config_path, render_default_config, ResolvedConfig,
+};
 use droidlinux_runtime::control::{send_request, ControlRequest, ControlResponse, StatusReport};
 use droidlinux_runtime::hostcheck;
 use droidlinux_runtime::layout::RuntimeLayout;
@@ -193,6 +195,8 @@ fn main() {
     let mut config_path: Option<PathBuf> = None;
     let mut bundle: Option<PathBuf> = None;
     let mut force = false;
+    let mut gapps = false;
+    let mut gapps_archive: Option<PathBuf> = None;
     let mut json = false;
     let mut positional: Vec<String> = Vec::new();
     let mut i = 0usize;
@@ -214,6 +218,14 @@ fn main() {
                 bundle = Some(PathBuf::from(&args[i]));
             }
             "--force" => force = true,
+            "--gapps" => gapps = true,
+            "--gapps-archive" => {
+                i += 1;
+                if i >= args.len() {
+                    usage();
+                }
+                gapps_archive = Some(PathBuf::from(&args[i]));
+            }
             "--json" => json = true,
             other if other.starts_with('-') => {
                 eprintln!("droidlinux: unknown option {other}");
@@ -233,10 +245,7 @@ fn main() {
             println!("droidlinux {}", env!("CARGO_PKG_VERSION"));
         }
         "init" => {
-            let Some(bundle) = bundle else {
-                eprintln!("droidlinux init: --bundle PATH is required");
-                exit(2);
-            };
+            let bundle = bundle.unwrap_or_else(|| std::path::PathBuf::from("/opt/droidlinux/"));
             if config_path.exists() && !force {
                 eprintln!(
                     "droidlinux init: {} already exists (use --force to overwrite)",
@@ -267,6 +276,24 @@ fn main() {
                 exit(1);
             }
             println!("wrote {}", config_path.display());
+
+            let mut cmd = std::process::Command::new("bash");
+            cmd.arg("/usr/share/droidlinux/install.sh")
+                .env("PHASE2_BUNDLE", &bundle_abs);
+            if gapps {
+                cmd.arg("--gapps");
+                if let Some(a) = &gapps_archive {
+                    cmd.arg("--archive").arg(a);
+                }
+            }
+            let status = cmd.status();
+            match status {
+                Ok(s) if s.success() => println!("droidlinux init: bundle setup complete"),
+                _ => {
+                    eprintln!("droidlinux init: bundle setup failed");
+                    exit(1);
+                }
+            }
         }
         "doctor" => {
             let cfg = match ResolvedConfig::load(&config_path) {
