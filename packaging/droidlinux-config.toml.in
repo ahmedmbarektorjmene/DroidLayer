@@ -13,8 +13,11 @@ boot_properties = { "ro.init.mnt_ns.count" = "1", "ro.hardware.vulkan" = "ranchu
 
 [graphics]
 enabled = true
-gpu_daemon = "/usr/bin/kumquat"
-gpu_library_dir = "/usr/lib/droidlinux"
+# Empty paths are auto-discovered next to droidlinuxd (for example
+# /usr/bin/kumquat with /usr/lib/droidlinux, or ~/.local/bin/kumquat with
+# ~/.local/lib/droidlinux).
+# gpu_daemon = "/usr/bin/kumquat"
+# gpu_library_dir = "/usr/lib/droidlinux"
 gpu_socket_path = "/tmp/kumquat-gpu-0"
 allocator_socket_path = "/tmp/kumquat-alloc-0"
 renderer_features = "VulkanAllocateHostVisibleAsUdmabuf:disabled"

@@ -604,6 +604,13 @@ EOF
     log "GApps merged into staged product/ and system_ext/"
 fi
 
+# The installer may be run with sudo to populate /opt/droidlinux while the
+# daemon runs as the desktop user. mktemp creates the staging directory as
+# 0700, and the payload may contain non-world-readable entries, so normalize
+# read/traverse permissions before publication.
+chmod -R a+rX "$STAGE" ||
+    die "failed to make staged bundle readable"
+
 # Final checks before publication.
 [[ -f "$STAGE/manifest.toml" ]] ||
     die "staged bundle is missing manifest.toml"
