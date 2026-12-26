@@ -58,11 +58,7 @@ impl DesktopPaths {
         let data_home = match env::var_os("XDG_DATA_HOME") {
             Some(v) if !v.is_empty() => {
                 let p = PathBuf::from(v);
-                if p.is_absolute() {
-                    p
-                } else {
-                    home_data_dir()?
-                }
+                if p.is_absolute() { p } else { home_data_dir()? }
             }
             _ => home_data_dir()?,
         };

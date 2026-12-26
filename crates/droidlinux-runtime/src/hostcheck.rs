@@ -211,19 +211,30 @@ pub fn run(cfg: &ResolvedConfig) -> DoctorReport {
     }
 
     match fs::read_to_string("/proc/filesystems") {
-        Ok(fslist) if fslist.lines().any(|l| l.split_whitespace().last() == Some("binder")) => add(
-            &mut checks,
-            "binderfs",
-            CheckStatus::Pass,
-            "binder filesystem available (mounted per session inside user namespace)",
-        ),
+        Ok(fslist)
+            if fslist
+                .lines()
+                .any(|l| l.split_whitespace().last() == Some("binder")) =>
+        {
+            add(
+                &mut checks,
+                "binderfs",
+                CheckStatus::Pass,
+                "binder filesystem available (mounted per session inside user namespace)",
+            )
+        }
         Ok(_) => add(
             &mut checks,
             "binderfs",
             CheckStatus::Fail,
             "kernel Binder/binderfs not listed in /proc/filesystems (CONFIG_ANDROID_BINDER_IPC or CONFIG_ANDROID_BINDER_IPC_RUST required)",
         ),
-        Err(e) => add(&mut checks, "binderfs", CheckStatus::Fail, format!("read /proc/filesystems: {e}")),
+        Err(e) => add(
+            &mut checks,
+            "binderfs",
+            CheckStatus::Fail,
+            format!("read /proc/filesystems: {e}"),
+        ),
     }
 
     match std::env::var("WAYLAND_DISPLAY") {
@@ -237,13 +248,21 @@ pub fn run(cfg: &ResolvedConfig) -> DoctorReport {
                 rt.join(&display)
             };
             if p.exists() {
-                add(&mut checks, "wayland", CheckStatus::Pass, format!("socket {} present", p.display()));
+                add(
+                    &mut checks,
+                    "wayland",
+                    CheckStatus::Pass,
+                    format!("socket {} present", p.display()),
+                );
             } else {
                 add(
                     &mut checks,
                     "wayland",
                     CheckStatus::Warn,
-                    format!("WAYLAND_DISPLAY={display} but socket {} does not exist; GUI stages require a live Wayland session", p.display()),
+                    format!(
+                        "WAYLAND_DISPLAY={display} but socket {} does not exist; GUI stages require a live Wayland session",
+                        p.display()
+                    ),
                 );
             }
         }

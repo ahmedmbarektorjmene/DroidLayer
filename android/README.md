@@ -19,13 +19,15 @@ Current status:
     `android/patches/external-swiftshader/`; built by
     `scripts/phase2/build-swiftshader.sh` (Bionic x86_64 Vulkan ICD
     `vulkan.pastel.so`).
-  - `frameworks/base`, with three ordered patches under
+  - `frameworks/base`, with four ordered patches under
     `android/patches/frameworks-base/`: screensaver removal (dream policy and
     non-doze dream starts) while retaining doze support, fallback-alarm
     delivery through `DeliveryTracker` so standalone/listener alarms do not
-    crash `system_server` when `/dev/alarm` is absent, and deriving the
-    internal display logical density from the active composer display mode so
-    the UI scales with Wayland window resizes. Patch application and
+    crash `system_server` when `/dev/alarm` is absent, deriving the internal
+    display logical density from the active composer display mode so the UI
+    scales with Wayland window resizes, and permanently hiding the status and
+    navigation bars so desktop app windows use the full Wayland client area.
+    Patch application and
     the resulting Git tree hash are verified against the locked upstream commit
     by `scripts/phase2/validate-frameworks-base-patch.sh`; the binary
     framework build requires the remote AOSP/Soong build server (B8). The dev

@@ -174,20 +174,34 @@ pub fn build_sandbox_spec(
         }
     }
     let mut graphics_sockets = Vec::new();
+    let mut graphics_devices = Vec::new();
     let mut env = BTreeMap::new();
     if cfg.graphics.enabled {
         graphics_sockets.push(droidlinux_sandbox::GraphicSocketBind {
             host_path: cfg.graphics.gpu_socket_path.clone(),
-            guest_path: "/tmp/kumquat-gpu-0".into(),
+            guest_path: "/tmp/droidlinux-gpu.sock".into(),
         });
         graphics_sockets.push(droidlinux_sandbox::GraphicSocketBind {
             host_path: cfg.graphics.allocator_socket_path.clone(),
-            guest_path: "/tmp/kumquat-alloc-0".into(),
+            guest_path: "/tmp/droidlinux-alloc.sock".into(),
         });
-        env.insert("VIRTGPU_KUMQUAT".into(), "1".into());
+        if let Some(render_node) = cfg.graphics.resolved_render_node() {
+            graphics_devices.push(droidlinux_sandbox::GraphicDeviceBind {
+                host_path: render_node,
+                guest_path: "/dev/dri/renderD128".into(),
+            });
+            env.insert(
+                "DROIDLINUX_GPU_RENDER_NODE".into(),
+                "/dev/dri/renderD128".into(),
+            );
+        }
+        env.insert(
+            "DROIDLINUX_GPU_SOCKET".into(),
+            "/tmp/droidlinux-gpu.sock".into(),
+        );
         env.insert(
             "ANDLINK_GFX_ALLOC_SOCKET".into(),
-            "/tmp/kumquat-alloc-0".into(),
+            "/tmp/droidlinux-alloc.sock".into(),
         );
         if let Some(modifier) = &cfg.graphics.drm_modifier {
             env.insert("ANDLINK_GFX_DRM_MODIFIER".into(), modifier.clone());
@@ -209,6 +223,7 @@ pub fn build_sandbox_spec(
         gid_map,
         binderfs: cfg.session.binderfs,
         graphics_sockets,
+        graphics_devices,
         env,
         boot_properties: cfg.session.boot_properties.clone(),
     })

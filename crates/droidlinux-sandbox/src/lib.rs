@@ -44,6 +44,14 @@ pub struct GraphicSocketBind {
     pub guest_path: String,
 }
 
+/// Host device node forwarded into the sandbox for the graphics stack. Only
+/// the DRM render node used for syncobj timeline fences is exposed this way.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GraphicDeviceBind {
+    pub host_path: PathBuf,
+    pub guest_path: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SandboxSpec {
     pub bundle: BundleDirs,
@@ -55,10 +63,13 @@ pub struct SandboxSpec {
     pub gid_map: Vec<IdMapEntry>,
     #[serde(default = "default_true")]
     pub binderfs: bool,
-    /// Host GPU/allocator Unix sockets bind-mounted into the sandbox. No DRM,
-    /// dma-heap, udmabuf, or NVIDIA device nodes are exposed.
+    /// Host GPU/allocator Unix sockets bind-mounted into the sandbox. No
+    /// dma-heap, udmabuf, display, or full GPU device nodes are exposed; only
+    /// the render node in graphics_devices (DRM syncobjs) is visible.
     #[serde(default)]
     pub graphics_sockets: Vec<GraphicSocketBind>,
+    #[serde(default)]
+    pub graphics_devices: Vec<GraphicDeviceBind>,
     #[serde(default)]
     pub env: BTreeMap<String, String>,
     /// Trusted boot/early-init property assignments from the host device
@@ -197,6 +208,10 @@ pub struct TaskSpec {
     /// trailing '*'). Empty means deny all writes. Ignored/denied for apps.
     #[serde(default)]
     pub property_permissions: Vec<String>,
+    /// Extra property-write ACL patterns keyed by named child process started
+    /// by this system task (for example privileged zygote apps).
+    #[serde(default)]
+    pub child_property_permissions: BTreeMap<String, Vec<String>>,
     /// Init-style Linux capabilities retained across exec for system tasks
     /// (for example `BLOCK_SUSPEND`). Empty means no effective capabilities.
     #[serde(default)]
@@ -369,6 +384,7 @@ mod tests {
                 uid: Some(10000),
                 gid: Some(10000),
                 property_permissions: Vec::new(),
+                child_property_permissions: BTreeMap::new(),
                 capabilities: vec!["BLOCK_SUSPEND".into()],
                 interfaces: Vec::new(),
                 sockets: Vec::new(),

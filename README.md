@@ -22,8 +22,16 @@ by it.
   The graphics HAL probe passes allocator/mapper allocation+import+lock+pixel
   checks and composer capability/client/callback/configuration/validate/
   accept/present/vsync/virtual-display checks against the development payload.
-- **SwiftShader:** genuine Bionic x86_64 SwiftShader Vulkan ICD built
-  reproducibly from pinned source and staged into the development bundle.
+- **GPU forwarding (hardware acceleration):** Android-Linux owns a GPU
+  forwarding stack adapted into `android/gpu/forward/` (GPL-3.0-or-later):
+  the guest Vulkan ICD `vulkan.droidlinux.so` forwards Vulkan calls over a
+  shared-memory ring to the host `droidlinux-gpu-server`, which replays them
+  directly on the host NVIDIA/AMD/Intel Vulkan driver. GLES runs through ANGLE
+  over that Vulkan ICD, and `droidlinux-gpu-allocator` supplies
+  modifier-backed/linear DMA-BUF memory without CPU readback or per-frame
+  pixel copies. Build with `scripts/build-gpu-forward.sh --install --stage`.
+  The genuine Bionic x86_64 SwiftShader Vulkan ICD remains available from the
+  pinned source as a fallback development artifact.
 - **APK preflight, install/uninstall/launch (dev payload):** host-side `droidlinux
   apk inspect/check` validates ZIP/manifest metadata, signature scheme presence,
   x86_64 ABI policy and split rejection; signed test APK source is under
@@ -38,19 +46,19 @@ by it.
   `Success`, the shortcut is added/updated/removed, Zygote forks the app
   process, and `MainActivity` is created and resumed.
 - **Native Wayland presentation (dev payload):** genuine SurfaceFlinger and the
-  composer3 HAL publish the composited primary display frame to a shared
-  header+pixels file under `/data`. `droidlinuxd` launches the host glibc
-  `droidlinux-presenter` helper on app launch; it maps that frame and presents it
-  through native Wayland xdg-shell + `wl_shm` on the host compositor (no
-  X11/XWayland), using the installed app label for the title and the managed
-  desktop entry id for window/icon association. It requests server-side
-  decorations so the host compositor draws the titlebar (close, maximize,
-  minimize and resize), reports the configured window size to the composer
-  HAL so Android recreates the primary display at that geometry (scaling the
-  frame to fill the window until Android matches it), adapts Android density to
-  the window size, and exits cleanly on the titlebar close request. Verified
-  with F-Droid on KWin Wayland rendering a non-blank app frame that resizes
-  with the window.
+  composer3 HAL publish composited frames as DMA-BUFs over a display socket,
+  with DRM syncobj release fences. `droidlinuxd` launches the host glibc
+  `droidlinux-presenter` helper on app launch; it imports the DMA-BUF through
+  Wayland dmabuf/viewporter on a synchronized subsurface of a native xdg-shell
+  window (no X11/XWayland), using the installed app label for the title and the
+  managed desktop entry id for window/icon association. It requests
+  server-side decorations so the host compositor draws the titlebar (close,
+  maximize, minimize and resize), reports the configured window size to the
+  composer HAL so Android recreates the primary display at that geometry
+  (scaling the frame to fill the window until Android matches it), adapts
+  Android density to the window size, and exits cleanly on the titlebar close
+  request. Verified with GfxBench on KWin Wayland with hardware acceleration
+  rendering non-blank content that stays fitted across resizes.
 - **Native Wayland mouse and keyboard input (dev payload):** the host
   `droidlinux-presenter` also owns `/data/.droidlinux-input.sock` and translates
   native Wayland pointer and keyboard events into compact commands for the
@@ -91,6 +99,11 @@ by it.
   derives the internal display's logical density from the active display mode
   DPI reported by the composer HAL instead of the fixed static panel density,
   so the Android UI scales when the Wayland window is resized.
+- **Desktop-style full-window apps (pinned source patch):**
+  `android/patches/frameworks-base/0004-hide-system-bars-for-desktop-windows.patch`
+  permanently hides the status and navigation bars in
+  `DisplayPolicy.updateSystemBarsLw`, so every app fills its native Wayland
+  window without reserving empty system-bar space.
 - **Optional Google Apps:** `droidlinux init --gapps` (with
   `--gapps-archive PATH` or `LITEGAPPS_ARCHIVE`) verifies the pinned LiteGapps
   x86_64 Android 17 archive, its SHA-256, and the original APK signer
@@ -167,11 +180,14 @@ Development payload and graphics HAL:
     scripts/phase2/stage-dev-bundle.sh
     scripts/phase2/run-milestone1.sh
 
+    # GPU forwarding: host Vulkan replay server/allocator + guest Vulkan ICD
+    scripts/build-gpu-forward.sh --install --stage
+
     # Host-backed graphics HAL (allocator/mapper/composer) + probe
     scripts/build-graphics-hal.sh --stage
 
-    # Guest input bridge jar (used by the input_bridge task in the default config)
-    scripts/phase2/build-input-bridge.sh
+    # Guest helper jars (system_server launcher and input bridge)
+    scripts/build-guest-helpers.sh
 
 The staged bundle is a development view of the official prebuilt Android 17
 system image `CE2A.260420.051.A3` (revision 6), not a pinned-source AOSP build.

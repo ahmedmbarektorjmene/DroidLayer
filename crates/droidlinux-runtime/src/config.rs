@@ -72,26 +72,53 @@ impl Default for SessionConfig {
     }
 }
 
-/// Host GPU daemon and guest graphics socket configuration.
+/// Host GPU forwarding and guest graphics socket configuration.
 ///
-/// The daemon launches the pinned gfxstream backend through the kumquat host
-/// transport and binds the GPU/allocator Unix sockets into the Android
-/// sandbox. The guest only ever receives dma-buf file descriptors; DRM and
-/// accelerator device nodes stay outside the sandbox.
+/// The daemon launches the GPU forwarding droidlinux-gpu-server and the host dma-buf
+/// allocator, then binds their Unix sockets into the Android sandbox.
+/// Android's Vulkan HAL forwards each call over the socket and receives only
+/// dma-buf file descriptors; the guest render node is exposed for DRM syncobj
+/// timeline fences only. Accelerator devices, dma-heap, and udmabuf stay
+/// outside the sandbox.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct GraphicsConfig {
     pub enabled: bool,
+    /// Host droidlinux-gpu-server executable.
     pub gpu_daemon: Option<PathBuf>,
-    /// Directory containing libgfxstream_backend.so used by the GPU daemon.
-    pub gpu_library_dir: Option<PathBuf>,
+    /// Host droidlinux-gpu-allocator executable.
+    pub allocator_daemon: Option<PathBuf>,
     pub gpu_socket_path: PathBuf,
     pub allocator_socket_path: PathBuf,
-    pub renderer_features: String,
-    /// Optional DRM format modifier override (for example 0 for linear).
+    /// Host DRM render node forwarded to the guest for syncobj fences. When
+    /// unset, the first /dev/dri/renderD* node is used.
+    pub render_node: Option<PathBuf>,
+    /// Optional DRM format modifier for GPU-only buffers (empty/0 = linear).
     pub drm_modifier: Option<String>,
-    /// Optional Vulkan physical device selector passed to the host renderer.
+    /// Optional host GPU PCI address (for example 0000:10:00.0).
     pub gpu_selector: Option<String>,
+}
+
+impl GraphicsConfig {
+    /// Host DRM render node used by the forwarding server and bound into the
+    /// sandbox for syncobj fences.
+    pub fn resolved_render_node(&self) -> Option<PathBuf> {
+        if let Some(node) = &self.render_node {
+            return Some(node.clone());
+        }
+        let mut nodes: Vec<PathBuf> = fs::read_dir("/dev/dri")
+            .ok()?
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| {
+                path.file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| name.starts_with("renderD"))
+            })
+            .collect();
+        nodes.sort();
+        nodes.into_iter().next()
+    }
 }
 
 impl Default for GraphicsConfig {
@@ -99,10 +126,10 @@ impl Default for GraphicsConfig {
         Self {
             enabled: true,
             gpu_daemon: None,
-            gpu_library_dir: None,
-            gpu_socket_path: PathBuf::from("/tmp/kumquat-gpu-0"),
-            allocator_socket_path: PathBuf::from("/tmp/kumquat-alloc-0"),
-            renderer_features: "VulkanAllocateHostVisibleAsUdmabuf:disabled".into(),
+            allocator_daemon: None,
+            gpu_socket_path: PathBuf::from("/tmp/droidlinux-gpu.sock"),
+            allocator_socket_path: PathBuf::from("/tmp/droidlinux-alloc.sock"),
+            render_node: None,
             drm_modifier: None,
             gpu_selector: None,
         }
@@ -147,6 +174,12 @@ pub struct TaskConfig {
     pub gid: Option<u32>,
     #[serde(default)]
     pub property_permissions: Vec<String>,
+    /// Property-write ACL patterns for specific named child processes spawned
+    /// by this system task (for example privileged apps started from zygote).
+    /// Keyed by the child's process name; this keeps app-profile descendants
+    /// default-deny rather than granting the whole child tree.
+    #[serde(default)]
+    pub child_property_permissions: BTreeMap<String, Vec<String>>,
     #[serde(default)]
     pub capabilities: Vec<String>,
     #[serde(default)]
@@ -201,13 +234,8 @@ impl ResolvedConfig {
             .parent()
             .map(Path::to_path_buf)
             .unwrap_or_else(|| PathBuf::from("/"));
-        let resolve_rel = |p: PathBuf| -> PathBuf {
-            if p.is_absolute() {
-                p
-            } else {
-                base.join(p)
-            }
-        };
+        let resolve_rel =
+            |p: PathBuf| -> PathBuf { if p.is_absolute() { p } else { base.join(p) } };
         let bundle_dir = resolve_rel(parsed.paths.bundle);
         let data_home = xdg_dir("XDG_DATA_HOME", ".local/share").join("droidlinux");
         let data_dir = resolve_rel(
@@ -276,8 +304,10 @@ impl ResolvedConfig {
                         .into(),
                 );
             }
-            if self.graphics.renderer_features.len() > 4096 {
-                return Err("graphics.renderer_features is too long".into());
+            if let Some(node) = &self.graphics.render_node {
+                if !node.is_absolute() {
+                    return Err("graphics.render_node must be an absolute path".into());
+                }
             }
             if let Some(m) = &self.graphics.drm_modifier {
                 let parsed =
@@ -323,6 +353,25 @@ impl ResolvedConfig {
                         "task {} has invalid property_permissions pattern {pattern:?}",
                         t.id
                     ));
+                }
+            }
+            for (process, patterns) in &t.child_property_permissions {
+                if process.is_empty()
+                    || process.len() > 128
+                    || process.bytes().any(|b| b == 0 || b.is_ascii_whitespace())
+                {
+                    return Err(format!(
+                        "task {} has invalid child_property_permissions process {process:?}",
+                        t.id
+                    ));
+                }
+                for pattern in patterns {
+                    if !droidlinux_sandbox::property::is_valid_permission_pattern(pattern) {
+                        return Err(format!(
+                            "task {} child process {process} has invalid property_permissions pattern {pattern:?}",
+                            t.id
+                        ));
+                    }
                 }
             }
             for capability in &t.capabilities {
@@ -511,33 +560,75 @@ restart_backoff_ms = 200
         let dir = tmp_dir("bad");
         let cases = [
             // app as root
-            ("version = 1\n[paths]\nbundle = \"b\"\n[[tasks]]\nid = \"a\"\nprogram = \"/system/bin/sh\"\nprofile = \"app\"\nuid = 0\ngid = 0\n", "must not use uid/gid 0"),
+            (
+                "version = 1\n[paths]\nbundle = \"b\"\n[[tasks]]\nid = \"a\"\nprogram = \"/system/bin/sh\"\nprofile = \"app\"\nuid = 0\ngid = 0\n",
+                "must not use uid/gid 0",
+            ),
             // duplicate task id
-            ("version = 1\n[paths]\nbundle = \"b\"\n[[tasks]]\nid = \"a\"\nprogram = \"/system/bin/sh\"\nprofile = \"system\"\n[[tasks]]\nid = \"a\"\nprogram = \"/system/bin/sh\"\nprofile = \"system\"\n", "duplicate task id"),
+            (
+                "version = 1\n[paths]\nbundle = \"b\"\n[[tasks]]\nid = \"a\"\nprogram = \"/system/bin/sh\"\nprofile = \"system\"\n[[tasks]]\nid = \"a\"\nprogram = \"/system/bin/sh\"\nprofile = \"system\"\n",
+                "duplicate task id",
+            ),
             // relative program
-            ("version = 1\n[paths]\nbundle = \"b\"\n[[tasks]]\nid = \"a\"\nprogram = \"system/bin/sh\"\nprofile = \"system\"\n", "guest absolute path"),
+            (
+                "version = 1\n[paths]\nbundle = \"b\"\n[[tasks]]\nid = \"a\"\nprogram = \"system/bin/sh\"\nprofile = \"system\"\n",
+                "guest absolute path",
+            ),
             // path escape in program
-            ("version = 1\n[paths]\nbundle = \"b\"\n[[tasks]]\nid = \"a\"\nprogram = \"/system/../etc/passwd\"\nprofile = \"system\"\n", "without .."),
+            (
+                "version = 1\n[paths]\nbundle = \"b\"\n[[tasks]]\nid = \"a\"\nprogram = \"/system/../etc/passwd\"\nprofile = \"system\"\n",
+                "without ..",
+            ),
             // unknown key
-            ("version = 1\nunknown_key = true\n[paths]\nbundle = \"b\"\n", "unknown field"),
+            (
+                "version = 1\nunknown_key = true\n[paths]\nbundle = \"b\"\n",
+                "unknown field",
+            ),
             // unsupported version
-            ("version = 2\n[paths]\nbundle = \"b\"\n", "unsupported config version"),
+            (
+                "version = 2\n[paths]\nbundle = \"b\"\n",
+                "unsupported config version",
+            ),
             // system task with only uid
-            ("version = 1\n[paths]\nbundle = \"b\"\n[[tasks]]\nid = \"a\"\nprogram = \"/system/bin/sh\"\nprofile = \"system\"\nuid = 2000\n", "both uid and gid"),
+            (
+                "version = 1\n[paths]\nbundle = \"b\"\n[[tasks]]\nid = \"a\"\nprogram = \"/system/bin/sh\"\nprofile = \"system\"\nuid = 2000\n",
+                "both uid and gid",
+            ),
             // bad restart backoff
-            ("version = 1\n[paths]\nbundle = \"b\"\n[[tasks]]\nid = \"a\"\nprogram = \"/system/bin/sh\"\nprofile = \"system\"\nrestart_backoff_ms = 1\n", "restart_backoff_ms"),
+            (
+                "version = 1\n[paths]\nbundle = \"b\"\n[[tasks]]\nid = \"a\"\nprogram = \"/system/bin/sh\"\nprofile = \"system\"\nrestart_backoff_ms = 1\n",
+                "restart_backoff_ms",
+            ),
             // wildcard-only property ACL pattern
-            ("version = 1\n[paths]\nbundle = \"b\"\n[[tasks]]\nid = \"a\"\nprogram = \"/system/bin/sh\"\nprofile = \"system\"\nproperty_permissions = [\"*\"]\n", "invalid property_permissions"),
+            (
+                "version = 1\n[paths]\nbundle = \"b\"\n[[tasks]]\nid = \"a\"\nprogram = \"/system/bin/sh\"\nprofile = \"system\"\nproperty_permissions = [\"*\"]\n",
+                "invalid property_permissions",
+            ),
             // app tasks may not request property writes
-            ("version = 1\n[paths]\nbundle = \"b\"\n[[tasks]]\nid = \"a\"\nprogram = \"/system/bin/sh\"\nprofile = \"app\"\nuid = 10001\ngid = 10001\nproperty_permissions = [\"test.*\"]\n", "must not declare property_permissions"),
+            (
+                "version = 1\n[paths]\nbundle = \"b\"\n[[tasks]]\nid = \"a\"\nprogram = \"/system/bin/sh\"\nprofile = \"app\"\nuid = 10001\ngid = 10001\nproperty_permissions = [\"test.*\"]\n",
+                "must not declare property_permissions",
+            ),
             // app tasks may not request capabilities
-            ("version = 1\n[paths]\nbundle = \"b\"\n[[tasks]]\nid = \"a\"\nprogram = \"/system/bin/sh\"\nprofile = \"app\"\nuid = 10001\ngid = 10001\ncapabilities = [\"SYS_NICE\"]\n", "must not declare capabilities"),
+            (
+                "version = 1\n[paths]\nbundle = \"b\"\n[[tasks]]\nid = \"a\"\nprogram = \"/system/bin/sh\"\nprofile = \"app\"\nuid = 10001\ngid = 10001\ncapabilities = [\"SYS_NICE\"]\n",
+                "must not declare capabilities",
+            ),
             // unknown capability name
-            ("version = 1\n[paths]\nbundle = \"b\"\n[[tasks]]\nid = \"a\"\nprogram = \"/system/bin/sh\"\nprofile = \"system\"\ncapabilities = [\"NOT_A_CAP\"]\n", "invalid capability"),
+            (
+                "version = 1\n[paths]\nbundle = \"b\"\n[[tasks]]\nid = \"a\"\nprogram = \"/system/bin/sh\"\nprofile = \"system\"\ncapabilities = [\"NOT_A_CAP\"]\n",
+                "invalid capability",
+            ),
             // invalid lazy interface name
-            ("version = 1\n[paths]\nbundle = \"b\"\n[[tasks]]\nid = \"a\"\nprogram = \"/system/bin/sh\"\nprofile = \"system\"\ninterfaces = [\"aidl/bad name\"]\n", "invalid interface name"),
+            (
+                "version = 1\n[paths]\nbundle = \"b\"\n[[tasks]]\nid = \"a\"\nprogram = \"/system/bin/sh\"\nprofile = \"system\"\ninterfaces = [\"aidl/bad name\"]\n",
+                "invalid interface name",
+            ),
             // app tasks may not declare lazy interfaces
-            ("version = 1\n[paths]\nbundle = \"b\"\n[[tasks]]\nid = \"a\"\nprogram = \"/system/bin/sh\"\nprofile = \"app\"\nuid = 10001\ngid = 10001\ninterfaces = [\"aidl/x\"]\n", "must not declare interfaces"),
+            (
+                "version = 1\n[paths]\nbundle = \"b\"\n[[tasks]]\nid = \"a\"\nprogram = \"/system/bin/sh\"\nprofile = \"app\"\nuid = 10001\ngid = 10001\ninterfaces = [\"aidl/x\"]\n",
+                "must not declare interfaces",
+            ),
         ];
         for (idx, (text, needle)) in cases.iter().enumerate() {
             let p = dir.join(format!("bad-{idx}.toml"));
@@ -564,6 +655,7 @@ restart_backoff_ms = 200
             uid: None,
             gid: None,
             property_permissions: vec!["test.*".into(), "ro.test.value".into()],
+            child_property_permissions: BTreeMap::new(),
             capabilities: vec!["SYS_NICE".into()],
             interfaces: vec!["aidl/test.IFoo/default".into()],
             sockets: Vec::new(),
@@ -619,7 +711,7 @@ restart_backoff_ms = 200
                 .boot_properties
                 .get("ro.hardware.vulkan")
                 .map(String::as_str),
-            Some("ranchu")
+            Some("droidlinux")
         );
         assert!(cfg.tasks.iter().all(|t| t.id != "logstream"));
         let _ = fs::remove_dir_all(dir);

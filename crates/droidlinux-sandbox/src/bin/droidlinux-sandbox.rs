@@ -1,8 +1,8 @@
 use std::io::Read;
 use std::process::exit;
 
-use droidlinux_sandbox::session::run_session;
 use droidlinux_sandbox::SandboxSpec;
+use droidlinux_sandbox::session::run_session;
 
 fn usage() -> ! {
     eprintln!("usage: droidlinux-sandbox session --spec <FILE|-> --control-fd <FD>");

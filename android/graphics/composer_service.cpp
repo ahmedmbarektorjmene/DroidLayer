@@ -75,8 +75,12 @@
 #include <sys/un.h>
 #include <sys/stat.h>
 #include <condition_variable>
+#include <atomic>
 #include <cstdint>
+#include <drm/drm.h>
 #include <sys/eventfd.h>
+#include <sys/ioctl.h>
+#include <sys/wait.h>
 #include <unistd.h>
 #include <cstdio>
 #include <cstdlib>
@@ -412,22 +416,43 @@ constexpr uint32_t kFrameFormatBgra8888 = 1;
 
 class FramePublisher {
 public:
+    FramePublisher() {
+        mCtlThread = std::thread([this] { ackThreadMain(); });
+    }
+
     ~FramePublisher() {
+        mStop.store(true);
+        if (mCtlThread.joinable()) mCtlThread.join();
         for (int fd : mClients) ::close(fd);
         if (mListenFd >= 0) ::close(mListenFd);
         if (mLastFd >= 0) ::close(mLastFd);
         if (mLastFenceFd >= 0) ::close(mLastFenceFd);
+        for (const auto& [seq, fd] : mPendingFences) {
+            (void)seq;
+            if (fd >= 0) ::close(fd);
+        }
         if (!mSocketPath.empty()) ::unlink(mSocketPath.c_str());
     }
 
-    void publishRaw(int srcFd, const CbInfo& cb, const SharedMetadataPage& meta, int fenceFd,
-                    int32_t slot) {
+    // Takes ownership of |releaseEventFd|. Returns the published frame
+    // sequence number, or 0 when no frame could be published (the eventfd is
+    // closed in that case). The eventfd is signaled when the presenter
+    // acknowledges that the desktop compositor released the frame or when the
+    // frame is superseded before it could be presented.
+    uint64_t publishRaw(int srcFd, const CbInfo& cb, const SharedMetadataPage& meta, int fenceFd,
+                        int releaseEventFd, int32_t slot) {
+        std::lock_guard<std::mutex> lock(mMutex);
+        if (releaseEventFd < 0) return 0;
         if (srcFd < 0) {
             traceOnce("bad handle");
-            return;
+            ::close(releaseEventFd);
+            return 0;
         }
-        if (!ensureSocket()) return;
-        acceptClients();
+        if (!ensureSocket()) {
+            ::close(releaseEventFd);
+            return 0;
+        }
+        acceptClientsLocked();
 
         using namespace droidlinux::graphics;
         const uint32_t width = meta.width;
@@ -438,7 +463,8 @@ public:
             meta.allocationSize == 0 || meta.allocationSize > (1024ULL * 1024ULL * 1024ULL) ||
             meta.drmOffset > meta.allocationSize || meta.drmFourcc == 0) {
             traceOnce("invalid target buffer metadata");
-            return;
+            ::close(releaseEventFd);
+            return 0;
         }
 
         DisplayFrameMessage msg{};
@@ -455,41 +481,200 @@ public:
         msg.drmModifier = meta.drmModifier;
         msg.drmOffset = meta.drmOffset;
         msg.size = meta.allocationSize;
+        const uint64_t seq = msg.seq;
 
+        if (const char* trigger = std::getenv("ANDLINK_DUMP_TRIGGER")) {
+            std::string triggerPath(trigger);
+            std::string donePath = triggerPath + ".done";
+            if (::access(triggerPath.c_str(), F_OK) == 0) {
+                ::rename(triggerPath.c_str(), donePath.c_str());
+                std::string outPath = triggerPath + ".raw";
+                pid_t pid = ::fork();
+                if (pid == 0) {
+                    if (srcFd != 3) {
+                        ::dup2(srcFd, 3);
+                    }
+                    std::string wStr = std::to_string(width);
+                    std::string hStr = std::to_string(height);
+                    std::string fStr = std::to_string(meta.drmFourcc);
+                    char modBuf[32];
+                    std::snprintf(modBuf, sizeof(modBuf), "0x%016llx",
+                                  (unsigned long long)meta.drmModifier);
+                    std::string sStr = std::to_string(stride);
+                    std::string oStr = std::to_string(meta.drmOffset);
+                    ::execl("/tmp/opencode/dmabufdump", "dmabufdump", wStr.c_str(),
+                            hStr.c_str(), fStr.c_str(), modBuf, sStr.c_str(), oStr.c_str(),
+                            outPath.c_str(), (char*)nullptr);
+                    ::_exit(127);
+                } else if (pid > 0) {
+                    int status = 0;
+                    ::waitpid(pid, &status, 0);
+                    HAL_TRACE("dumped frame to %s status=%d", outPath.c_str(), status);
+                }
+            }
+        }
+
+        mPendingFences[seq] = releaseEventFd;
+
+        if (mHasLast && !mLastDelivered) {
+            signalPendingLocked(mLastMsg.seq);
+        }
         int dupFence = fenceFd >= 0 ? fcntl(fenceFd, F_DUPFD_CLOEXEC, 0) : -1;
         if (fenceFd >= 0 && dupFence < 0) {
             traceOnce("duplicate acquire fence failed");
-            return;
+            signalPendingLocked(seq);
+            return 0;
         }
+        bool sentAny = false;
         for (auto it = mClients.begin(); it != mClients.end();) {
             if (!sendFrame(*it, srcFd, dupFence, msg)) {
+                ::close(*it);
+                it = mClients.erase(it);
+            } else {
+                sentAny = true;
+                ++it;
+            }
+        }
+        if (mClients.empty()) {
+            // No presenter received the frame; retain this newest frame for a
+            // late-connecting presenter and let older frames complete.
+            sentAny = false;
+            signalPendingExceptLocked(seq);
+        }
+
+        if (mLastFd >= 0) ::close(mLastFd);
+        if (mLastFenceFd >= 0) ::close(mLastFenceFd);
+        mLastFd = fcntl(srcFd, F_DUPFD_CLOEXEC, 0);
+        mLastFenceFd = dupFence >= 0 ? fcntl(dupFence, F_DUPFD_CLOEXEC, 0) : -1;
+        mLastMsg = msg;
+        mLastDelivered = sentAny;
+        mHasLast = mLastFd >= 0;
+        if (!mHasLast) {
+            signalPendingLocked(seq);
+        }
+        if (dupFence >= 0) ::close(dupFence);
+
+        if (mPublishCount < 25 || width != mLastLoggedWidth || height != mLastLoggedHeight) {
+            HAL_TRACE("published dma-buf frame #%llu seq=%llu bufid=%llu slot=%d %ux%u fmt=%u fourcc=%08x "
+                      "modifier=%016llx stride=%u size=%llu clients=%zu pending=%zu",
+                      (unsigned long long)mPublishCount, (unsigned long long)seq,
+                      (unsigned long long)meta.bufferId, slot, width,
+                      height, msg.format, msg.drmFourcc, (unsigned long long)msg.drmModifier,
+                      stride, (unsigned long long)meta.allocationSize, mClients.size(),
+                      mPendingFences.size());
+            mLastLoggedWidth = width;
+            mLastLoggedHeight = height;
+        }
+        mPublishCount++;
+        return seq;
+    }
+
+    // Drain presenter release acknowledgements promptly on their own thread so
+    // present/release fences are not delayed until the next vsync tick.
+    void ackThreadMain() {
+        while (!mStop.load(std::memory_order_relaxed)) {
+            std::vector<int> fds;
+            {
+                std::lock_guard<std::mutex> lock(mMutex);
+                if (mListenFd >= 0) fds.push_back(mListenFd);
+                for (int client : mClients) fds.push_back(client);
+            }
+            if (fds.empty()) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                processAcks();
+                continue;
+            }
+            std::vector<struct pollfd> pfds;
+            pfds.reserve(fds.size());
+            for (int fd : fds) {
+                struct pollfd pfd{};
+                pfd.fd = fd;
+                pfd.events = POLLIN;
+                pfds.push_back(pfd);
+            }
+            int rc = ::poll(pfds.data(), pfds.size(), 5);
+            if (rc < 0 && errno == EINTR) continue;
+            processAcks();
+        }
+    }
+
+    // Read presenter release acknowledgements and signal the matching display
+    // fences. Safe to call from the composer vsync thread as well as from
+    // command execution.
+    void processAcks() {
+        std::lock_guard<std::mutex> lock(mMutex);
+        // Accept late-connecting presenters and deliver the retained frame even
+        // if no new frame has been published yet.
+        acceptClientsLocked();
+        if (mClients.empty()) return;
+        for (auto it = mClients.begin(); it != mClients.end();) {
+            bool closed = false;
+            for (;;) {
+                droidlinux::graphics::DisplayAckMessage ack{};
+                ssize_t n = ::recv(*it, &ack, sizeof(ack), MSG_DONTWAIT);
+                if (n > 0) {
+                    if (n == static_cast<ssize_t>(sizeof(ack)) &&
+                        ack.magic == droidlinux::graphics::kDisplayAckMagic &&
+                        ack.version == droidlinux::graphics::kDisplayAckVersion) {
+                        signalPendingLocked(ack.seq);
+                    }
+                    continue;
+                }
+                if (n == 0) {
+                    closed = true;
+                    break;
+                }
+                if (errno == EINTR) continue;
+                if (errno == EAGAIN || errno == EWOULDBLOCK) break;
+                closed = true;
+                break;
+            }
+            if (closed) {
                 ::close(*it);
                 it = mClients.erase(it);
             } else {
                 ++it;
             }
         }
-        // Retain the most recent frame so a presenter that connects later
-        // immediately receives the current display contents.
-        if (mLastFd >= 0) ::close(mLastFd);
-        if (mLastFenceFd >= 0) ::close(mLastFenceFd);
-        mLastFd = fcntl(srcFd, F_DUPFD_CLOEXEC, 0);
-        mLastFenceFd = dupFence >= 0 ? fcntl(dupFence, F_DUPFD_CLOEXEC, 0) : -1;
-        mLastMsg = msg;
-        mHasLast = mLastFd >= 0;
-        if (dupFence >= 0) ::close(dupFence);
-
-        if (mPublishCount < 20) {
-            HAL_TRACE("published dma-buf frame #%llu slot=%d %ux%u fmt=%u fourcc=%08x "
-                      "modifier=%016llx stride=%u size=%llu clients=%zu",
-                      (unsigned long long)mPublishCount, slot, width, height, msg.format,
-                      msg.drmFourcc, (unsigned long long)msg.drmModifier, stride,
-                      (unsigned long long)meta.allocationSize, mClients.size());
+        if (mClients.empty()) {
+            const uint64_t keep = (mHasLast && mPendingFences.count(mLastMsg.seq) != 0)
+                                          ? mLastMsg.seq
+                                          : 0;
+            signalPendingExceptLocked(keep);
         }
-        mPublishCount++;
     }
 
 private:
+    void signalPendingLocked(uint64_t seq) {
+        auto it = mPendingFences.find(seq);
+        if (it == mPendingFences.end()) return;
+        int fd = it->second;
+        it = mPendingFences.erase(it);
+        if (fd >= 0) {
+            const uint64_t one = 1;
+            ssize_t written;
+            do {
+                written = ::write(fd, &one, sizeof(one));
+            } while (written < 0 && errno == EINTR);
+            ::close(fd);
+        }
+        if (mHasLast && mLastMsg.seq == seq) {
+            mHasLast = false;
+        }
+    }
+
+    void signalPendingExceptLocked(uint64_t keepSeq) {
+        std::vector<uint64_t> seqs;
+        seqs.reserve(mPendingFences.size());
+        for (const auto& [seq, fd] : mPendingFences) {
+            (void)fd;
+            if (seq != keepSeq) seqs.push_back(seq);
+        }
+        for (uint64_t seq : seqs) {
+            signalPendingLocked(seq);
+        }
+    }
+
     bool ensureSocket() {
         if (mListenFd >= 0) return true;
         const std::string path = displaySocketPath();
@@ -530,7 +715,7 @@ private:
         return true;
     }
 
-    void acceptClients() {
+    void acceptClientsLocked() {
         if (mListenFd < 0) return;
         for (;;) {
             int client = ::accept4(mListenFd, nullptr, nullptr, SOCK_CLOEXEC | SOCK_NONBLOCK);
@@ -538,12 +723,15 @@ private:
                 if (errno == EINTR) continue;
                 break;
             }
-            if (mHasLast && mLastFd >= 0) {
+            bool sentLast = false;
+            if (mHasLast && mLastFd >= 0 && mPendingFences.count(mLastMsg.seq) != 0) {
                 if (!sendFrame(client, mLastFd, mLastFenceFd, mLastMsg)) {
                     ::close(client);
                     continue;
                 }
+                sentLast = true;
             }
+            if (sentLast) mLastDelivered = true;
             mClients.push_back(client);
         }
     }
@@ -584,15 +772,22 @@ private:
         }
     }
 
+    std::mutex mMutex;
+    std::thread mCtlThread;
+    std::atomic<bool> mStop{false};
     int mListenFd = -1;
     std::string mSocketPath;
     std::vector<int> mClients;
+    std::map<uint64_t, int> mPendingFences;
     int mLastFd = -1;
     int mLastFenceFd = -1;
     DisplayFrameMessage mLastMsg{};
     bool mHasLast = false;
+    bool mLastDelivered = false;
     uint64_t mSeq = 0;
     uint64_t mPublishCount = 0;
+    uint32_t mLastLoggedWidth = 0;
+    uint32_t mLastLoggedHeight = 0;
     uint32_t mWarnCount = 0;
 };
 
@@ -736,7 +931,8 @@ public:
         if (!_aidl_return) return badParameter();
         _aidl_return->clear();
         std::lock_guard<std::mutex> lock(mMutex);
-                for (int32_t index = 0; index < static_cast<int32_t>(in_commands.size()); index++) {
+        mFramePublisher.processAcks();
+        for (int32_t index = 0; index < static_cast<int32_t>(in_commands.size()); index++) {
             const DisplayCommand& command = in_commands[static_cast<size_t>(index)];
             DisplayState* display = findDisplayLocked(command.display);
             if (!display) {
@@ -748,6 +944,7 @@ public:
                 continue;
             }
             bool layerError = false;
+            bool presentResultsAppended = false;
             for (const LayerCommand& layerCommand : command.layers) {
                 auto it = display->layers.find(layerCommand.layer);
                 if (it == display->layers.end()) {
@@ -806,18 +1003,20 @@ public:
                         snap.meta = meta;
                         if (snap.valid()) {
                             display->clientTargetSlots[slot] = std::move(snap);
+                            if (mClientTargetTraceCount < 20) {
+                                HAL_TRACE("clientTarget handle slot=%d %ux%u fmt=%u", slot,
+                                          snap.meta.width, snap.meta.height,
+                                          snap.meta.drmFourcc);
+                            }
+                        } else if (mClientTargetTraceCount < 20) {
+                            HAL_TRACE("clientTarget handle invalid slot=%d", slot);
                         }
+                    } else if (mClientTargetTraceCount < 20) {
+                        HAL_TRACE("clientTarget cached-only slot=%d present=%d pov=%d", slot,
+                                  (int)command.presentDisplay,
+                                  (int)command.presentOrValidateDisplay);
                     }
-                }
-                if (command.presentDisplay || command.presentOrValidateDisplay) {
-                    auto it = display->clientTargetSlots.find(slot);
-                    if (it != display->clientTargetSlots.end() && it->second.valid()) {
-                        const int fenceFd = target.buffer.fence.get();
-                        mFramePublisher.publishRaw(it->second.fd, it->second.cb,
-                                                   it->second.meta, fenceFd, slot);
-                    } else if (mPresentTraceCount < 20) {
-                        HAL_TRACE("no cached client target for slot=%d", slot);
-                    }
+                    mClientTargetTraceCount++;
                 }
             }
             if ((command.presentDisplay || command.presentOrValidateDisplay) &&
@@ -878,13 +1077,16 @@ public:
                                 CommandResultPayload::make<
                                         CommandResultPayload::Tag::presentOrValidateResult>(
                                         std::move(pov)));
-                        appendPresentResults(_aidl_return, *display);
+                        int frameFenceFd = publishPrimaryFrameLocked(display, command);
+                        appendPresentResults(_aidl_return, *display, frameFenceFd);
+                        presentResultsAppended = true;
                         display->validated = false;
                     }
                 }
             }
-            if (command.presentDisplay) {
-                appendPresentResults(_aidl_return, *display);
+            if (command.presentDisplay && !presentResultsAppended) {
+                int frameFenceFd = publishPrimaryFrameLocked(display, command);
+                appendPresentResults(_aidl_return, *display, frameFenceFd);
                 display->validated = false;
             }
         }
@@ -1489,26 +1691,122 @@ private:
                 std::move(error)));
     }
 
-    // Host kernels here have no /dev/sw_sync, so create already-signaled
-    // eventfd fences. The service advertises PRESENT_FENCE_IS_NOT_RELIABLE,
-    // so SurfaceFlinger must not depend on these fences for correct timing.
-    static ::ndk::ScopedFileDescriptor makeSignaledFence() {
-        int fd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
-        if (fd >= 0) {
-            const uint64_t one = 1;
-            if (write(fd, &one, sizeof(one)) != sizeof(one)) {
-                close(fd);
-                fd = -1;
-            }
+    // Android sync code requires real sync_file fences. Host kernels here
+    // have no /dev/sw_sync, so export a DRM syncobj fence: a signaled binary
+    // syncobj on the guest-visible render node gives an already-signaled
+    // sync_file understood by sync_file_info/sync_merge. Frame release pacing
+    // stays internal via the presenter acknowledgement eventfd below.
+    class SyncFileFenceSource {
+    public:
+        static int exportSignaled() {
+            static SyncFileFenceSource source;
+            return source.exportOne();
         }
-        return ::ndk::ScopedFileDescriptor(fd);
+
+    private:
+        SyncFileFenceSource() {
+            const char* nodes[] = {"/dev/dri/renderD128", "/dev/dri/renderD129",
+                                   "/dev/dri/renderD130", "/dev/dri/renderD131"};
+            for (const char* node : nodes) {
+                int fd = ::open(node, O_RDWR | O_CLOEXEC);
+                if (fd < 0) continue;
+                struct drm_syncobj_create create {};
+                create.flags = DRM_SYNCOBJ_CREATE_SIGNALED;
+                if (::ioctl(fd, DRM_IOCTL_SYNCOBJ_CREATE, &create) == 0 &&
+                    create.handle != 0) {
+                    mFd = fd;
+                    mHandle = create.handle;
+                    return;
+                }
+                ::close(fd);
+            }
+            HAL_TRACE("sync_file fence source: no DRM render node available");
+        }
+
+        ~SyncFileFenceSource() {
+            if (mFd >= 0 && mHandle != 0) {
+                struct drm_syncobj_destroy destroy {};
+                destroy.handle = mHandle;
+                (void)::ioctl(mFd, DRM_IOCTL_SYNCOBJ_DESTROY, &destroy);
+            }
+            if (mFd >= 0) ::close(mFd);
+        }
+
+        int exportOne() {
+            std::lock_guard<std::mutex> lock(mMutex);
+            if (mFd < 0 || mHandle == 0) return -1;
+            struct drm_syncobj_handle handle {};
+            handle.handle = mHandle;
+            handle.flags = DRM_SYNCOBJ_HANDLE_TO_FD_FLAGS_EXPORT_SYNC_FILE;
+            handle.fd = -1;
+            if (::ioctl(mFd, DRM_IOCTL_SYNCOBJ_HANDLE_TO_FD, &handle) < 0) {
+                HAL_TRACE("sync_file export failed errno=%d", errno);
+                return -1;
+            }
+            return handle.fd;
+        }
+
+        int mFd = -1;
+        uint32_t mHandle = 0;
+        std::mutex mMutex;
+    };
+
+    static int makeSignaledFenceFd() {
+        return SyncFileFenceSource::exportSignaled();
     }
 
+    static int makeUnsignaledFenceFd() {
+        return eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+    }
+
+    static ::ndk::ScopedFileDescriptor makeSignaledFence() {
+        return ::ndk::ScopedFileDescriptor(makeSignaledFenceFd());
+    }
+
+    static int dupOrSignaledFence(int sourceFd) {
+        if (sourceFd >= 0) {
+            int fd = fcntl(sourceFd, F_DUPFD_CLOEXEC, 0);
+            if (fd >= 0) return fd;
+        }
+        return makeSignaledFenceFd();
+    }
+
+    // Publish the primary display client target and return a fresh owning fd
+    // for this frame's release-eventfd, or -1 when no frame was published.
+    int publishPrimaryFrameLocked(DisplayState* display, const DisplayCommand& command) {
+        if (!display->primary || !command.clientTarget.has_value()) return -1;
+        const int32_t slot = command.clientTarget->buffer.slot;
+        auto it = display->clientTargetSlots.find(slot);
+        if (it == display->clientTargetSlots.end() || !it->second.valid()) {
+            HAL_TRACE("no cached client target for slot=%d", slot);
+            return -1;
+        }
+        int fenceBase = makeUnsignaledFenceFd();
+        if (fenceBase < 0) return -1;
+        int publishFd = fcntl(fenceBase, F_DUPFD_CLOEXEC, 0);
+        if (publishFd < 0) {
+            close(fenceBase);
+            return -1;
+        }
+        const int fenceFd = command.clientTarget->buffer.fence.get();
+        const uint64_t seq = mFramePublisher.publishRaw(
+                it->second.fd, it->second.cb, it->second.meta, fenceFd, publishFd, slot);
+        close(fenceBase);
+        if (seq == 0) return -1;
+        // Present/release fences returned to Android are real sync_files.
+        // Buffer reuse acknowledgement remains the presenter's internal eventfd.
+        return -1;
+    }
+
+    // Takes ownership of |frameFenceFd| (which may be -1). All returned
+    // fences share that eventfd so one presenter release acknowledgement
+    // completes the display present fence and every layer release fence.
     static void appendPresentResults(std::vector<CommandResultPayload>* out,
-                                     const DisplayState& display) {
+                                     const DisplayState& display, int frameFenceFd) {
         PresentFence presentFence;
         presentFence.display = display.id;
-        presentFence.fence = makeSignaledFence();
+        presentFence.fence =
+                ::ndk::ScopedFileDescriptor(dupOrSignaledFence(frameFenceFd));
         out->push_back(CommandResultPayload::make<CommandResultPayload::Tag::presentFence>(
                 std::move(presentFence)));
         ReleaseFences releaseFences;
@@ -1518,11 +1816,12 @@ private:
             (void)layer;
             ReleaseFences::Layer entry;
             entry.layer = layerId;
-            entry.fence = makeSignaledFence();
+            entry.fence = ::ndk::ScopedFileDescriptor(dupOrSignaledFence(frameFenceFd));
             releaseFences.layers.push_back(std::move(entry));
         }
         out->push_back(CommandResultPayload::make<CommandResultPayload::Tag::releaseFences>(
                 std::move(releaseFences)));
+        if (frameFenceFd >= 0) close(frameFenceFd);
     }
 
     void setVsyncDisplay(int64_t displayId, bool enabled) {
@@ -1593,6 +1892,7 @@ private:
     }
 
     void vsyncThreadMain() {
+        auto nextTick = std::chrono::steady_clock::now();
         while (true) {
             std::set<int64_t> displays;
             {
@@ -1601,8 +1901,14 @@ private:
                     return mVsyncStop || !mVsyncDisplays.empty();
                 });
                 if (mVsyncStop) break;
+                displays = mVsyncDisplays;
             }
-            std::this_thread::sleep_for(std::chrono::nanoseconds(kVsyncPeriodNs));
+            nextTick += std::chrono::nanoseconds(kVsyncPeriodNs);
+            const auto nowSteady = std::chrono::steady_clock::now();
+            if (nextTick < nowSteady) {
+                nextTick = nowSteady + std::chrono::nanoseconds(kVsyncPeriodNs);
+            }
+            std::this_thread::sleep_until(nextTick);
             {
                 std::unique_lock<std::mutex> lock(mVsyncMutex);
                 if (mVsyncStop) break;
@@ -1623,12 +1929,29 @@ private:
                 }
             }
             if (!callback) continue;
+            if (timestamp < mVsyncRetryAfterNs) continue;
+            bool failed = false;
             for (const auto& [id, periodNs] : targets) {
                 auto status = callback->onVsync(id, timestamp, periodNs);
                 if (!status.isOk()) {
-                    fprintf(stderr, "composer: onVsync(%lld) failed: %s\n",
-                            static_cast<long long>(id), status.getDescription().c_str());
+                    failed = true;
+                    if (mVsyncFailureCount < 3 || (mVsyncFailureCount % 120) == 0) {
+                        fprintf(stderr, "composer: onVsync(%lld) failed: %s\n",
+                                static_cast<long long>(id), status.getDescription().c_str());
+                    }
                 }
+            }
+            if (failed) {
+                ++mVsyncFailureCount;
+                // Back off briefly if the SurfaceFlinger callback has gone
+                // away or its binder queue is full, instead of flooding the
+                // binder transport at every vsync period.
+                const int shift = mVsyncFailureCount > 4 ? 4 : mVsyncFailureCount - 1;
+                const int64_t retryMs = 250LL << (shift > 2 ? 2 : shift);
+                mVsyncRetryAfterNs = timestamp + retryMs * 1000000LL;
+            } else {
+                mVsyncFailureCount = 0;
+                mVsyncRetryAfterNs = 0;
             }
         }
     }
@@ -1645,10 +1968,13 @@ private:
     std::mutex mVsyncMutex;
     std::condition_variable mVsyncCv;
     uint64_t mPresentTraceCount = 0;
+    uint64_t mClientTargetTraceCount = 0;
     int mBufferTraceCount = 0;
     std::set<int64_t> mVsyncDisplays;
     bool mVsyncStop = false;
     std::thread mVsyncThread;
+    int64_t mVsyncRetryAfterNs = 0;
+    int mVsyncFailureCount = 0;
 
     std::mutex mDisplayConfigMutex;
     std::condition_variable mDisplayConfigCv;

@@ -1,8 +1,8 @@
 //! Session namespace setup and in-namespace supervisor (PID 1).
 
 use crate::{
-    property::PropertyService, IdMapEntry, SandboxSpec, SessionCommand, SessionEvent, TaskProfile,
-    TaskRuntimeStatus, TaskSpec,
+    IdMapEntry, SandboxSpec, SessionCommand, SessionEvent, TaskProfile, TaskRuntimeStatus,
+    TaskSpec, property::PropertyService,
 };
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::{CStr, CString};
@@ -279,10 +279,11 @@ fn setup_mounts(
     )?;
 
     // Bind the host GPU/allocator Unix sockets into the sandbox. The host
-    // keeps /dev/dri, /dev/udmabuf, /dev/dma_heap and /dev/nvidia* outside
-    // the sandbox; only these scoped socket endpoints are visible. A staging
-    // copy under /run/droidlinux-gfx lets app tasks re-bind the sockets into
-    // their private /tmp mount namespace after pivot_root.
+    // keeps /dev/udmabuf, /dev/dma_heap and /dev/nvidia* outside the sandbox;
+    // only these scoped socket endpoints and the single render node used for
+    // DRM syncobjs are visible. A staging copy under /run/droidlinux-gfx lets
+    // app tasks re-bind the sockets into their private /tmp mount namespace
+    // after pivot_root.
     if !spec.graphics_sockets.is_empty() {
         ensure_target(rootfs, "/run/droidlinux-gfx", false)?;
         for sock in &spec.graphics_sockets {
@@ -321,6 +322,17 @@ fn setup_mounts(
         ("/dev/urandom", 0o666),
     ] {
         bind_device(rootfs, name, name, mode)?;
+    }
+    for dev in &spec.graphics_devices {
+        if !dev.host_path.exists() {
+            eprintln!(
+                "droidlinux-sandbox: graphics device {} is not present yet",
+                dev.host_path.display()
+            );
+            continue;
+        }
+        let host_str = dev.host_path.to_string_lossy().into_owned();
+        bind_device(rootfs, &host_str, &dev.guest_path, 0o666)?;
     }
     fs::create_dir_all(rootfs.join("dev/socket")).map_err(|e| format!("mkdir dev/socket: {e}"))?;
 
@@ -1072,7 +1084,7 @@ fn ll_add_rule(ruleset: i32, path: &Path, access: u64) -> Result<(), String> {
     Ok(())
 }
 
-fn apply_landlock_app(uid: u32) -> Result<(), String> {
+fn apply_landlock_app(spec: &SandboxSpec, uid: u32) -> Result<(), String> {
     let abi = unsafe {
         libc::syscall(
             SYS_LANDLOCK_CREATE_RULESET,
@@ -1177,6 +1189,11 @@ fn apply_landlock_app(uid: u32) -> Result<(), String> {
     ] {
         if Path::new(p).exists() {
             ll_add_rule(ruleset, Path::new(p), dev_file)?;
+        }
+    }
+    for dev in &spec.graphics_devices {
+        if Path::new(&dev.guest_path).exists() {
+            ll_add_rule(ruleset, Path::new(&dev.guest_path), dev_file)?;
         }
     }
     if Path::new("/dev/binderfs").exists() {
@@ -1738,7 +1755,7 @@ fn spawn_task(
             }
             let u = uid.unwrap();
             let g = gid.unwrap();
-            if let Err(e) = apply_landlock_app(u) {
+            if let Err(e) = apply_landlock_app(spec, u) {
                 fail_child(&format!("landlock failed: {e}"));
             }
             if let Err(e) = drop_credentials(u, g, &[]) {

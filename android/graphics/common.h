@@ -1,10 +1,11 @@
 // Shared layout contract between the host-backed droidlinux graphics allocator
 // and mapper.
 //
-// Buffers are produced by the host gfxstream/kumquat GPU daemon and exported
-// as dma-buf file descriptors. The guest side wraps each dma-buf in a
-// gfxstream cb_handle_t-compatible native_handle_t so that SurfaceFlinger,
-// ANGLE, and the guest vulkan.ranchu ICD can import the host color buffer.
+// Buffers are produced by the host droidlinux dma-buf allocator
+// (droidlinux-gpu-allocator) and exported as dma-buf file descriptors. The
+// guest side wraps each dma-buf in a gfxstream cb_handle_t-compatible
+// native_handle_t so that SurfaceFlinger, the mapper HAL, and the guest
+// vulkan.droidlinux ICD can import the host color buffer.
 // A second file descriptor carries the shared metadata page used by the
 // AIMapperV5 metadata contract and the cross-process import refcount.
 #pragma once
@@ -23,7 +24,7 @@
 
 namespace droidlinux::graphics {
 
-constexpr const char* kDefaultAllocatorSocketPath = "/tmp/kumquat-alloc-0";
+constexpr const char* kDefaultAllocatorSocketPath = "/tmp/droidlinux-alloc.sock";
 constexpr const char* kAllocatorSocketEnv = "ANDLINK_GFX_ALLOC_SOCKET";
 
 // gfxstream cb_handle_t contract (sysmem/gralloc_cb gralloc_cb_bp.h).
@@ -50,7 +51,7 @@ constexpr size_t kCbOffExternalMetadataOffset = 60;
 constexpr size_t kCbOffStride = 64;
 constexpr size_t kCbOffLockedUsage = 68;
 
-// Kumquat host allocator protocol shared with kumquat/src/allocator.rs.
+// Host dma-buf allocator protocol shared with host_allocator.cpp.
 constexpr uint32_t kAllocOpCreate = 1;
 constexpr uint32_t kAllocOpExport = 2;
 constexpr uint32_t kAllocOpDestroy = 3;
@@ -145,6 +146,22 @@ struct DisplayFrameMessage {
     uint32_t reserved[2];
 };
 static_assert(sizeof(DisplayFrameMessage) == 80);
+
+// Presenter-to-composer acknowledgement sent back over the same SEQPACKET
+// connection once the host Wayland compositor has released the wl_buffer
+// backing |seq| (or the presenter dropped the frame without presenting it).
+// The composer uses this to signal the display present and layer release
+// fences, so SurfaceFlinger does not overwrite a client target buffer while
+// the desktop compositor is still sampling it.
+constexpr uint32_t kDisplayAckMagic = 0x4b434144;  // "DACK"
+constexpr uint32_t kDisplayAckVersion = 1;
+
+struct DisplayAckMessage {
+    uint64_t seq;
+    uint32_t magic;
+    uint32_t version;
+};
+static_assert(sizeof(DisplayAckMessage) == 16);
 
 inline uint64_t alignUp(uint64_t value, uint64_t alignment) {
     return (value + alignment - 1) & ~(alignment - 1);

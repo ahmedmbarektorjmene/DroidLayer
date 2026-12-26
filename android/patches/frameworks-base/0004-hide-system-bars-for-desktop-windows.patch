@@ -1,0 +1,17 @@
+diff --git a/services/core/java/com/android/server/wm/DisplayPolicy.java b/services/core/java/com/android/server/wm/DisplayPolicy.java
+index e31e9d93..390cdf45 100644
+--- a/services/core/java/com/android/server/wm/DisplayPolicy.java
++++ b/services/core/java/com/android/server/wm/DisplayPolicy.java
+@@ -2958,6 +2958,12 @@ public class DisplayPolicy {
+         final boolean showSystemBarsByLegacyPolicy = adjacentTasksVisible
+                 || inNonFullscreenFreeformMode;
+ 
++        // Android-Linux presents each app in a native desktop window; keep the
++        // status and navigation bars permanently hidden so app content fills
++        // the full Wayland window instead of reserving empty bar space.
++        mHidingPermanentInsetsTypes |= WindowInsets.Type.statusBars()
++                | WindowInsets.Type.navigationBars();
++
+         getInsetsPolicy().updateSystemBars(
+                 win,
+                 mShowingPermanentInsetsTypes,

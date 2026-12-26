@@ -2,7 +2,9 @@
 name = "droidlinuxd"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
+repository.workspace = true
 
 [[bin]]
 name = "droidlinuxd"
@@ -15,8 +17,8 @@ path = "src/presenter.rs"
 [dependencies]
 droidlinux-runtime = { path = "../droidlinux-runtime" }
 droidlinux-sandbox = { path = "../droidlinux-sandbox" }
-libc = "0.2"
-serde_json = "1"
-wayland-client = "0.31"
-wayland-protocols = { version = "0.32", features = ["client", "unstable", "staging"] }
-xkbcommon = { version = "0.9", default-features = false }
+libc = "0.2.192"
+serde_json = "1.0.157"
+wayland-client = "0.31.15"
+wayland-protocols = { version = "0.32.13", features = ["client", "unstable", "staging"] }
+xkbcommon = { version = "0.9.0", default-features = false }

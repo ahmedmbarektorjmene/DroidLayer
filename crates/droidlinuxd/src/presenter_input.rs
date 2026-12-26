@@ -644,9 +644,11 @@ mod tests {
         translator.set_repeat_info(25, 500);
         assert!(translator.repeat_due(now).is_none());
         translator.key_press(16, now).unwrap();
-        assert!(translator
-            .repeat_due(now + Duration::from_millis(400))
-            .is_none());
+        assert!(
+            translator
+                .repeat_due(now + Duration::from_millis(400))
+                .is_none()
+        );
         let first = translator
             .repeat_due(now + Duration::from_millis(500))
             .unwrap();
@@ -656,9 +658,11 @@ mod tests {
             .unwrap();
         assert_eq!(second, format!("K 0 {} 0 2\n", KEYCODE_A + 16));
         assert!(translator.key_release(16).is_some());
-        assert!(translator
-            .repeat_due(now + Duration::from_secs(2))
-            .is_none());
+        assert!(
+            translator
+                .repeat_due(now + Duration::from_secs(2))
+                .is_none()
+        );
 
         translator.key_press(16, now).unwrap();
         assert_eq!(

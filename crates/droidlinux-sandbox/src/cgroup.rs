@@ -97,6 +97,46 @@ fn remove_cgroup_tree(path: &Path) {
     let _ = fs::remove_dir(path);
 }
 
+/// Remove abandoned droidlinux session hierarchies left behind when a daemon
+/// was killed before its Drop cleanup could run. Active sessions are skipped
+/// because their cgroup.events reports live descendants.
+fn cleanup_stale_sessions(parent: &Path) {
+    let Ok(entries) = fs::read_dir(parent) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        if !name.starts_with("droidlinux-session-") {
+            continue;
+        }
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let Ok(events) = fs::read_to_string(path.join("cgroup.events")) else {
+            continue;
+        };
+        let populated = events
+            .lines()
+            .find_map(|line| line.strip_prefix("populated "))
+            .map(str::trim);
+        if populated != Some("0") {
+            continue;
+        }
+        // Avoid racing a just-created session before its sandbox moves in.
+        let fresh = fs::metadata(&path)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.elapsed().ok())
+            .is_some_and(|age| age < std::time::Duration::from_secs(5));
+        if !fresh {
+            remove_cgroup_tree(&path);
+        }
+    }
+}
+
 impl DelegatedCgroup {
     /// Place the calling process into a fresh delegated cgroup hierarchy rooted
     /// at a user-writable cgroup2 child, with controllers enabled so Android
@@ -126,6 +166,7 @@ impl DelegatedCgroup {
 
         let mut last_err = String::from("no usable delegated cgroup parent");
         for parent in candidates {
+            cleanup_stale_sessions(&parent);
             let root = parent.join(&name);
             if fs::create_dir(&root).is_err() {
                 continue;

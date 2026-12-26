@@ -142,7 +142,9 @@ struct Daemon {
     pending_ops: HashMap<String, PendingOp>,
     presenter: Option<PresenterHandle>,
     gpu_daemon: Option<Child>,
+    allocator_daemon: Option<Child>,
     gpu_retry_at: Option<Instant>,
+    allocator_retry_at: Option<Instant>,
     next_op_seq: u64,
     shutting_down: bool,
     shutdown_deadline: Option<Instant>,
@@ -206,43 +208,50 @@ fn find_sandbox_bin() -> Result<PathBuf, String> {
     Ok(candidate)
 }
 
+fn check_executable(path: &Path, what: &str) -> Result<PathBuf, String> {
+    let md = fs::metadata(path).map_err(|e| format!("{what} {}: {e}", path.display()))?;
+    if !md.is_file() || md.permissions().mode() & 0o111 == 0 {
+        return Err(format!("{what} {} is not executable", path.display()));
+    }
+    Ok(path.to_path_buf())
+}
+
 fn find_gpu_daemon(cfg: &ResolvedConfig) -> Result<PathBuf, String> {
     if let Some(p) = cfg.graphics.gpu_daemon.as_ref() {
-        let md =
-            fs::metadata(p).map_err(|e| format!("graphics.gpu_daemon {}: {e}", p.display()))?;
-        if !md.is_file() || md.permissions().mode() & 0o111 == 0 {
-            return Err(format!(
-                "graphics.gpu_daemon {} is not executable",
-                p.display()
-            ));
-        }
-        return Ok(p.clone());
+        return check_executable(p, "graphics.gpu_daemon");
     }
     if let Some(p) = std::env::var_os("ANDLINK_GPU_DAEMON") {
-        let p = PathBuf::from(p);
-        let md =
-            fs::metadata(&p).map_err(|e| format!("ANDLINK_GPU_DAEMON {}: {e}", p.display()))?;
-        if !md.is_file() || md.permissions().mode() & 0o111 == 0 {
-            return Err(format!(
-                "ANDLINK_GPU_DAEMON {} is not executable",
-                p.display()
-            ));
-        }
-        return Ok(p);
+        return check_executable(Path::new(&p), "ANDLINK_GPU_DAEMON");
     }
     let exe = std::env::current_exe().map_err(|e| format!("current_exe: {e}"))?;
     let dir = exe.parent().unwrap_or_else(|| Path::new("."));
-    for candidate in [dir.join("kumquat"), dir.join("droidlinux-gpu-daemon")] {
-        if let Ok(md) = fs::metadata(&candidate) {
-            if md.is_file() && md.permissions().mode() & 0o111 != 0 {
-                return Ok(candidate);
-            }
+    for candidate in [dir.join("droidlinux-gpu-server")] {
+        if let Ok(found) = check_executable(&candidate, "GPU daemon") {
+            return Ok(found);
         }
     }
     Err(format!(
-        "cannot find GPU daemon kumquat in {}; install it or set graphics.gpu_daemon",
+        "cannot find droidlinux-gpu-server in {}; install it or set graphics.gpu_daemon",
         dir.display()
     ))
+}
+
+fn find_allocator_daemon(cfg: &ResolvedConfig) -> Result<PathBuf, String> {
+    if let Some(p) = cfg.graphics.allocator_daemon.as_ref() {
+        return check_executable(p, "graphics.allocator_daemon");
+    }
+    if let Some(p) = std::env::var_os("ANDLINK_GPU_ALLOCATOR") {
+        return check_executable(Path::new(&p), "ANDLINK_GPU_ALLOCATOR");
+    }
+    let exe = std::env::current_exe().map_err(|e| format!("current_exe: {e}"))?;
+    let dir = exe.parent().unwrap_or_else(|| Path::new("."));
+    let candidate = dir.join("droidlinux-gpu-allocator");
+    check_executable(&candidate, "GPU allocator daemon").map_err(|_| {
+        format!(
+            "cannot find droidlinux-gpu-allocator in {}; install it or set graphics.allocator_daemon",
+            dir.display()
+        )
+    })
 }
 
 fn recv_available(fd: RawFd, buf: &mut Vec<u8>) -> Result<bool, String> {
@@ -466,6 +475,7 @@ impl Daemon {
             uid: t.cfg.uid,
             gid: t.cfg.gid,
             property_permissions: t.cfg.property_permissions.clone(),
+            child_property_permissions: t.cfg.child_property_permissions.clone(),
             capabilities: t.cfg.capabilities.clone(),
             interfaces: t.cfg.interfaces.clone(),
             sockets: t.cfg.sockets.clone(),
@@ -866,6 +876,7 @@ exit 0
             uid: None,
             gid: None,
             property_permissions: Vec::new(),
+            child_property_permissions: std::collections::BTreeMap::new(),
             capabilities: Vec::new(),
             interfaces: Vec::new(),
             sockets: Vec::new(),
@@ -1448,24 +1459,24 @@ exec /system/bin/cmd activity force-stop "$pkg"
     }
 
     fn stop_gpu_daemon(&mut self, reason: &str) {
-        if let Some(mut child) = self.gpu_daemon.take() {
-            let pid = child.id();
-            let _ = child.kill();
-            let _ = child.wait();
-            self.log("INFO", &format!("stopped GPU daemon pid={pid} ({reason})"));
+        let gpu = self.gpu_daemon.take();
+        let allocator = self.allocator_daemon.take();
+        for (child, label) in [(gpu, "GPU daemon"), (allocator, "GPU allocator")] {
+            if let Some(mut child) = child {
+                let pid = child.id();
+                let _ = child.kill();
+                let _ = child.wait();
+                self.log("INFO", &format!("stopped {label} pid={pid} ({reason})"));
+            }
         }
     }
 
     fn reap_gpu_daemon(&mut self) {
-        let exited = match self.gpu_daemon.as_mut() {
-            Some(child) => match child.try_wait() {
-                Ok(Some(status)) => Some((child.id(), status)),
-                Ok(None) => None,
-                Err(_) => None,
-            },
-            None => None,
-        };
-        if let Some((pid, status)) = exited {
+        let gpu_exited = self
+            .gpu_daemon
+            .as_mut()
+            .and_then(|child| child.try_wait().ok().flatten().map(|s| (child.id(), s)));
+        if let Some((pid, status)) = gpu_exited {
             self.gpu_daemon = None;
             self.log(
                 "WARN",
@@ -1473,10 +1484,49 @@ exec /system/bin/cmd activity force-stop "$pkg"
             );
             self.gpu_retry_at = Some(Instant::now() + Duration::from_secs(2));
         }
+        let alloc_exited = self
+            .allocator_daemon
+            .as_mut()
+            .and_then(|child| child.try_wait().ok().flatten().map(|s| (child.id(), s)));
+        if let Some((pid, status)) = alloc_exited {
+            self.allocator_daemon = None;
+            self.log(
+                "WARN",
+                &format!("GPU allocator pid={pid} exited status={status}"),
+            );
+            self.allocator_retry_at = Some(Instant::now() + Duration::from_secs(2));
+        }
+    }
+
+    fn open_daemon_log(&mut self, name: &str) -> Option<File> {
+        let path = self.layout.logs_dir.join(name);
+        match OpenOptions::new()
+            .create(true)
+            .append(true)
+            .mode(0o640)
+            .open(&path)
+        {
+            Ok(file) => Some(file),
+            Err(e) => {
+                self.log(
+                    "ERROR",
+                    &format!("GPU daemon: open {}: {e}", path.display()),
+                );
+                None
+            }
+        }
     }
 
     fn ensure_gpu_daemon(&mut self) {
-        if !self.cfg.graphics.enabled || self.gpu_daemon.is_some() || self.shutting_down {
+        if !self.cfg.graphics.enabled || self.shutting_down {
+            return;
+        }
+        self.ensure_gpu_server();
+        self.ensure_gpu_allocator();
+    }
+
+    fn ensure_gpu_server(&mut self) {
+        if self.gpu_daemon.is_some() {
             return;
         }
         if let Some(at) = self.gpu_retry_at {
@@ -1493,91 +1543,37 @@ exec /system/bin/cmd activity force-stop "$pkg"
                 return;
             }
         };
-        let socket_paths = [
-            self.cfg.graphics.gpu_socket_path.clone(),
-            self.cfg.graphics.allocator_socket_path.clone(),
-        ];
-        for path in &socket_paths {
-            if let Some(parent) = path.parent() {
-                if let Err(e) = fs::create_dir_all(parent) {
-                    self.log(
-                        "ERROR",
-                        &format!("GPU daemon: create {}: {e}", parent.display()),
-                    );
-                    return;
-                }
-            }
-            let _ = fs::remove_file(path);
-        }
-        let log_path = self.layout.logs_dir.join("gpu-daemon.log");
-        let log = match OpenOptions::new()
-            .create(true)
-            .append(true)
-            .mode(0o640)
-            .open(&log_path)
-        {
-            Ok(file) => file,
-            Err(e) => {
+        let socket = self.cfg.graphics.gpu_socket_path.clone();
+        if let Some(parent) = socket.parent() {
+            if let Err(e) = fs::create_dir_all(parent) {
                 self.log(
                     "ERROR",
-                    &format!("GPU daemon: open {}: {e}", log_path.display()),
+                    &format!("GPU daemon: create {}: {e}", parent.display()),
                 );
                 return;
             }
+        }
+        let _ = fs::remove_file(&socket);
+        let Some(log) = self.open_daemon_log("gpu-daemon.log") else {
+            return;
         };
-        let stdout = match log.try_clone() {
-            Ok(file) => file,
-            Err(e) => {
-                self.log("ERROR", &format!("GPU daemon: clone log handle: {e}"));
-                return;
-            }
-        };
-        let stderr = match log.try_clone() {
-            Ok(file) => file,
-            Err(e) => {
-                self.log("ERROR", &format!("GPU daemon: clone log handle: {e}"));
-                return;
-            }
+        let (Ok(stdout), Ok(stderr)) = (log.try_clone(), log.try_clone()) else {
+            self.log("ERROR", "GPU daemon: clone log handle failed");
+            return;
         };
         let mut command = Command::new(&bin);
         command
-            .arg("--gpu-socket-path")
-            .arg(&self.cfg.graphics.gpu_socket_path)
-            .arg("--allocator-socket-path")
-            .arg(&self.cfg.graphics.allocator_socket_path)
-            .arg("--renderer-features")
-            .arg(&self.cfg.graphics.renderer_features)
-            .env("ANDROID_EMU_RENDERER", "host")
-            .env_remove("DISPLAY")
-            .env_remove("WAYLAND_DISPLAY")
+            .arg("--socket")
+            .arg(&socket)
             .stdin(Stdio::null())
             .stdout(Stdio::from(stdout))
             .stderr(Stdio::from(stderr));
-        let mut library_dir = self.cfg.graphics.gpu_library_dir.clone();
-        if library_dir.is_none() {
-            if let Some(dir) = std::env::var_os("ANDLINK_GFXSTREAM_LIB_DIR") {
-                library_dir = Some(PathBuf::from(dir));
-            } else if let Some(parent) = bin.parent() {
-                let candidate = parent.join("../lib/droidlinux");
-                if candidate.join("libgfxstream_backend.so").exists() {
-                    library_dir = Some(candidate);
-                } else if parent.join("libgfxstream_backend.so").exists() {
-                    library_dir = Some(parent.to_path_buf());
-                }
-            }
-        }
-        if let Some(dir) = library_dir {
-            let existing = std::env::var("LD_LIBRARY_PATH").unwrap_or_default();
-            let value = if existing.is_empty() {
-                dir.display().to_string()
-            } else {
-                format!("{}:{existing}", dir.display())
-            };
-            command.env("LD_LIBRARY_PATH", value);
+        if let Some(node) = self.cfg.graphics.resolved_render_node() {
+            command.arg("--render-node").arg(node);
         }
         if let Some(selector) = self.cfg.graphics.gpu_selector.as_deref() {
             if !selector.is_empty() {
-                command.env("ANDROID_EMU_VK_SELECT_GPU", selector);
+                command.arg("--gpu").arg(selector);
             }
         }
         match command.spawn() {
@@ -1593,15 +1589,15 @@ exec /system/bin/cmd activity force-stop "$pkg"
                         self.gpu_retry_at = Some(Instant::now() + Duration::from_secs(2));
                         return;
                     }
-                    if socket_paths.iter().all(|p| p.exists()) {
+                    if socket.exists() {
                         break;
                     }
                     std::thread::sleep(Duration::from_millis(20));
                 }
-                if !socket_paths.iter().all(|p| p.exists()) {
+                if !socket.exists() {
                     self.log(
                         "WARN",
-                        "GPU daemon sockets not ready yet; continuing startup",
+                        "GPU daemon socket not ready yet; continuing startup",
                     );
                 }
                 self.log(
@@ -1616,6 +1612,99 @@ exec /system/bin/cmd activity force-stop "$pkg"
                     &format!("GPU daemon: spawn {}: {e}", bin.display()),
                 );
                 self.gpu_retry_at = Some(Instant::now() + Duration::from_secs(2));
+            }
+        }
+    }
+
+    fn ensure_gpu_allocator(&mut self) {
+        if self.allocator_daemon.is_some() {
+            return;
+        }
+        if let Some(at) = self.allocator_retry_at {
+            if Instant::now() < at {
+                return;
+            }
+        }
+        self.allocator_retry_at = None;
+        let bin = match find_allocator_daemon(&self.cfg) {
+            Ok(bin) => bin,
+            Err(e) => {
+                self.log("ERROR", &format!("GPU allocator unavailable: {e}"));
+                self.allocator_retry_at = Some(Instant::now() + Duration::from_secs(5));
+                return;
+            }
+        };
+        let socket = self.cfg.graphics.allocator_socket_path.clone();
+        if let Some(parent) = socket.parent() {
+            if let Err(e) = fs::create_dir_all(parent) {
+                self.log(
+                    "ERROR",
+                    &format!("GPU allocator: create {}: {e}", parent.display()),
+                );
+                return;
+            }
+        }
+        let _ = fs::remove_file(&socket);
+        let Some(log) = self.open_daemon_log("gpu-allocator.log") else {
+            return;
+        };
+        let (Ok(stdout), Ok(stderr)) = (log.try_clone(), log.try_clone()) else {
+            self.log("ERROR", "GPU allocator: clone log handle failed");
+            return;
+        };
+        let mut command = Command::new(&bin);
+        command
+            .arg("--socket")
+            .arg(&socket)
+            .stdin(Stdio::null())
+            .stdout(Stdio::from(stdout))
+            .stderr(Stdio::from(stderr));
+        if let Some(node) = self.cfg.graphics.resolved_render_node() {
+            command.arg("--render-node").arg(node);
+        }
+        if let Some(selector) = self.cfg.graphics.gpu_selector.as_deref() {
+            if !selector.is_empty() {
+                command.arg("--gpu").arg(selector);
+            }
+        }
+        match command.spawn() {
+            Ok(mut child) => {
+                let pid = child.id();
+                let deadline = Instant::now() + Duration::from_secs(3);
+                while Instant::now() < deadline {
+                    if let Ok(Some(status)) = child.try_wait() {
+                        self.log(
+                            "ERROR",
+                            &format!(
+                                "GPU allocator pid={pid} exited during startup status={status}"
+                            ),
+                        );
+                        self.allocator_retry_at = Some(Instant::now() + Duration::from_secs(2));
+                        return;
+                    }
+                    if socket.exists() {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                if !socket.exists() {
+                    self.log(
+                        "WARN",
+                        "GPU allocator socket not ready yet; continuing startup",
+                    );
+                }
+                self.log(
+                    "INFO",
+                    &format!("started GPU allocator pid={pid} bin={}", bin.display()),
+                );
+                self.allocator_daemon = Some(child);
+            }
+            Err(e) => {
+                self.log(
+                    "ERROR",
+                    &format!("GPU allocator: spawn {}: {e}", bin.display()),
+                );
+                self.allocator_retry_at = Some(Instant::now() + Duration::from_secs(2));
             }
         }
     }
@@ -2033,7 +2122,9 @@ fn main() {
         pending_ops: HashMap::new(),
         presenter: None,
         gpu_daemon: None,
+        allocator_daemon: None,
         gpu_retry_at: None,
+        allocator_retry_at: None,
         next_op_seq: 0,
         shutting_down: false,
         shutdown_deadline: None,

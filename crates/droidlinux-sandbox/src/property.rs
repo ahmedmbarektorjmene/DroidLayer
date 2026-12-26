@@ -30,7 +30,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{fence, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, Ordering, fence};
 use std::time::{Duration, Instant};
 
 pub const PROP_AREA_SIZE: usize = 128 * 1024;
@@ -388,7 +388,18 @@ pub fn is_valid_permission_pattern(pattern: &str) -> bool {
     is_legal_property_name(pattern)
 }
 
-pub fn permission_matches(pattern: &str, name: &str) -> bool {
+pub fn process_name(pid: u32) -> Option<String> {
+    let bytes = fs::read(format!("/proc/{pid}/cmdline")).ok()?;
+    let first = bytes.split(|b| *b == 0).next()?;
+    let name = std::str::from_utf8(first).ok()?.trim();
+    if name.is_empty() {
+        None
+    } else {
+        Some(name.to_string())
+    }
+}
+
+fn permission_matches(pattern: &str, name: &str) -> bool {
     if let Some(prefix) = pattern.strip_suffix('*') {
         name.starts_with(prefix)
     } else {
@@ -584,15 +595,17 @@ impl PropArea {
     }
 
     unsafe fn write_u32(&mut self, abs_off: usize, value: u32) {
-        std::ptr::write_unaligned(self.base.add(abs_off) as *mut u32, value);
+        unsafe { std::ptr::write_unaligned(self.base.add(abs_off) as *mut u32, value) };
     }
 
     unsafe fn read_u32_at(&self, data_off: u32) -> u32 {
-        std::ptr::read_unaligned(self.data_base().add(data_off as usize) as *const u32)
+        unsafe { std::ptr::read_unaligned(self.data_base().add(data_off as usize) as *const u32) }
     }
 
     unsafe fn write_data_u32(&mut self, data_off: u32, value: u32) {
-        std::ptr::write_unaligned(self.data_base().add(data_off as usize) as *mut u32, value);
+        unsafe {
+            std::ptr::write_unaligned(self.data_base().add(data_off as usize) as *mut u32, value)
+        };
     }
 
     fn data_slice(&self, data_off: u32, len: usize) -> &[u8] {
@@ -1260,10 +1273,19 @@ impl PropertyService {
             return PROP_ERROR_PERMISSION_DENIED;
         };
         let allowed = match task {
-            Some(t) if t.profile == TaskProfile::System => t
-                .property_permissions
-                .iter()
-                .any(|pattern| permission_matches(pattern, name)),
+            Some(t) if t.profile == TaskProfile::System => {
+                t.property_permissions
+                    .iter()
+                    .any(|pattern| permission_matches(pattern, name))
+                    || (!t.child_property_permissions.is_empty()
+                        && process_name(cred.pid)
+                            .and_then(|child| t.child_property_permissions.get(&child))
+                            .is_some_and(|patterns| {
+                                patterns
+                                    .iter()
+                                    .any(|pattern| permission_matches(pattern, name))
+                            }))
+            }
             _ => false,
         };
         if !allowed {
@@ -1983,6 +2005,7 @@ mod tests {
             uid: None,
             gid: None,
             property_permissions: perms.iter().map(|s| s.to_string()).collect(),
+            child_property_permissions: BTreeMap::new(),
             capabilities: Vec::new(),
             interfaces: Vec::new(),
             sockets: Vec::new(),
@@ -2274,23 +2297,17 @@ mod tests {
 
         let mut conflict = BTreeMap::new();
         conflict.insert("ro.test.boot".to_string(), "8".to_string());
-        assert!(PropertyService::start_in(
-            &dir,
-            &socket,
-            Some(std::slice::from_ref(&p)),
-            &conflict
-        )
-        .is_err());
+        assert!(
+            PropertyService::start_in(&dir, &socket, Some(std::slice::from_ref(&p)), &conflict)
+                .is_err()
+        );
 
         let mut bad_type = BTreeMap::new();
         bad_type.insert("test.bool".to_string(), "yes".to_string());
-        assert!(PropertyService::start_in(
-            &dir,
-            &socket,
-            Some(std::slice::from_ref(&p)),
-            &bad_type
-        )
-        .is_err());
+        assert!(
+            PropertyService::start_in(&dir, &socket, Some(std::slice::from_ref(&p)), &bad_type)
+                .is_err()
+        );
         let _ = fs::remove_dir_all(dir);
     }
 }

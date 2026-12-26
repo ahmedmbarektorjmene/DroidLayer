@@ -1,8 +1,8 @@
-use droidlinux_runtime::apk::{inspect_apk, preflight_apk, ApkInfo};
+use droidlinux_runtime::apk::{ApkInfo, inspect_apk, preflight_apk};
 use droidlinux_runtime::config::{
-    self, default_config_path, render_default_config, ResolvedConfig,
+    self, ResolvedConfig, default_config_path, render_default_config,
 };
-use droidlinux_runtime::control::{send_request, ControlRequest, ControlResponse, StatusReport};
+use droidlinux_runtime::control::{ControlRequest, ControlResponse, StatusReport, send_request};
 use droidlinux_runtime::hostcheck;
 use droidlinux_runtime::layout::RuntimeLayout;
 use std::fs;
@@ -15,7 +15,9 @@ fn usage() -> ! {
     eprintln!(
         "  init [--bundle PATH] [--config PATH] [--force] [--gapps] [--gapps-archive ZIP] [--apksigner PATH]"
     );
-    eprintln!("                                                 write initial config and install the bundle (default /opt/droidlinux)");
+    eprintln!(
+        "                                                 write initial config and install the bundle (default /opt/droidlinux)"
+    );
     eprintln!(
         "  doctor [--config PATH]                         check host and bundle prerequisites"
     );
@@ -24,11 +26,21 @@ fn usage() -> ! {
   applications [--config PATH]                    list installed Android apps"
     );
     eprintln!("  shutdown [--config PATH]                       request graceful daemon shutdown");
-    eprintln!("  install <FILE.apk> [--config PATH]             install APK and synchronize its desktop shortcut");
-    eprintln!("  uninstall <PACKAGE> [--config PATH]            uninstall APK and remove its desktop shortcut");
-    eprintln!("  launch <PACKAGE> [ACTIVITY] [--config PATH]    launch installed app via ActivityManager/Zygote");
-    eprintln!("  apk inspect <FILE.apk> [--json]                inspect APK metadata and install preflight");
-    eprintln!("  apk check <FILE.apk> [--json]                  validate APK install preflight (exit 1 if unsupported)");
+    eprintln!(
+        "  install <FILE.apk> [--config PATH]             install APK and synchronize its desktop shortcut"
+    );
+    eprintln!(
+        "  uninstall <PACKAGE> [--config PATH]            uninstall APK and remove its desktop shortcut"
+    );
+    eprintln!(
+        "  launch <PACKAGE> [ACTIVITY] [--config PATH]    launch installed app via ActivityManager/Zygote"
+    );
+    eprintln!(
+        "  apk inspect <FILE.apk> [--json]                inspect APK metadata and install preflight"
+    );
+    eprintln!(
+        "  apk check <FILE.apk> [--json]                  validate APK install preflight (exit 1 if unsupported)"
+    );
     eprintln!("  version                                        print version");
     exit(2);
 }

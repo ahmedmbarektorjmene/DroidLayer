@@ -160,6 +160,10 @@ uint32_t hostAhbFormat(PixelFormat format) {
             return 5;  // AHARDWAREBUFFER_FORMAT_B8G8R8A8_UNORM
         case PixelFormat::IMPLEMENTATION_DEFINED:
             return 1;  // Resolve to the native renderable RGBA format.
+        case PixelFormat::RGBA_FP16:
+            return 22;  // AHARDWAREBUFFER_FORMAT_R16G16B16A16_FLOAT
+        case PixelFormat::RGBA_1010102:
+            return 43;  // AHARDWAREBUFFER_FORMAT_R10G10B10A2_UNORM
         default:
             return 0;
     }
@@ -172,7 +176,10 @@ uint32_t bytesPerHostAhbFormat(uint32_t ahbFormat) {
         case 1:
         case 2:
         case 5:
+        case 43:
             return 4;
+        case 22:
+            return 8;
         default:
             return 0;
     }
@@ -293,6 +300,18 @@ std::vector<PlaneLayout> makePlaneLayouts(const BufferDescriptorInfo& desc, int 
             layout.components.push_back(makeComponent(PlaneLayoutComponentType::G, 8, 8));
             layout.components.push_back(makeComponent(PlaneLayoutComponentType::B, 16, 8));
             break;
+        case PixelFormat::RGBA_FP16:
+            layout.components.push_back(makeComponent(PlaneLayoutComponentType::R, 0, 16));
+            layout.components.push_back(makeComponent(PlaneLayoutComponentType::G, 16, 16));
+            layout.components.push_back(makeComponent(PlaneLayoutComponentType::B, 32, 16));
+            layout.components.push_back(makeComponent(PlaneLayoutComponentType::A, 48, 16));
+            break;
+        case PixelFormat::RGBA_1010102:
+            layout.components.push_back(makeComponent(PlaneLayoutComponentType::R, 0, 10));
+            layout.components.push_back(makeComponent(PlaneLayoutComponentType::G, 10, 10));
+            layout.components.push_back(makeComponent(PlaneLayoutComponentType::B, 20, 10));
+            layout.components.push_back(makeComponent(PlaneLayoutComponentType::A, 30, 2));
+            break;
         case PixelFormat::BLOB:
             layout.components.push_back(makeComponent(PlaneLayoutComponentType::RAW, 0, 8));
             break;
@@ -357,7 +376,7 @@ public:
 
         auto makeMetadataFd = [&](uint32_t outWidth, uint32_t outHeight, uint32_t strideBytes,
                                   uint32_t resolvedFormat, uint32_t fourcc, uint64_t modifier,
-                                  uint64_t offset, uint64_t allocationSize,
+                                  bool drmModifierBacked, uint64_t offset, uint64_t allocationSize,
                                   uint64_t reservedOffset, uint64_t reservedSizeValue,
                                   uint64_t bufferId, uint32_t strideElements,
                                   uint64_t planeSize) -> int {
@@ -390,7 +409,7 @@ public:
             page->reservedOffset = reservedOffset;
             page->reservedSize = reservedSizeValue;
             page->drmFourcc = fourcc;
-            page->drmModifierBacked = modifier != 0 ? 1 : 0;
+            page->drmModifierBacked = drmModifierBacked ? 1 : 0;
             page->drmModifier = modifier;
             page->drmOffset = offset;
 
@@ -460,6 +479,7 @@ public:
             uint64_t reservedSizeValue = 0;
             uint64_t planeSize = 0;
             uint64_t modifier = 0;
+            bool drmModifierBacked = false;
 
             if (useHostGpu) {
                 AllocatorRequestCreate request;
@@ -500,6 +520,7 @@ public:
                 allocationSize = response.size;
                 planeSize = strideBytes * response.height;
                 modifier = response.modifier;
+                drmModifierBacked = response.drmModifierBacked != 0;
             } else {
                 bufferFd = memfd_create("droidlinux-gfx-buf", MFD_CLOEXEC);
                 if (bufferFd < 0) return serviceError(AllocationError::NO_RESOURCES);
@@ -522,8 +543,8 @@ public:
                     static_cast<uint32_t>(strideBytes / static_cast<uint64_t>(bpp));
             metaFd = makeMetadataFd(
                     in_descriptor.width, in_descriptor.height, static_cast<uint32_t>(strideBytes),
-                    resolvedFormat, fourcc, modifier, offset, allocationSize, reservedOffset,
-                    reservedSizeValue, bufferId, strideElements, planeSize);
+                    resolvedFormat, fourcc, modifier, drmModifierBacked, offset, allocationSize,
+                    reservedOffset, reservedSizeValue, bufferId, strideElements, planeSize);
             if (metaFd < 0) {
                 close(bufferFd);
                 destroyHostColorBuffer(hostHandle);
@@ -536,6 +557,12 @@ public:
                              static_cast<uint32_t>(allocationSize),
                              static_cast<uint32_t>(strideBytes));
 
+            fprintf(stderr, "[alloc] host=%u id=%llu %ux%u fmt=%u fourcc=%08x mod=%016llx stride=%llu off=%llu size=%llu usage=%llu" "\n",
+                    hostHandle, (unsigned long long)bufferId, in_descriptor.width, in_descriptor.height,
+                    resolvedFormat, fourcc, (unsigned long long)modifier,
+                    (unsigned long long)strideBytes, (unsigned long long)offset,
+                    (unsigned long long)allocationSize, (unsigned long long)usage);
+            fflush(stderr);
             _aidl_return->stride = strideElements;
             NativeHandle handle;
             handle.fds.emplace_back(bufferFd);

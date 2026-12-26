@@ -464,8 +464,20 @@ fn parse_axml_manifest(data: &[u8]) -> Result<ManifestData, ApkError> {
                             });
                         }
                     }
-                    ["manifest", "application", "activity", "intent-filter", "action"]
-                    | ["manifest", "application", "activity-alias", "intent-filter", "action"] => {
+                    [
+                        "manifest",
+                        "application",
+                        "activity",
+                        "intent-filter",
+                        "action",
+                    ]
+                    | [
+                        "manifest",
+                        "application",
+                        "activity-alias",
+                        "intent-filter",
+                        "action",
+                    ] => {
                         if attr_str(&attrs, "name").as_deref() == Some("android.intent.action.MAIN")
                         {
                             if let Some(a) = current_activity.as_mut() {
@@ -473,8 +485,20 @@ fn parse_axml_manifest(data: &[u8]) -> Result<ManifestData, ApkError> {
                             }
                         }
                     }
-                    ["manifest", "application", "activity", "intent-filter", "category"]
-                    | ["manifest", "application", "activity-alias", "intent-filter", "category"] => {
+                    [
+                        "manifest",
+                        "application",
+                        "activity",
+                        "intent-filter",
+                        "category",
+                    ]
+                    | [
+                        "manifest",
+                        "application",
+                        "activity-alias",
+                        "intent-filter",
+                        "category",
+                    ] => {
                         if attr_str(&attrs, "name").as_deref()
                             == Some("android.intent.category.LAUNCHER")
                         {

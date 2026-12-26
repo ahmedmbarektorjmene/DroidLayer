@@ -1,0 +1,17 @@
+# Android-Linux GPU forwarding crates (GPL-3.0-or-later).
+# Adapted from Droidloom (see README.md and LICENSE for provenance).
+[workspace]
+resolver = "2"
+members = ["protocol", "server", "vulkan"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/ahmedmbarektorjmene/droidlinux"
+
+[workspace.dependencies]
+libc = "0.2.192"
+wayland-client = "0.31.15"
+wayland-protocols = { version = "0.32.13", features = ["client", "staging", "unstable"] }
