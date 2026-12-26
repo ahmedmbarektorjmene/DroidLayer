@@ -224,6 +224,7 @@ pub fn build_sandbox_spec(
         binderfs: cfg.session.binderfs,
         graphics_sockets,
         graphics_devices,
+        network_config_dir: Some(layout.network_dir()),
         env,
         boot_properties: cfg.session.boot_properties.clone(),
     })

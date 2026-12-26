@@ -1,0 +1,34 @@
+diff --git a/libs/binder/Binder.cpp b/libs/binder/Binder.cpp
+index 2f9b0cf..1e12b81 100644
+--- a/libs/binder/Binder.cpp
++++ b/libs/binder/Binder.cpp
+@@ -664,25 +664,11 @@ bool BBinder::isRequestingSid()
+     return e && e->mRequestingSid;
+ }
+ 
+-void BBinder::setRequestingSid(bool requestingSid)
++void BBinder::setRequestingSid(bool /*requestingSid*/)
+ {
+-    LOG_ALWAYS_FATAL_IF(wasParceled(),
+-                        "setRequestingSid() should not be called after a binder object "
+-                        "is parceled/sent to another process");
+-
+-    Extras* e = mExtras.load(std::memory_order_acquire);
+-
+-    if (!e) {
+-        // default is false. Most things don't need sids, so avoiding allocations when possible.
+-        if (!requestingSid) {
+-            return;
+-        }
+-
+-        e = getOrCreateExtras();
+-        if (!e) return; // out of memory
+-    }
+-
+-    e->mRequestingSid = requestingSid;
++    // SELinux security contexts are unavailable in the host-namespace runtime,
++    // so never request a peer security context for a local binder object.
++    return;
+ }
+ 
+ sp<IBinder> BBinder::getExtension() {

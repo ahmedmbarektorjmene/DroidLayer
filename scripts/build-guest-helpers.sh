@@ -109,12 +109,18 @@ command -v python3 >/dev/null 2>&1 || die "python3 not found in PATH"
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/droidlinux-guest-helpers.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
-mkdir -p "$WORK"/{stub-classes,launcher-classes,input-classes,launcher-dex,input-dex}
+mkdir -p "$WORK"/{stub-classes,launcher-stub-classes,launcher-classes,input-classes,launcher-dex,input-dex}
 
 javac -source 8 -target 8 -Xlint:-options -cp "$ANDROID_JAR" \
   -d "$WORK/stub-classes" "$ROOT/android/input/stubs/android/hardware/input/InputManagerGlobal.java"
 javac -source 8 -target 8 -Xlint:-options -cp "$ANDROID_JAR" \
-  -d "$WORK/launcher-classes" "$ROOT/android/launcher/SystemServerLauncher.java"
+  -d "$WORK/launcher-stub-classes" \
+  "$ROOT"/android/launcher/stubs/android/net/*.java
+javac -source 8 -target 8 -Xlint:-options \
+  -cp "$WORK/launcher-stub-classes:$ANDROID_JAR" \
+  -d "$WORK/launcher-classes" \
+  "$ROOT/android/launcher/SystemServerLauncher.java" \
+  "$ROOT/android/launcher/HostNetworkAgent.java"
 javac -source 8 -target 8 -Xlint:-options -cp "$ANDROID_JAR:$WORK/stub-classes" \
   -d "$WORK/input-classes" "$ROOT/android/input/InputBridge.java"
 

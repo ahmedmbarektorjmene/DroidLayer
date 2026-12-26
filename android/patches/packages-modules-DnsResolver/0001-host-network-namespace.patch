@@ -1,0 +1,86 @@
+diff --git a/DnsProxyListener.cpp b/DnsProxyListener.cpp
+index b70b5e4..c5f5785 100644
+--- a/DnsProxyListener.cpp
++++ b/DnsProxyListener.cpp
+@@ -734,7 +734,11 @@ DnsProxyListener::DnsProxyListener() : FrameworkListener(SOCKET_NAME) {
+     mGetDnsNetIdCommand = std::make_unique<GetDnsNetIdCommand>();
+     registerCmd(mGetDnsNetIdCommand.get());
+ 
+-    if (ADnsHelper_init()) abort();
++    if (ADnsHelper_init()) {
++        // BPF is unavailable in the shared host network namespace. The DNS
++        // resolver still works; only BPF-based UID network blocking is inactive.
++        LOG(WARNING) << "ADnsHelper_init failed; continuing without BPF DNS policy";
++    }
+ }
+ 
+ void DnsProxyListener::Handler::spawn() {
+diff --git a/DnsTlsSocket.cpp b/DnsTlsSocket.cpp
+index 68ddd61..5aab169 100644
+--- a/DnsTlsSocket.cpp
++++ b/DnsTlsSocket.cpp
+@@ -89,10 +89,7 @@ Status DnsTlsSocket::tcpConnect() {
+ 
+     const socklen_t len = sizeof(mMark);
+     if (setsockopt(mSslFd.get(), SOL_SOCKET, SO_MARK, &mMark, len)) {
+-        const int err = errno;
+-        PLOG(ERROR) << "Failed to set socket mark, errno=" << err;
+-        mSslFd.reset();
+-        return Status(err);
++        PLOG(WARNING) << "Failed to set socket mark; continuing unmarked";
+     }
+ 
+     // Set TCP MSS to a suitably low value to be more reliable.
+diff --git a/DnsTlsTransport.cpp b/DnsTlsTransport.cpp
+index 6559c4d..c2a819b 100644
+--- a/DnsTlsTransport.cpp
++++ b/DnsTlsTransport.cpp
+@@ -108,7 +108,8 @@ base::Result<void> sendUdpQuery(netdutils::IPAddress ip, uint32_t mark,
+ 
+     resolv_tag_socket(fd.get(), AID_DNS, NET_CONTEXT_INVALID_PID);
+     if (setsockopt(fd.get(), SOL_SOCKET, SO_MARK, &mark, sizeof(mark)) < 0) {
+-        return ErrnoErrorf("setsockopt failed");
++        // SO_MARK is not permitted in the shared host network namespace.
++        PLOG(WARNING) << "Failed to set socket mark; continuing unmarked";
+     }
+ 
+     if (connect(fd.get(), nsap, (socklen_t)nsaplen) < 0) {
+diff --git a/getaddrinfo.cpp b/getaddrinfo.cpp
+index 5176ce9..17fbb79 100644
+--- a/getaddrinfo.cpp
++++ b/getaddrinfo.cpp
+@@ -1238,7 +1238,8 @@ static int _find_src_addr(const struct sockaddr* addr, struct sockaddr* src_addr
+         }
+     }
+     if (mark != MARK_UNSET && setsockopt(sock, SOL_SOCKET, SO_MARK, &mark, sizeof(mark)) < 0) {
+-        return 0;
++        // SO_MARK is not permitted in the shared host network namespace.
++        LOG(WARNING) << "Failed to set socket mark; continuing unmarked";
+     }
+     if (uid > 0 && uid != NET_CONTEXT_INVALID_UID && fchown(sock, uid, (gid_t) -1) < 0) {
+         return 0;
+diff --git a/res_send.cpp b/res_send.cpp
+index 83dec26..877cbc4 100644
+--- a/res_send.cpp
++++ b/res_send.cpp
+@@ -936,9 +936,7 @@ same_ns:
+         if (statp->mark != MARK_UNSET) {
+             if (setsockopt(statp->tcp_nssock, SOL_SOCKET, SO_MARK, &statp->mark,
+                            sizeof(statp->mark)) < 0) {
+-                *terrno = errno;
+-                PLOG(DEBUG) << __func__ << ": setsockopt: ";
+-                return -1;
++                PLOG(WARNING) << __func__ << ": SO_MARK setsockopt failed; continuing unmarked";
+             }
+         }
+         errno = 0;
+@@ -1240,8 +1238,7 @@ static int setupUdpSocket(ResState* statp, const sockaddr* sockap, unique_fd* fd
+     resolv_tag_socket(*fd_out, uid, statp->pid);
+     if (statp->mark != MARK_UNSET) {
+         if (setsockopt(*fd_out, SOL_SOCKET, SO_MARK, &(statp->mark), sizeof(statp->mark)) < 0) {
+-            *terrno = errno;
+-            return -1;
++            PLOG(WARNING) << __func__ << ": SO_MARK setsockopt failed; continuing unmarked";
+         }
+     }
+ 

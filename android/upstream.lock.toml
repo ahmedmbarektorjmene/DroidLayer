@@ -31,20 +31,21 @@ archive_sha1 = "8842a57a6b146423debb46c1496a9c0986aa1b9e"
 
 [[projects]]
 name = "frameworks/native"
-used_for = "B2/B3 genuine servicemanager (cmds/servicemanager)"
+used_for = "B2/B3 genuine servicemanager (cmds/servicemanager) and host-network runtime without SELinux peer SID requests"
 upstream = "https://android.googlesource.com/platform/frameworks/native"
 upstream_tag = "android-17.0.0_r2"
 upstream_commit = "593e3052380a5890d9c5fcefcda1e7275f6a2c01"
 fork = "unpublished-local-patch-series"
 fork_revision = "unpublished-local-patch-series"
 fork_status = "local-patch-series-verified-no-remote"
-patched_tree = "3a49c5a76a6bf13308b33861fee3c061aaa035c9"
-patch_series_sha256 = "33ba335459fcbdd2647734a42adaf585c2aa52fd6f72b9f644b6be872f2652ce"
-patched_diff_sha256 = "2a629058328994ee600016e7810b8541009dbbbba6941f88d22bf6a1abb685fc"
+patched_tree = "3d80bfd7d3a888b19b134dc6f0b52f8f4057a0ed"
+patch_series_sha256 = "8acddab39710f0a495a6abb54a700877b6e230f6a529e3845e1c7e2bf48fea69"
+patched_diff_sha256 = "2da83109518feea29381cf21801b65f9a81d9d2a17bae9e114a2b96a0b3ee2a8"
 patches = [
   "android/patches/frameworks-native/0001-guard-optional-perfetto-and-vintf.patch",
   "android/patches/frameworks-native/0002-uid-access-policy-without-selinux.patch",
   "android/patches/frameworks-native/0003-legacy-context-manager-without-selinux.patch",
+  "android/patches/frameworks-native/0004-skip-requesting-sid-without-selinux.patch",
 ]
 
 [[projects]]
@@ -100,6 +101,54 @@ patches = [
   "android/patches/frameworks-base/0002-deliver-fallback-alarms-via-delivery-tracker.patch",
   "android/patches/frameworks-base/0003-use-active-mode-dpi-for-logical-density.patch",
   "android/patches/frameworks-base/0004-hide-system-bars-for-desktop-windows.patch",
+]
+
+[[projects]]
+name = "system/netd"
+used_for = "genuine netd under the shared host network namespace without CAP_NET_ADMIN/initial-netns marking or privileged controller init exit"
+upstream = "https://android.googlesource.com/platform/system/netd"
+upstream_tag = "android-17.0.0_r2"
+upstream_commit = "478ae94cef5381723008fe4cbbb23fa0ed89abdf"
+fork = "unpublished-local-patch-series"
+fork_revision = "unpublished-local-patch-series"
+fork_status = "local-patch-series-verified-no-remote"
+patched_tree = "c769c023c224dcf40499f39d2400440d90319765"
+patch_series_sha256 = "749a12f9554a990e668859ef15d78b4d88642f6e52243960bad8cf4e0a0f353f"
+patched_diff_sha256 = "749a12f9554a990e668859ef15d78b4d88642f6e52243960bad8cf4e0a0f353f"
+patches = [
+  "android/patches/system-netd/0001-host-network-namespace.patch",
+]
+
+[[projects]]
+name = "packages/modules/DnsResolver"
+used_for = "genuine DNS resolver process in the shared host network namespace: continue without BPF DNS UID blocking and ignore disallowed SO_MARK marking"
+upstream = "https://android.googlesource.com/platform/packages/modules/DnsResolver"
+upstream_tag = "android-17.0.0_r2"
+upstream_commit = "901c355e9b264d0c7d5da43ca8ae9e321c5039e4"
+fork = "unpublished-local-patch-series"
+fork_revision = "unpublished-local-patch-series"
+fork_status = "local-patch-series-verified-no-remote"
+patched_tree = "70562ddcf654cd345c3552e9687e4ac78dc2cce5"
+patch_series_sha256 = "e35317fbe1c837aa01077a6728ba3753cb184d6584d41e47d39a89745601e047"
+patched_diff_sha256 = "e35317fbe1c837aa01077a6728ba3753cb184d6584d41e47d39a89745601e047"
+patches = [
+  "android/patches/packages-modules-DnsResolver/0001-host-network-namespace.patch",
+]
+
+[[projects]]
+name = "packages/modules/Connectivity"
+used_for = "genuine ConnectivityService/netd updatable helpers without BPF maps: skip privileged BPF/ringbuf setup, UID blocking, CLAT permission abort and local-net/loopback event polling while keeping NetworkAgent/connectivity validation"
+upstream = "https://android.googlesource.com/platform/packages/modules/Connectivity"
+upstream_tag = "android-17.0.0_r2"
+upstream_commit = "0aadd7d299818ab59e0b8e231dd280e5bf214e2e"
+fork = "unpublished-local-patch-series"
+fork_revision = "unpublished-local-patch-series"
+fork_status = "local-patch-series-verified-no-remote"
+patched_tree = "1e7decfc2a821681285c3e59c9b8fa6b6d635499"
+patch_series_sha256 = "e24d76d6fcbb7501c650f2e304fd8c469c49c4d99b1d73d505d0a8d87cf5bdb6"
+patched_diff_sha256 = "e24d76d6fcbb7501c650f2e304fd8c469c49c4d99b1d73d505d0a8d87cf5bdb6"
+patches = [
+  "android/patches/connectivity/0001-host-network-namespace.patch",
 ]
 
 # Shared pinned AOSP helper sources fetched by the local dev-only build scripts

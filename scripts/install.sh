@@ -62,8 +62,10 @@ Environment:
   APKSIGNER                Android SDK apksigner executable.
   DROIDLINUX_DATA_DIR      Directory containing the GApps supplementary overlay.
 
-The installer does not prepare Android payloads, compile AOSP components,
-or run tests. Those are development/build tasks.
+The installer applies the deterministic host-network compatibility patches
+from scripts/patch-guest-network.sh to the staged bundle after merging any
+compiled development overlay. It does not prepare Android payloads, compile
+AOSP components, or run tests. Those are development/build tasks.
 EOF
 }
 
@@ -295,6 +297,15 @@ PY
 fi
 
 
+
+# Apply the deterministic host-network compatibility patches. This is
+# idempotent: bundles that already carry the patched bytes are accepted
+# unchanged, while unexpected bytes abort the installation before publication.
+NETWORK_PATCH="$REPO_ROOT/scripts/patch-guest-network.sh"
+[[ -f "$NETWORK_PATCH" ]] || die "missing scripts/patch-guest-network.sh"
+log "patching guest network compatibility"
+"$NETWORK_PATCH" "$STAGE" ||
+    die "failed to patch guest network compatibility in staged bundle"
 
 # Validate the materialized bundle's required directories.
 for partition in system system_ext product vendor apex linkerconfig; do

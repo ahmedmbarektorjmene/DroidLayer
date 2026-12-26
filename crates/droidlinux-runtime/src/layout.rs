@@ -46,6 +46,11 @@ impl RuntimeLayout {
     pub fn state_file(&self) -> PathBuf {
         self.state_dir.join("state.json")
     }
+    /// Host directory with the published host network description, bind-mounted
+    /// read-only into the sandbox at /run/droidlinux-net.
+    pub fn network_dir(&self) -> PathBuf {
+        self.run_dir.join("net")
+    }
 
     pub fn ensure(&self) -> Result<(), String> {
         let uid = unsafe { libc::geteuid() };
@@ -76,6 +81,10 @@ impl RuntimeLayout {
             .map_err(|e| format!("create {}: {e}", self.rootfs_dir().display()))?;
         fs::set_permissions(self.rootfs_dir(), fs::Permissions::from_mode(0o700))
             .map_err(|e| format!("chmod rootfs dir: {e}"))?;
+        fs::create_dir_all(self.network_dir())
+            .map_err(|e| format!("create {}: {e}", self.network_dir().display()))?;
+        fs::set_permissions(self.network_dir(), fs::Permissions::from_mode(0o755))
+            .map_err(|e| format!("chmod network dir: {e}"))?;
         Ok(())
     }
 

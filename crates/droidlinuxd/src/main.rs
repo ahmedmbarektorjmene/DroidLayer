@@ -8,6 +8,7 @@ use droidlinux_runtime::control::{
 use droidlinux_runtime::desktop;
 use droidlinux_runtime::idmap;
 use droidlinux_runtime::layout::{InstanceLock, RuntimeLayout};
+use droidlinux_runtime::network::{self, HostNetworkPublisher};
 use droidlinux_sandbox::{
     SandboxSpec, SessionCommand, SessionEvent, StdioMode, TaskProfile, TaskSpec,
 };
@@ -149,6 +150,8 @@ struct Daemon {
     shutting_down: bool,
     shutdown_deadline: Option<Instant>,
     clean_shutdown: bool,
+    network_publisher: HostNetworkPublisher,
+    network_retry_at: Option<Instant>,
     spec: SandboxSpec,
 }
 
@@ -1803,6 +1806,22 @@ exec /system/bin/cmd activity force-stop "$pkg"
         }
     }
 
+    fn refresh_host_network(&mut self) {
+        match self.network_publisher.refresh() {
+            Ok(true) => {
+                self.log("INFO", "published host network configuration");
+                self.network_retry_at = Some(Instant::now() + Duration::from_secs(1));
+            }
+            Ok(false) => {
+                self.network_retry_at = Some(Instant::now() + Duration::from_secs(1));
+            }
+            Err(e) => {
+                self.log("WARN", &format!("publish host network config: {e}"));
+                self.network_retry_at = Some(Instant::now() + Duration::from_secs(5));
+            }
+        }
+    }
+
     fn begin_shutdown(&mut self) {
         if self.shutting_down {
             return;
@@ -1913,6 +1932,8 @@ exec /system/bin/cmd activity force-stop "$pkg"
             ),
         );
         self.clean_staging_root();
+        network::clear_published(&self.layout.network_dir());
+        self.refresh_host_network();
         self.ensure_gpu_daemon();
         self.start_session();
         loop {
@@ -1950,6 +1971,13 @@ exec /system/bin/cmd activity force-stop "$pkg"
             self.reap_gpu_daemon();
             if !self.shutting_down {
                 self.ensure_gpu_daemon();
+                if self
+                    .network_retry_at
+                    .map(|t| Instant::now() >= t)
+                    .unwrap_or(true)
+                {
+                    self.refresh_host_network();
+                }
             }
 
             if !self.shutting_down {
@@ -2103,6 +2131,7 @@ fn main() {
     }
     install_signal_handlers();
     let tasks = cfg.tasks.iter().cloned().map(TaskRuntime::new).collect();
+    let network_dir = layout.network_dir();
     let mut daemon = Daemon {
         cfg,
         layout,
@@ -2129,6 +2158,8 @@ fn main() {
         shutting_down: false,
         shutdown_deadline: None,
         clean_shutdown: false,
+        network_publisher: HostNetworkPublisher::new(network_dir),
+        network_retry_at: None,
         spec,
     };
     let code = daemon.run();

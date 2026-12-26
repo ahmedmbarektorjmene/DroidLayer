@@ -1,0 +1,258 @@
+diff --git a/bpf/dns_helper/DnsHelper.cpp b/bpf/dns_helper/DnsHelper.cpp
+index c6701f1..9b7fe5f 100644
+--- a/bpf/dns_helper/DnsHelper.cpp
++++ b/bpf/dns_helper/DnsHelper.cpp
+@@ -19,19 +19,12 @@
+ #include "DnsBpfHelper.h"
+ #include "DnsHelperPublic.h"
+ 
+-static android::net::DnsBpfHelper sDnsBpfHelper;
+-
+ int ADnsHelper_init() {
+-  auto result = sDnsBpfHelper.init();
+-  if (!result.has_value()) return -result.error().code();
+-
++  // BPF is unavailable in the shared host network namespace.
+   return 0;
+ }
+ 
+-int ADnsHelper_isUidNetworkingBlocked(uid_t uid, bool metered) {
+-  auto result = sDnsBpfHelper.isUidNetworkingBlocked(uid, metered);
+-  if (!result.has_value()) return -result.error().code();
+-
+-  // bool -> int conversion.
+-  return result.value();
++int ADnsHelper_isUidNetworkingBlocked(uid_t /*uid*/, bool /*metered*/) {
++  // Without BPF maps there is no UID networking block policy to enforce.
++  return 0;
+ }
+diff --git a/bpf/netd/NetdUpdatable.cpp b/bpf/netd/NetdUpdatable.cpp
+index 895f33c..4169861 100644
+--- a/bpf/netd/NetdUpdatable.cpp
++++ b/bpf/netd/NetdUpdatable.cpp
+@@ -25,15 +25,11 @@
+ 
+ static android::net::BpfHandler sBpfHandler;
+ 
+-int libnetd_updatable_init(const char* cg2_path) {
++int libnetd_updatable_init(const char* /*cg2_path*/) {
++    // BPF maps and cgroup hooks are not available in the shared host network
++    // namespace. Keep the updatable API present but do not initialize BPF.
+     android::base::InitLogging(/*argv=*/nullptr);
+-    LOG(INFO) << __func__ << ": Initializing";
+-
+-    android::base::Result<void> ret = sBpfHandler.init(cg2_path);
+-    if (!ret.has_value()) {
+-        LOG(ERROR) << __func__ << ": Failed: " << ret.error().message();
+-        abort();
+-    }
++    LOG(INFO) << __func__ << ": BPF disabled in shared host network namespace";
+     return 0;
+ }
+ 
+diff --git a/service-t/jni/com_android_server_net_NetworkStatsFactory.cpp b/service-t/jni/com_android_server_net_NetworkStatsFactory.cpp
+index 5edd0f6..3f928f0 100644
+--- a/service-t/jni/com_android_server_net_NetworkStatsFactory.cpp
++++ b/service-t/jni/com_android_server_net_NetworkStatsFactory.cpp
+@@ -61,7 +61,7 @@ static struct {
+     jfieldID operations;
+ } gNetworkStatsClassInfo;
+ 
+-static jobjectArray get_string_array(JNIEnv* env, jobject obj, jfieldID field, int size, bool grow)
++[[maybe_unused]] static jobjectArray get_string_array(JNIEnv* env, jobject obj, jfieldID field, int size, bool grow)
+ {
+     if (!grow) {
+         jobjectArray array = (jobjectArray)env->GetObjectField(obj, field);
+@@ -70,7 +70,7 @@ static jobjectArray get_string_array(JNIEnv* env, jobject obj, jfieldID field, i
+     return env->NewObjectArray(size, gStringClass, NULL);
+ }
+ 
+-static jintArray get_int_array(JNIEnv* env, jobject obj, jfieldID field, int size, bool grow)
++[[maybe_unused]] static jintArray get_int_array(JNIEnv* env, jobject obj, jfieldID field, int size, bool grow)
+ {
+     if (!grow) {
+         jintArray array = (jintArray)env->GetObjectField(obj, field);
+@@ -79,7 +79,7 @@ static jintArray get_int_array(JNIEnv* env, jobject obj, jfieldID field, int siz
+     return env->NewIntArray(size);
+ }
+ 
+-static jlongArray get_long_array(JNIEnv* env, jobject obj, jfieldID field, int size, bool grow)
++[[maybe_unused]] static jlongArray get_long_array(JNIEnv* env, jobject obj, jfieldID field, int size, bool grow)
+ {
+     if (!grow) {
+         jlongArray array = (jlongArray)env->GetObjectField(obj, field);
+@@ -88,7 +88,7 @@ static jlongArray get_long_array(JNIEnv* env, jobject obj, jfieldID field, int s
+     return env->NewLongArray(size);
+ }
+ 
+-static int statsLinesToNetworkStats(JNIEnv* env, jclass clazz, jobject stats,
++[[maybe_unused]] static int statsLinesToNetworkStats(JNIEnv* env, jclass clazz, jobject stats,
+                             std::vector<stats_line>& lines) {
+     int size = lines.size();
+ 
+@@ -177,19 +177,19 @@ static int statsLinesToNetworkStats(JNIEnv* env, jclass clazz, jobject stats,
+ }
+ 
+ static int readNetworkStatsDetail(JNIEnv* env, jclass clazz, jobject stats) {
+-    std::vector<stats_line> lines;
+-
+-    if (parseBpfNetworkStatsDetail(&lines) < 0) return -1;
+-
+-    return statsLinesToNetworkStats(env, clazz, stats, lines);
++    // BPF network stats maps are unavailable in the host network namespace.
++    (void)env;
++    (void)clazz;
++    (void)stats;
++    return 0;
+ }
+ 
+ static int readNetworkStatsDev(JNIEnv* env, jclass clazz, jobject stats) {
+-    std::vector<stats_line> lines;
+-
+-    if (parseBpfNetworkStatsDev(&lines) < 0) return -1;
+-
+-    return statsLinesToNetworkStats(env, clazz, stats, lines);
++    // BPF network stats maps are unavailable in the host network namespace.
++    (void)env;
++    (void)clazz;
++    (void)stats;
++    return 0;
+ }
+ 
+ static const JNINativeMethod gMethods[] = {
+diff --git a/service-t/jni/com_android_server_net_NetworkStatsService.cpp b/service-t/jni/com_android_server_net_NetworkStatsService.cpp
+index a724f3f..db0e459 100644
+--- a/service-t/jni/com_android_server_net_NetworkStatsService.cpp
++++ b/service-t/jni/com_android_server_net_NetworkStatsService.cpp
+@@ -49,10 +49,8 @@ static struct {
+     jfieldID txPackets;
+ } gNetworkStatsEntry;
+ 
+-static void nativeRegisterIface(JNIEnv* env, jclass clazz, jstring iface) {
+-    ScopedUtfChars iface8(env, iface);
+-    if (!iface8.c_str()) return;
+-    bpfRegisterIface(iface8.c_str());
++static void nativeRegisterIface(JNIEnv* /*env*/, jclass /*clazz*/, jstring /*iface*/) {
++    // The BPF interface map is unavailable in the shared host network namespace.
+ }
+ 
+ static jobject statsValueToEntry(JNIEnv* env, StatsValue* stats) {
+diff --git a/service/jni/com_android_server_connectivity_ClatCoordinator.cpp b/service/jni/com_android_server_connectivity_ClatCoordinator.cpp
+index 423b92b..af12673 100644
+--- a/service/jni/com_android_server_connectivity_ClatCoordinator.cpp
++++ b/service/jni/com_android_server_connectivity_ClatCoordinator.cpp
+@@ -133,7 +133,10 @@ static void verifyClatPerms() {
+ 
+ #undef V2
+ 
+-    if (fatal) abort();
++    if (fatal) {
++        // SELinux labels and BPF maps are unavailable in the host namespace.
++        ALOGE("CLAT permission verification failed; continuing without BPF");
++    }
+ }
+ 
+ #undef V
+diff --git a/service/native/libs/libeventpolling/LocalNetEventHandler.cpp b/service/native/libs/libeventpolling/LocalNetEventHandler.cpp
+index d6dc0f6..2f84d33 100644
+--- a/service/native/libs/libeventpolling/LocalNetEventHandler.cpp
++++ b/service/native/libs/libeventpolling/LocalNetEventHandler.cpp
+@@ -36,8 +36,10 @@ using bpf::RingbufEventPoller;
+ LocalNetEventHandler::LocalNetEventRingbuf *LocalNetEventHandler::GetRingbuf() {
+     static LocalNetEventRingbuf *const sRingbuf =
+         []() -> LocalNetEventRingbuf * {
+-        auto rb = std::make_unique<LocalNetEventRingbuf>(
+-            LOCAL_NET_NOTE_OP_RINGBUF_PATH);
++        auto rb = LocalNetEventRingbuf::Create();
++        if (!rb) {
++            ALOGE("Failed to initialize local net event ring buffer");
++        }
+         return rb.release();
+     }();
+     return sRingbuf;
+@@ -46,8 +48,10 @@ LocalNetEventHandler::LocalNetEventRingbuf *LocalNetEventHandler::GetRingbuf() {
+ // static
+ std::vector<uint32_t> LocalNetEventHandler::ConsumeAll() {
+     std::vector<uint32_t> uids_pids;
++    LocalNetEventRingbuf *rb = GetRingbuf();
++    if (!rb) return {};
+     base::Result<int> ret =
+-        GetRingbuf()->ConsumeAll([&](const LocalNetNoteOp &event) {
++        rb->ConsumeAll([&](const LocalNetNoteOp &event) {
+             uids_pids.push_back(event.uid);
+             uids_pids.push_back(event.pid);
+         });
+diff --git a/service/native/libs/libeventpolling/LoopbackEventHandler.cpp b/service/native/libs/libeventpolling/LoopbackEventHandler.cpp
+index 4ffc146..a835d31 100644
+--- a/service/native/libs/libeventpolling/LoopbackEventHandler.cpp
++++ b/service/native/libs/libeventpolling/LoopbackEventHandler.cpp
+@@ -53,8 +53,14 @@ bpf::RingbufEventPoller<LoopbackAccessEvent> *
+ LoopbackEventHandler::GetPoller() {
+     static bpf::RingbufEventPoller<LoopbackAccessEvent> *const sPoller =
+         []() -> bpf::RingbufEventPoller<LoopbackAccessEvent> * {
+-        auto rb = std::make_unique<BpfRingbuf<LoopbackAccessEvent>>(
++        auto rbResult = BpfRingbuf<LoopbackAccessEvent>::Create(
+             LOOPBACK_ACCESS_RINGBUF_NETD_PATH);
++        if (!rbResult.has_value()) {
++            ALOGE("Failed to create loopback ring buffer: %s",
++                  rbResult.error().message().c_str());
++            return nullptr;
++        }
++        auto rb = std::move(rbResult.value());
+ 
+         auto callback = [](const std::vector<LoopbackAccessEvent> &events) {
+             for (const LoopbackAccessEvent &event : events) {
+diff --git a/service/native/libs/libeventpolling/include/libeventpolling/LocalNetEventHandler.h b/service/native/libs/libeventpolling/include/libeventpolling/LocalNetEventHandler.h
+index ce46620..a3b9c40 100644
+--- a/service/native/libs/libeventpolling/include/libeventpolling/LocalNetEventHandler.h
++++ b/service/native/libs/libeventpolling/include/libeventpolling/LocalNetEventHandler.h
+@@ -36,7 +36,9 @@ class LocalNetEventHandler {
+     // Returns a duplicate of the ring buffer file descriptor. This is needed so
+     // we can pass the file descriptor via jni for use in polling in java.
+     static android::base::unique_fd GetNewRingbufFd() {
+-        return GetRingbuf()->GetDuplicateFd();
++        LocalNetEventRingbuf *rb = GetRingbuf();
++        if (!rb) return android::base::unique_fd();
++        return rb->GetDuplicateFd();
+     }
+ 
+     // Consumes all available events in the ring buffer. Returns a list of
+@@ -48,8 +50,17 @@ class LocalNetEventHandler {
+   private:
+     class LocalNetEventRingbuf : public bpf::BpfRingbuf<LocalNetNoteOp> {
+       public:
+-        LocalNetEventRingbuf(const char *path)
+-            : BpfRingbuf<LocalNetNoteOp>(path) {}
++        LocalNetEventRingbuf()
++            : BpfRingbuf<LocalNetNoteOp>() {}
++
++        // Create a ring buffer without aborting when BPF is unavailable.
++        static std::unique_ptr<LocalNetEventRingbuf> Create() {
++            auto rb = std::unique_ptr<LocalNetEventRingbuf>(new LocalNetEventRingbuf());
++            if (auto status = rb->Init(LOCAL_NET_NOTE_OP_RINGBUF_PATH); !status.has_value()) {
++                return nullptr;
++            }
++            return rb;
++        }
+ 
+         android::base::unique_fd GetDuplicateFd() {
+             return android::base::unique_fd(
+diff --git a/service/src/com/android/server/connectivity/LocalNetEventListener.java b/service/src/com/android/server/connectivity/LocalNetEventListener.java
+index b56ada1..4616ee3 100644
+--- a/service/src/com/android/server/connectivity/LocalNetEventListener.java
++++ b/service/src/com/android/server/connectivity/LocalNetEventListener.java
+@@ -104,12 +104,8 @@ public class LocalNetEventListener {
+     }
+ 
+     public void start() {
+-        if (mStarted) {
+-            return;
+-        }
+-        mLooper.getQueue().addOnFileDescriptorEventListener(mRingbufFd,
+-                EVENT_INPUT | EVENT_ERROR, this::consumeEvents);
+-        mStarted = true;
++        // The BPF local-net ring buffer is unavailable in the shared host
++        // network namespace, so there are no local-net metrics to poll.
+     }
+ 
+     // When the file descriptor is readable, consume all available events.

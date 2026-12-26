@@ -70,6 +70,10 @@ pub struct SandboxSpec {
     pub graphics_sockets: Vec<GraphicSocketBind>,
     #[serde(default)]
     pub graphics_devices: Vec<GraphicDeviceBind>,
+    /// Host directory containing the host network description (config.json),
+    /// bind-mounted read-only at /run/droidlinux-net in the sandbox.
+    #[serde(default)]
+    pub network_config_dir: Option<PathBuf>,
     #[serde(default)]
     pub env: BTreeMap<String, String>,
     /// Trusted boot/early-init property assignments from the host device

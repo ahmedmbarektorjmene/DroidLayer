@@ -19,7 +19,6 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 const CLONE_NEWUSER: libc::c_int = 0x10000000;
 const CLONE_NEWNS: libc::c_int = 0x00020000;
 const CLONE_NEWPID: libc::c_int = 0x20000000;
-const CLONE_NEWNET: libc::c_int = 0x40000000;
 
 const BINDERFS_MAX_NAME: usize = 255;
 const BINDER_CTL_ADD: libc::c_ulong = 0xc108_6201;
@@ -110,18 +109,55 @@ fn ensure_target(rootfs: &Path, guest_abs: &str, is_file: bool) -> Result<PathBu
     Ok(t)
 }
 
+#[repr(C)]
+struct MountAttr {
+    attr_set: u64,
+    attr_clr: u64,
+    propagation: u64,
+    userns_fd: u64,
+}
+
+fn set_mount_readonly(target: &Path) -> Result<(), String> {
+    // A read-only bind mount of a filesystem such as tmpfs can be rejected by
+    // the legacy mount(MS_REMOUNT|MS_BIND|MS_RDONLY) path inside an
+    // unprivileged user namespace. mount_setattr() changes the mount's
+    // per-mount attribute directly and works consistently for all sources.
+    const AT_FDCWD: libc::c_int = -100;
+    const MOUNT_ATTR_RDONLY: u64 = 0x1;
+    const SYS_MOUNT_SETATTR: libc::c_long = 442;
+    let attr = MountAttr {
+        attr_set: MOUNT_ATTR_RDONLY,
+        attr_clr: 0,
+        propagation: 0,
+        userns_fd: 0,
+    };
+    let ct = cpath(target)?;
+    let r = unsafe {
+        libc::syscall(
+            SYS_MOUNT_SETATTR,
+            AT_FDCWD,
+            ct.as_ptr(),
+            0,
+            &attr as *const MountAttr,
+            std::mem::size_of::<MountAttr>() as libc::size_t,
+        )
+    };
+    if r != 0 {
+        return Err(format!(
+            "mount_setattr({}, readonly): {}",
+            target.display(),
+            std::io::Error::last_os_error()
+        ));
+    }
+    Ok(())
+}
+
 fn bind_mount(rootfs: &Path, src: &Path, guest_abs: &str, ro: bool) -> Result<(), String> {
     let md = fs::metadata(src).map_err(|e| format!("stat {}: {e}", src.display()))?;
     let dst = ensure_target(rootfs, guest_abs, md.is_file())?;
     do_mount(Some(src), &dst, None, libc::MS_BIND | libc::MS_REC, None)?;
     if ro {
-        do_mount(
-            None,
-            &dst,
-            None,
-            libc::MS_BIND | libc::MS_REMOUNT | libc::MS_RDONLY,
-            None,
-        )?;
+        set_mount_readonly(&dst)?;
     }
     Ok(())
 }
@@ -173,36 +209,6 @@ fn binderfs_add_device(bdir: &Path, name: &str, rootfs: &Path) -> Result<(), Str
             "binderfs node {} not visible after BINDER_CTL_ADD",
             name
         ));
-    }
-    Ok(())
-}
-
-fn bring_up_loopback() -> Result<(), String> {
-    const SIOCGIFFLAGS: libc::c_ulong = 0x8913;
-    const SIOCSIFFLAGS: libc::c_ulong = 0x8914;
-    const IFF_UP: i16 = 0x1;
-    let fd = unsafe { libc::socket(libc::AF_INET, libc::SOCK_DGRAM | libc::SOCK_CLOEXEC, 0) };
-    if fd < 0 {
-        return Err(format!("lo socket: {}", std::io::Error::last_os_error()));
-    }
-    let mut ifr = [0u8; 40];
-    ifr[..2].copy_from_slice(b"lo");
-    let rc = unsafe { libc::ioctl(fd, SIOCGIFFLAGS, ifr.as_mut_ptr()) };
-    if rc != 0 {
-        let e = std::io::Error::last_os_error();
-        unsafe { libc::close(fd) };
-        return Err(format!("SIOCGIFFLAGS lo: {e}"));
-    }
-    let flags = i16::from_ne_bytes([ifr[16], ifr[17]]);
-    let flags = flags | IFF_UP;
-    let bytes = flags.to_ne_bytes();
-    ifr[16] = bytes[0];
-    ifr[17] = bytes[1];
-    let rc = unsafe { libc::ioctl(fd, SIOCSIFFLAGS, ifr.as_ptr()) };
-    let err = std::io::Error::last_os_error();
-    unsafe { libc::close(fd) };
-    if rc != 0 {
-        return Err(format!("SIOCSIFFLAGS lo up: {err}"));
     }
     Ok(())
 }
@@ -303,6 +309,15 @@ fn setup_mounts(
             let staging = format!("/run/droidlinux-gfx/{name}");
             bind_device(rootfs, &host_str, &staging, 0o666)?;
         }
+    }
+
+    // Publish the host network description from droidlinuxd read-only into the
+    // sandbox. The session shares the host network namespace, so the Android
+    // framework uses the host's addresses, routes and DNS directly through the
+    // real host interfaces rather than a guest NAT configuration.
+    if let Some(net_dir) = &spec.network_config_dir {
+        fs::create_dir_all(net_dir).map_err(|e| format!("mkdir {}: {e}", net_dir.display()))?;
+        bind_mount(rootfs, net_dir, "/run/droidlinux-net", true)?;
     }
 
     // Minimal /dev allowlist in a fresh tmpfs.
@@ -621,15 +636,6 @@ pub fn run_session(spec: SandboxSpec, control_fd: RawFd) -> i32 {
                 "unshare(CLONE_NEWNS): {}",
                 std::io::Error::last_os_error()
             ));
-        }
-        if unsafe { libc::unshare(CLONE_NEWNET) } != 0 {
-            fail(format!(
-                "unshare(CLONE_NEWNET): {}",
-                std::io::Error::last_os_error()
-            ));
-        }
-        if let Err(e) = bring_up_loopback() {
-            fail(e);
         }
         if let Err(e) = do_mount(
             None,

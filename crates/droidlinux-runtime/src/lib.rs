@@ -6,3 +6,4 @@ pub mod desktop;
 pub mod hostcheck;
 pub mod idmap;
 pub mod layout;
+pub mod network;

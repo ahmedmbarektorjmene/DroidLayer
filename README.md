@@ -104,6 +104,23 @@ by it.
   permanently hides the status and navigation bars in
   `DisplayPolicy.updateSystemBarsLw`, so every app fills its native Wayland
   window without reserving empty system-bar space.
+- **Host-backed internet networking (dev payload):** the Android session
+  shares the host network namespace instead of creating a separate guest netns
+  or NAT configuration, so Android sockets use the host's real interfaces, IP
+  address, gateway and DNS directly. `droidlinuxd` publishes a read-only
+  `/run/droidlinux-net/config.json` description of the host's current addresses,
+  default routes, DNS servers and search domains; the launcher-injected
+  `android/launcher/HostNetworkAgent.java` registers a genuine ConnectivityService
+  `NetworkAgent` with that host configuration (no shell/guest DNS override).
+  `scripts/patch-guest-network.sh` deterministically applies the host-netns
+  compatibility patches to netd, DnsResolver, libnetd_updatable, DNS helper and
+  ConnectivityService (skip privileged netd/BPF/iptables/SO_MARK/SELinux setup
+  while keeping the genuine services and DNS/Connectivity validation). Canonical
+  AOSP source deltas are recorded under `android/patches/`; the installer invokes
+  the patch script on the staged bundle. Verified on the development payload:
+  ConnectivityService registers network 101 (ETHERNET), NetworkMonitor validates
+  `connectivitycheck.gstatic.com` and `www.google.com`, and DNS queries use the
+  host resolver through the host interface.
 - **Optional Google Apps:** `droidlinux init --gapps` (with
   `--gapps-archive PATH` or `LITEGAPPS_ARCHIVE`) verifies the pinned LiteGapps
   x86_64 Android 17 archive, its SHA-256, and the original APK signer
@@ -115,8 +132,8 @@ by it.
 
 **Not yet achieved:** complete framework/desktop bring-up (SystemUI/Bluetooth
 property permissions, SELinux gaps, DisplayManager integration), ANGLE GLES
-rendering validation, Wayland touch injection, audio/network, and production
-r2 payload rebuild.
+rendering validation, Wayland touch injection, audio, Bluetooth/location/Wi-Fi,
+and production r2 payload rebuild.
 
 ## Build and test (host Rust)
 
@@ -198,8 +215,12 @@ Development payload and graphics HAL:
     # Host-backed graphics HAL (allocator/mapper/composer) + probe
     scripts/build-graphics-hal.sh --stage
 
-    # Guest helper jars (system_server launcher and input bridge)
+    # Guest helper jars (system_server launcher, host network agent, input bridge)
     scripts/build-guest-helpers.sh
+
+`scripts/install.sh` runs `scripts/patch-guest-network.sh` on the staged bundle
+so the deterministic host-network compatibility patches are applied (and
+verified idempotently) for both fresh installs and overlay merges.
 
 The staged bundle is a development view of the official prebuilt Android 17
 system image `CE2A.260420.051.A3` (revision 6), not a pinned-source AOSP build.

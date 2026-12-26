@@ -7,10 +7,12 @@ The baseline is `android-17.0.0_r2` with AOSP manifest commit
 
 Current status:
 
-- Four minimal production forks are pinned for the B2/B3 non-SELinux
-  bootstrap, B1 SwiftShader graphics path and the desktop screensaver removal:
-  - `frameworks/native` `cmds/servicemanager`, with three ordered patches
-    under `android/patches/frameworks-native/`; built by
+- Seven minimal production forks are pinned for the B2/B3 non-SELinux
+  bootstrap, B1 SwiftShader graphics path, the desktop screensaver removal and
+  host-namespace networking:
+  - `frameworks/native` `cmds/servicemanager` plus a host-network
+    `BBinder::setRequestingSid` bypass without SELinux, with four ordered
+    patches under `android/patches/frameworks-native/`; built by
     `scripts/phase2/build-servicemanager.sh`.
   - `system/hwservicemanager`, with one ordered patch under
     `android/patches/system-hwservicemanager/`; built by
@@ -34,6 +36,18 @@ Current status:
     payload keeps the screen awake via display settings and stages the
     equivalent patched `services.jar` dex until that production bundle is
     available.
+  - `system/netd`, with one ordered patch under
+    `android/patches/system-netd/`: keep booting without privileged iptables,
+    route, bandwidth or XFRM controller setup and ignore disallowed `SO_MARK`
+    operations in the shared host network namespace.
+  - `packages/modules/DnsResolver`, with one ordered patch under
+    `android/patches/packages-modules-DnsResolver/`: continue without BPF DNS
+    UID blocking and ignore disallowed `SO_MARK` marking on DNS/DoH sockets.
+  - `packages/modules/Connectivity`, with one ordered patch under
+    `android/patches/connectivity/`: disable BPF-backed netd/updatable/DNS
+    helper setup, network stats, CLAT permission abort, local-net event polling
+    and loopback ringbuf abort paths while preserving genuine ConnectivityService
+    and NetworkAgent validation.
   The locally built scripts fetch the locked upstream commits, apply the
   series, verify the resulting tree hash, build against the dev payload libs
   with a locally built host `hidl-gen` where needed (dev-only, B8) and record
@@ -67,9 +81,10 @@ Current status:
 
 ## Lock entries
 
-`[[projects]]` entries record validated forks. The four current entries
-(`frameworks/native`, `system/hwservicemanager`, `external/swiftshader` and
-`frameworks/base`) contain the upstream URL/commit, the ordered patch files,
+`[[projects]]` entries record validated forks. The seven current entries
+(`frameworks/native`, `system/hwservicemanager`, `external/swiftshader`,
+`frameworks/base`, `system/netd`, `packages/modules/DnsResolver` and
+`packages/modules/Connectivity`) contain the upstream URL/commit, the ordered patch files,
 the expected patched Git tree hash and the patch-series/diff SHA-256.
 `[helper_sources]` records pinned upstream commits fetched only for headers,
 generated HIDL interfaces or the local dev-only `hidl-gen` build; they are not
