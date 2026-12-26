@@ -1,2 +1,32 @@
-# Toolchain used for Android dex patch tooling (baksmali/smali) and local builds.
+# Toolchain and Android SDK tools managed by proto (https://moonrepo.dev/proto).
+# Plugins live in tools/proto so tools are never installed into scratch/work dirs.
+# Run `proto install` once; JDK/binaries land in ~/.proto (not .phase1/2-work or /tmp).
 jdk = "temurin-21.0.13+9"
+android-build-tools = "37.0.0"
+android-platform = "37.0.0"
+android-ndk = "30.0.16248370"
+baksmali = "3.0.10"
+smali = "3.0.10"
+apktool = "3.0.3"
+jadx = "1.5.7"
+
+[tools.android-build-tools]
+plugin = "file://./tools/proto/android-build-tools.toml"
+
+[tools.android-platform]
+plugin = "file://./tools/proto/android-platform.toml"
+
+[tools.android-ndk]
+plugin = "file://./tools/proto/android-ndk.toml"
+
+[tools.baksmali]
+plugin = "file://./tools/proto/baksmali.toml"
+
+[tools.smali]
+plugin = "file://./tools/proto/smali.toml"
+
+[tools.apktool]
+plugin = "file://./tools/proto/apktool.toml"
+
+[tools.jadx]
+plugin = "file://./tools/proto/jadx.toml"

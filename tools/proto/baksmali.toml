@@ -1,0 +1,18 @@
+name = "baksmali"
+type = "cli"
+
+[plugin]
+description = "Android DEX disassembler (fat jar); run through tools/bin/baksmali or proto run."
+repository-url = "https://github.com/baksmali/smali"
+
+[resolve]
+versions = ["3.0.10"]
+
+[platform.linux]
+archs = ["x64"]
+download-file = "baksmali-3.0.10-fat.jar"
+
+[install]
+no-bin = true
+no-shim = true
+download-url = "https://github.com/baksmali/smali/releases/download/3.0.10/baksmali-3.0.10-fat.jar"

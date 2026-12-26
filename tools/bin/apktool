@@ -1,0 +1,11 @@
+#!/bin/sh
+# Launch the proto-managed apktool fat jar (declared in .prototools).
+set -eu
+tool="apktool"
+root="${PROTO_HOME:-$HOME/.proto}/tools/$tool"
+jar="$(find "$root" -maxdepth 2 -type f -name "$tool" 2>/dev/null | sort -V | tail -n 1)"
+if [ -z "$jar" ]; then
+  echo "$tool: not installed; run 'proto install' from the repository root" >&2
+  exit 1
+fi
+exec java -jar "$jar" "$@"

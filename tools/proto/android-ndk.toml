@@ -1,0 +1,21 @@
+name = "android-ndk"
+type = "cli"
+
+[plugin]
+description = "Android NDK r30 (30.0.16248370) toolchain."
+repository-url = "https://github.com/android/ndk"
+
+[resolve]
+versions = ["30.0.16248370"]
+
+[platform.linux]
+archs = ["x64"]
+download-file = "android-ndk-r30-linux.zip"
+archive-prefix = "android-ndk-r30"
+exe-path = "ndk-build"
+
+[install]
+download-url = "https://dl.google.com/android/repository/android-ndk-r30-linux.zip"
+
+[install.exes.ndk-build]
+exe-path = "ndk-build"

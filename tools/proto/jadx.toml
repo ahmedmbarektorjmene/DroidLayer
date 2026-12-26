@@ -1,0 +1,18 @@
+name = "jadx"
+type = "cli"
+
+[plugin]
+description = "Dex to Java decompiler."
+repository-url = "https://github.com/skylot/jadx"
+
+[resolve]
+versions = ["1.5.7"]
+
+[platform.linux]
+archs = ["x64"]
+download-file = "jadx-1.5.7.zip"
+archive-prefix = "jadx-1.5.7"
+exe-path = "bin/jadx"
+
+[install]
+download-url = "https://github.com/skylot/jadx/releases/download/v1.5.7/jadx-1.5.7.zip"

@@ -1,0 +1,18 @@
+name = "android-platform"
+type = "cli"
+
+[plugin]
+description = "Android 17.0 (API 37.0) platform android.jar from the Android SDK."
+repository-url = "https://developer.android.com/about/versions/17"
+
+[resolve]
+versions = ["37.0.0"]
+
+[platform.linux]
+archs = ["x64"]
+download-file = "platform-37.0_r02.zip"
+archive-prefix = "android-37.0"
+exe-path = "android.jar"
+
+[install]
+download-url = "https://dl.google.com/android/repository/platform-37.0_r02.zip"

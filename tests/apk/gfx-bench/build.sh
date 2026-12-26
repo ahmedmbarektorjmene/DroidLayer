@@ -8,8 +8,41 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 SRC="${ROOT}/tests/apk/gfx-bench"
 WORK="${PHASE2_WORK:-${ROOT}/.phase2-work}/gfx-bench"
 SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/opt/android-sdk}}"
-BT="${SDK}/build-tools/37.0.0"
-PLATFORM_JAR="${SDK}/platforms/android-37.0/android.jar"
+
+find_build_tools() {
+  local dir
+  for dir in "$HOME/.proto/bin"; do
+    if [ -x "${dir}/aapt2" ] && [ -x "${dir}/d8" ] && [ -x "${dir}/apksigner" ] && [ -x "${dir}/zipalign" ]; then
+      echo "${dir}"
+      return 0
+    fi
+  done
+  for dir in "${SDK}/build-tools/37.0.0" "${SDK}/build-tools/37.0"; do
+    if [ -x "${dir}/aapt2" ]; then
+      echo "${dir}"
+      return 0
+    fi
+  done
+  return 1
+}
+
+find_platform_jar() {
+  local candidate
+  for candidate in "$HOME/.proto/bin/android-platform" "$(command -v android-platform 2>/dev/null || true)"; do
+    if [ -n "${candidate}" ] && [ -e "${candidate}" ]; then
+      readlink -f "${candidate}"
+      return 0
+    fi
+  done
+  if [ -f "${SDK}/platforms/android-37.0/android.jar" ]; then
+    echo "${SDK}/platforms/android-37.0/android.jar"
+    return 0
+  fi
+  return 1
+}
+
+BT="$(find_build_tools)" || { echo "error: build-tools 37 not found; run 'proto install'" >&2; exit 1; }
+PLATFORM_JAR="$(find_platform_jar)" || { echo "error: platform android-37.0 not found; run 'proto install'" >&2; exit 1; }
 OUT="${WORK}/out"
 
 find_jdk() {

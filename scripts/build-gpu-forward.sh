@@ -18,7 +18,24 @@ ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 W="${PHASE2_WORK:-$ROOT/.phase2-work}"
 OUT="${GPU_FORWARD_BUILD_DIR:-$W/build-gpu-forward}"
 CARGO_TARGET_DIR="${GPU_FORWARD_CARGO_TARGET_DIR:-$W/gpu-forward-target}"
-NDK="${ANDLINK_NDK:-$ROOT/.phase1-work/android-ndk-r30}"
+discover_ndk() {
+  if [ -n "${ANDLINK_NDK:-}" ]; then
+    printf '%s' "$ANDLINK_NDK"
+    return 0
+  fi
+  local candidate
+  for candidate in "$(command -v ndk-build 2>/dev/null || true)" "$HOME/.proto/bin/ndk-build"; do
+    if [ -n "$candidate" ] && [ -e "$candidate" ]; then
+      dirname "$(readlink -f "$candidate")"
+      return 0
+    fi
+  done
+  return 1
+}
+NDK="$(discover_ndk)" || {
+  echo "build-gpu-forward: Android NDK not found; run 'proto install' (or set ANDLINK_NDK)" >&2
+  exit 1
+}
 SYSTEM_LIBDIR="${ANDLINK_PAYLOAD_LIBDIR:-$ROOT/.phase1-work/root/system/system/lib64}"
 VENDOR_LIBDIR="${ANDLINK_PAYLOAD_VENDOR_LIBDIR:-$ROOT/.phase1-work/root/vendor/lib64}"
 OVERLAY="${PHASE2_OVERLAY_BUNDLE:-$W/overlay-bundle}"

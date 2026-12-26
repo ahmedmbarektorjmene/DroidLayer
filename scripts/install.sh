@@ -320,7 +320,7 @@ if [[ "$INSTALL_GAPPS" == 1 ]]; then
         APKSIGNER="$(command -v apksigner || true)"
     fi
     if [[ -z "$APKSIGNER" ]]; then
-        for candidate in             "$REPO_ROOT/.phase1-work/android-37.0/apksigner"             "${ANDROID_HOME:-}/build-tools/"*/apksigner             "${ANDROID_SDK_ROOT:-}/build-tools/"*/apksigner             /usr/lib/android-sdk/build-tools/*/apksigner             /opt/android-sdk/build-tools/*/apksigner; do
+        for candidate in             "$HOME/.proto/bin/apksigner"             "${ANDROID_HOME:-}/build-tools/"*/apksigner             "${ANDROID_SDK_ROOT:-}/build-tools/"*/apksigner             /usr/lib/android-sdk/build-tools/*/apksigner             /opt/android-sdk/build-tools/*/apksigner; do
             if [[ -x "$candidate" ]]; then
                 APKSIGNER="$candidate"
             fi

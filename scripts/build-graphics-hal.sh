@@ -14,8 +14,42 @@ ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 W="${PHASE2_WORK:-$ROOT/.phase2-work}"
 OUT="${ANDLINK_GFX_HAL_BUILD_DIR:-$W/build-graphics-hal}"
 CACHE="${ANDLINK_AOSP_CACHE:-$W/aosp-cache}"
-NDK="${ANDLINK_NDK:-$ROOT/.phase1-work/android-ndk-r30}"
-AIDL="${ANDLINK_AIDL:-$ROOT/.phase1-work/android-37.0/aidl}"
+discover_ndk() {
+  if [ -n "${ANDLINK_NDK:-}" ]; then
+    printf '%s' "$ANDLINK_NDK"
+    return 0
+  fi
+  local candidate
+  for candidate in "$(command -v ndk-build 2>/dev/null || true)" "$HOME/.proto/bin/ndk-build"; do
+    if [ -n "$candidate" ] && [ -e "$candidate" ]; then
+      dirname "$(readlink -f "$candidate")"
+      return 0
+    fi
+  done
+  return 1
+}
+discover_aidl() {
+  if [ -n "${ANDLINK_AIDL:-}" ]; then
+    printf '%s' "$ANDLINK_AIDL"
+    return 0
+  fi
+  local candidate
+  for candidate in "$(command -v aidl 2>/dev/null || true)" "$HOME/.proto/bin/aidl"; do
+    if [ -n "$candidate" ] && [ -x "$candidate" ]; then
+      printf '%s' "$candidate"
+      return 0
+    fi
+  done
+  return 1
+}
+NDK="$(discover_ndk)" || {
+  echo "build-graphics-hal: Android NDK not found; run 'proto install' (or set ANDLINK_NDK)" >&2
+  exit 1
+}
+AIDL="$(discover_aidl)" || {
+  echo "build-graphics-hal: Android SDK aidl not found; run 'proto install' (or set ANDLINK_AIDL)" >&2
+  exit 1
+}
 SYSTEM_LIBDIR="${ANDLINK_PAYLOAD_LIBDIR:-$ROOT/.phase1-work/root/system/system/lib64}"
 VENDOR_LIBDIR="${ANDLINK_PAYLOAD_VENDOR_LIBDIR:-$ROOT/.phase1-work/root/vendor/lib64}"
 OVERLAY="${PHASE2_OVERLAY_BUNDLE:-$W/overlay-bundle}"

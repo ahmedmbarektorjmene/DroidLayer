@@ -1,0 +1,39 @@
+name = "android-build-tools"
+type = "cli"
+
+[plugin]
+description = "Android SDK build-tools 37.0.0 (aapt, aapt2, aidl, apksigner, d8, dexdump, zipalign)."
+repository-url = "https://android.googlesource.com/platform/prebuilts/build-tools"
+
+[resolve]
+versions = ["37.0.0"]
+
+[platform.linux]
+archs = ["x64"]
+download-file = "build-tools_r37_linux.zip"
+archive-prefix = "android-37.0"
+exe-path = "d8"
+
+[install]
+download-url = "https://dl.google.com/android/repository/build-tools_r37_linux.zip"
+
+[install.exes.aapt]
+exe-path = "aapt"
+
+[install.exes.aapt2]
+exe-path = "aapt2"
+
+[install.exes.aidl]
+exe-path = "aidl"
+
+[install.exes.apksigner]
+exe-path = "apksigner"
+
+[install.exes.d8]
+exe-path = "d8"
+
+[install.exes.dexdump]
+exe-path = "dexdump"
+
+[install.exes.zipalign]
+exe-path = "zipalign"

@@ -1,0 +1,18 @@
+name = "apktool"
+type = "cli"
+
+[plugin]
+description = "Android APK reverse-engineering tool (jar); run through tools/bin/apktool or proto run."
+repository-url = "https://github.com/iBotPeaches/Apktool"
+
+[resolve]
+versions = ["3.0.3"]
+
+[platform.linux]
+archs = ["x64"]
+download-file = "apktool_3.0.3.jar"
+
+[install]
+no-bin = true
+no-shim = true
+download-url = "https://github.com/iBotPeaches/Apktool/releases/download/v3.0.3/apktool_3.0.3.jar"

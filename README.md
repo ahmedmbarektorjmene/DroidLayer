@@ -173,6 +173,18 @@ running (`systemctl --user start droidlinuxd`). Launching an app also starts
 `droidlinux-presenter`, which opens its native Wayland window on the host
 compositor and closes when the app is uninstalled or the daemon stops.
 
+Toolchain (pinned in `.prototools`, plugins under `tools/proto/`):
+
+    scripts/setup-proto-tools.sh
+
+This runs `proto install` for the JDK, Android SDK build-tools 37.0.0,
+platform 37.0, NDK r30, and DEX tools into `~/.proto` (never into
+`.phase1-work`, `.phase2-work`, or `/tmp`), and restores the NDK ZIP's
+relative symlinks that proto's unpacker currently skips. Jar-only tools are launched via the wrappers in
+`tools/bin/` (for example `tools/bin/baksmali`); build scripts prefer the
+proto-managed `aidl`, `d8`, `apksigner`, `zipalign`, `ndk-build`, and
+`android-platform` shims.
+
 Development payload and graphics HAL:
 
     # One-time payload preparation (downloads official Android 17 SDK packages)

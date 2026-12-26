@@ -54,6 +54,13 @@ discover_android_jar() {
     printf '%s' "$ANDROID_JAR"
     return
   fi
+  local candidate
+  for candidate in "${HOME}/.proto/bin/android-platform" "$(command -v android-platform 2>/dev/null || true)"; do
+    if [ -n "$candidate" ] && [ -e "$candidate" ]; then
+      readlink -f "$candidate"
+      return 0
+    fi
+  done
   local sdk
   for sdk in "${ANDROID_SDK_ROOT:-}" "${ANDROID_HOME:-}" /opt/android-sdk "$HOME/Android/Sdk"; do
     [ -n "$sdk" ] || continue
@@ -72,11 +79,14 @@ discover_d8() {
     printf '%s' "$D8_BIN"
     return
   fi
-  if command -v d8 >/dev/null 2>&1; then
-    command -v d8
-    return
-  fi
-  local sdk dir candidate
+  local candidate
+  for candidate in "$(command -v d8 2>/dev/null || true)" "$HOME/.proto/bin/d8"; do
+    if [ -n "$candidate" ] && [ -x "$candidate" ]; then
+      printf '%s' "$candidate"
+      return 0
+    fi
+  done
+  local sdk dir
   for sdk in "${ANDROID_SDK_ROOT:-}" "${ANDROID_HOME:-}" /opt/android-sdk "$HOME/Android/Sdk"; do
     [ -n "$sdk" ] || continue
     for dir in "$sdk"/build-tools/*; do
@@ -86,12 +96,6 @@ discover_d8() {
         return
       fi
     done
-  done
-  for candidate in "$ROOT/.phase1-work/android-37.0/d8"; do
-    if [ -x "$candidate" ]; then
-      printf '%s' "$candidate"
-      return
-    fi
   done
   return 1
 }
