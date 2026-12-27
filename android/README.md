@@ -21,25 +21,27 @@ Current status:
     `android/patches/external-swiftshader/`; built by
     `scripts/phase2/build-swiftshader.sh` (Bionic x86_64 Vulkan ICD
     `vulkan.pastel.so`).
-  - `frameworks/base`, with four ordered patches under
+  - `frameworks/base`, with five ordered patches under
     `android/patches/frameworks-base/`: screensaver removal (dream policy and
     non-doze dream starts) while retaining doze support, fallback-alarm
     delivery through `DeliveryTracker` so standalone/listener alarms do not
     crash `system_server` when `/dev/alarm` is absent, deriving the internal
     display logical density from the active composer display mode so the UI
-    scales with Wayland window resizes, and permanently hiding the status and
-    navigation bars so desktop app windows use the full Wayland client area.
+    scales with Wayland window resizes, permanently hiding the status and
+    navigation bars so desktop app windows use the full Wayland client area,
+    and skipping the absent SystemUI/ImageWallpaper boot-completion wait.
     Patch application and
-    the resulting Git tree hash are verified against the locked upstream commit
-    by `scripts/phase2/validate-frameworks-base-patch.sh`; the binary
+    the resulting Git tree hash are verified against the locked upstream commit;
+    the binary
     framework build requires the remote AOSP/Soong build server (B8). The dev
     payload keeps the screen awake via display settings and stages the
     equivalent patched `services.jar` dex until that production bundle is
     available.
-  - `system/netd`, with one ordered patch under
+  - `system/netd`, with two ordered patches under
     `android/patches/system-netd/`: keep booting without privileged iptables,
-    route, bandwidth or XFRM controller setup and ignore disallowed `SO_MARK`
-    operations in the shared host network namespace.
+    route, bandwidth or XFRM controller setup, skip spawning `iptables-restore`
+    children, and ignore disallowed `SO_MARK` operations in the shared host
+    network namespace.
   - `packages/modules/DnsResolver`, with one ordered patch under
     `android/patches/packages-modules-DnsResolver/`: continue without BPF DNS
     UID blocking and ignore disallowed `SO_MARK` marking on DNS/DoH sockets.

@@ -1,0 +1,16 @@
+diff --git a/server/IptablesRestoreController.cpp b/server/IptablesRestoreController.cpp
+index 2ff11ec..f31b933 100644
+--- a/server/IptablesRestoreController.cpp
++++ b/server/IptablesRestoreController.cpp
+@@ -338,6 +338,11 @@ int IptablesRestoreController::drainAndWaitForAck(const std::unique_ptr<Iptables
+ 
+ int IptablesRestoreController::execute(const IptablesTarget target, const std::string& command,
+                                        std::string *output) {
++    // The guest shares the host network namespace without privileges to change
++    // host firewall rules. Skip spawning iptables-restore for every command so
++    // boot and connectivity setup do not block on repeated failed children.
++    return 0;
++
+     std::lock_guard lock(mLock);
+ 
+     std::string buffer;
