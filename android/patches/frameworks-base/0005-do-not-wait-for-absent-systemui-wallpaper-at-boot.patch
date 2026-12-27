@@ -1,0 +1,18 @@
+diff --git a/services/core/java/com/android/server/wm/DisplayContent.java b/services/core/java/com/android/server/wm/DisplayContent.java
+index 3e1c9b6d..4d0a7f21 100644
+--- a/services/core/java/com/android/server/wm/DisplayContent.java
++++ b/services/core/java/com/android/server/wm/DisplayContent.java
+@@ -5770,10 +5770,9 @@
+             if (!haveApp && !haveKeyguard) {
+                 return true;
+             }
+ 
+-            if (wallpaperEnabled && !haveWallpaper) {
+-                return true;
+-            }
++            // SystemUI/ImageWallpaper is absent from this desktop runtime, so
++            // no TYPE_WALLPAPER window will be drawn during boot.
+ 
+             if (!mWmService.mThemeReady) {
+                 return true;
+             }

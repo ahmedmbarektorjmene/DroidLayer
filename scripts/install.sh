@@ -324,6 +324,16 @@ log "pruning handheld applications from guest bundle"
 "$DESKTOP_PATCH" "$STAGE" ||
     die "failed to prune handheld applications in staged bundle"
 
+# Remove the mobile SystemUI stack (status bar, shade, Quick Settings,
+# navigation bar, recents, volume, screenshot, keyguard and power UI) and skip
+# the absent-wallpaper boot wait in services.jar. Permission and confirmation
+# dialogs remain in PermissionController and the framework.
+SYSTEMUI_PATCH="$REPO_ROOT/scripts/patch-guest-systemui.sh"
+[[ -f "$SYSTEMUI_PATCH" ]] || die "missing scripts/patch-guest-systemui.sh"
+log "removing mobile SystemUI and patching absent-wallpaper boot wait"
+"$SYSTEMUI_PATCH" "$STAGE" ||
+    die "failed to remove mobile SystemUI in staged bundle"
+
 # Apply deterministic boot-path compatibility patches (disabled-SELinux
 # installd restorecon semantics). This is idempotent just like the network
 # compatibility patches below.
