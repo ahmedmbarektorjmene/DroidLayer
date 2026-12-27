@@ -324,6 +324,15 @@ log "pruning handheld applications from guest bundle"
 "$DESKTOP_PATCH" "$STAGE" ||
     die "failed to prune handheld applications in staged bundle"
 
+# Apply deterministic boot-path compatibility patches (disabled-SELinux
+# installd restorecon semantics). This is idempotent just like the network
+# compatibility patches below.
+BOOT_PATCH="$REPO_ROOT/scripts/patch-guest-boot.sh"
+[[ -f "$BOOT_PATCH" ]] || die "missing scripts/patch-guest-boot.sh"
+log "patching guest boot compatibility"
+"$BOOT_PATCH" "$STAGE" ||
+    die "failed to patch guest boot compatibility in staged bundle"
+
 # Apply the deterministic host-network compatibility patches. This is
 # idempotent: bundles that already carry the patched bytes are accepted
 # unchanged, while unexpected bytes abort the installation before publication.

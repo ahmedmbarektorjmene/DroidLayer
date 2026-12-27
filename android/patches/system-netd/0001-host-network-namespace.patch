@@ -39,6 +39,19 @@ index 8a2c3be..d5e555a 100644
      };
      gLog.info("Initializing XfrmController: %" PRId64 "us", s.getTimeAndResetUs());
  }
+diff --git a/server/Controllers.cpp b/server/Controllers.cpp
+--- a/server/Controllers.cpp
++++ b/server/Controllers.cpp
+@@ -277,4 +277,9 @@ int Controllers::initIptablesRules() {
+ int Controllers::initIptablesRules() {
++    // The guest shares the host network namespace without CAP_NET_ADMIN, so
++    // iptables-restore cannot program host rules. Skip the failing startup
++    // sequence instead of blocking boot for seconds on each failed command.
++    return 0;
++
+     Stopwatch s;
+     int res = 0;
+     res |= initChildChains();
 diff --git a/server/FwmarkServer.cpp b/server/FwmarkServer.cpp
 index 8cbb87e..7b53649 100644
 --- a/server/FwmarkServer.cpp

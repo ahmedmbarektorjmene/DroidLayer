@@ -62,6 +62,8 @@ patches = (
     (
         "system/bin/netd",
         [
+            (0x552B0, bytes.fromhex("554889e5"), bytes.fromhex("31c0c390"),
+             "netd skip privileged iptables startup in host network namespace"),
             (0x555D4, bytes.fromhex("0f851e010000"), bytes.fromhex("909090909090"),
              "netd controller-init exit branch 1"),
             (0x555F3, bytes.fromhex("0f851e010000"), bytes.fromhex("909090909090"),

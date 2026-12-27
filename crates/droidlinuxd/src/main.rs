@@ -532,9 +532,12 @@ impl Daemon {
 i=0
 while [ "$(/system/bin/getprop sys.boot_completed 2>/dev/null)" != "1" ]; do
   i=$((i + 1))
-  if [ "$i" -ge 120 ]; then exit 1; fi
-  sleep 1
+  if [ "$i" -ge 2400 ]; then exit 1; fi
+  sleep 0.05
 done
+# Let the first activity launch finish before running two JVM-based settings
+# commands so they do not compete with app startup on the cold path.
+sleep 1
 /system/bin/cmd settings put system screen_off_timeout 2147483647
 /system/bin/cmd settings put global stay_on_while_plugged_in 7
 exit 0
@@ -1211,8 +1214,8 @@ exit 0
 i=0
 while [ "$(/system/bin/getprop sys.boot_completed 2>/dev/null)" != "1" ]; do
   i=$((i + 1))
-  if [ "$i" -ge 120 ]; then echo "timed out waiting for sys.boot_completed"; exit 1; fi
-  sleep 1
+  if [ "$i" -ge 2400 ]; then echo "timed out waiting for sys.boot_completed"; exit 1; fi
+  sleep 0.05
 done
 echo "Installing $apk"
 exec /system/bin/cmd package install -r --user 0 "$apk"
@@ -1298,6 +1301,35 @@ exec /system/bin/cmd package install -r --user 0 "$apk"
         }
     }
 
+    fn component_cache_path(&self, package: &str) -> PathBuf {
+        self.layout
+            .data_dir
+            .join(".droidlinux-components")
+            .join(package)
+    }
+
+    fn load_cached_component(&self, package: &str) -> Option<String> {
+        let raw = fs::read_to_string(self.component_cache_path(package)).ok()?;
+        let component = raw.trim();
+        if !component.is_empty() && component.contains('/') && !component.contains('\n') {
+            Some(component.to_string())
+        } else {
+            None
+        }
+    }
+
+    fn store_cached_component(&self, package: &str, component: &str) {
+        let component = component.trim();
+        if component.is_empty() || !component.contains('/') || component.contains('\n') {
+            return;
+        }
+        let path = self.component_cache_path(package);
+        if let Some(parent) = path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        let _ = fs::write(path, format!("{component}\n"));
+    }
+
     fn handle_launch(&mut self, package: &str, activity: Option<&str>) -> ControlResponse {
         if let Err(e) = Self::validate_package_name(package) {
             return ControlResponse::error(format!("launch: {e}"));
@@ -1309,6 +1341,11 @@ exec /system/bin/cmd package install -r --user 0 "$apk"
         if let Err(e) = self.ensure_android_session(Duration::from_secs(60)) {
             return ControlResponse::error(format!("launch: {e}"));
         }
+        // Create the presenter window before starting the activity so the
+        // guest display settles at the window's final geometry and density
+        // during boot. Launching first makes SurfaceFlinger reconfigure the
+        // display after the activity is visible, forcing a full relaunch.
+        self.ensure_presenter(package);
         let id = self.allocate_op_id("launch");
         let stage_dir = match self.ensure_staging_dir(&id) {
             Ok(d) => d,
@@ -1317,13 +1354,21 @@ exec /system/bin/cmd package install -r --user 0 "$apk"
         let output_host = stage_dir.join("output");
         let guest_dir = format!("/data/.droidlinux-staging/{id}");
         let guest_output = format!("{guest_dir}/output");
-        let component_arg = component.clone().unwrap_or_else(|| "-".to_string());
+        let cached_component = if component.is_none() {
+            self.load_cached_component(package)
+        } else {
+            None
+        };
+        let component_arg = component
+            .clone()
+            .or_else(|| cached_component.clone())
+            .unwrap_or_else(|| "-".to_string());
         let script = r#"out="$1"; pkg="$2"; component="$3"; exec >"$out" 2>&1
 i=0
 while [ "$(/system/bin/getprop sys.boot_completed 2>/dev/null)" != "1" ]; do
   i=$((i + 1))
-  if [ "$i" -ge 120 ]; then echo "timed out waiting for sys.boot_completed"; exit 1; fi
-  sleep 1
+  if [ "$i" -ge 2400 ]; then echo "timed out waiting for sys.boot_completed"; exit 1; fi
+  sleep 0.05
 done
 if [ "$component" = "-" ]; then
   # sys.boot_completed can become visible just before the package service
@@ -1341,11 +1386,33 @@ if [ "$component" = "-" ]; then
     sleep 0.2
   done
 fi
-/system/bin/cmd settings put system screen_off_timeout 2147483647 >/dev/null 2>&1 || true
-/system/bin/cmd settings put global stay_on_while_plugged_in 7 >/dev/null 2>&1 || true
-/system/bin/cmd power wakeup >/dev/null 2>&1 || true
 echo "Launching $component"
-exec /system/bin/cmd activity start-activity -W -n "$component"
+# With a cached component the launcher resolution is skipped, so user 0
+# may still be finishing unlock for a few hundred milliseconds after
+# sys.boot_completed. Retry the activity start until it is accepted.
+i=0
+while :; do
+  result=$(/system/bin/cmd activity start-activity -W -n "$component" 2>&1)
+  rc=$?
+  case "$result" in
+    *"Status: ok"*)
+      printf '%s\n' "$result"
+      exit $rc
+      ;;
+    *"does not exist"*)
+      ;;
+    *)
+      printf '%s\n' "$result"
+      exit $rc
+      ;;
+  esac
+  i=$((i + 1))
+  if [ "$i" -ge 60 ]; then
+    printf '%s\n' "$result"
+    exit $rc
+  fi
+  sleep 0.05
+done
 "#;
         if let Err(e) = self.spawn_op_task(
             &id,
@@ -1354,6 +1421,7 @@ exec /system/bin/cmd activity start-activity -W -n "$component"
             vec![guest_output, package.to_string(), component_arg],
         ) {
             self.cleanup_staging_dir(&stage_dir);
+            self.stop_presenter("launch request failed");
             return ControlResponse::error(format!("launch: {e}"));
         }
         let completion = match self.wait_for_op(&id, Duration::from_secs(80)) {
@@ -1375,7 +1443,19 @@ exec /system/bin/cmd activity start-activity -W -n "$component"
             && completion.signal.is_none()
             && output.contains("Status: ok");
         if success {
-            let target = component.unwrap_or_else(|| package.to_string());
+            let resolved = output
+                .lines()
+                .find_map(|line| line.strip_prefix("Launching "))
+                .map(str::trim)
+                .filter(|line| line.contains('/'))
+                .map(str::to_string);
+            if let Some(resolved) = resolved.as_ref() {
+                self.store_cached_component(package, resolved);
+            }
+            let target = component
+                .or(cached_component)
+                .or(resolved)
+                .unwrap_or_else(|| package.to_string());
             let msg = format!("launched {target}");
             self.log("INFO", &msg);
             self.ensure_presenter(package);
@@ -1387,6 +1467,7 @@ exec /system/bin/cmd activity start-activity -W -n "$component"
                 result: Some(result),
             }
         } else {
+            self.stop_presenter("activity launch failed");
             let summary = Self::summarize_output(&output);
             let err = if summary.is_empty() {
                 format!(
@@ -1423,8 +1504,8 @@ exec /system/bin/cmd activity start-activity -W -n "$component"
 i=0
 while [ "$(/system/bin/getprop sys.boot_completed 2>/dev/null)" != "1" ]; do
   i=$((i + 1))
-  if [ "$i" -ge 120 ]; then echo "timed out waiting for sys.boot_completed"; exit 1; fi
-  sleep 1
+  if [ "$i" -ge 2400 ]; then echo "timed out waiting for sys.boot_completed"; exit 1; fi
+  sleep 0.05
 done
 echo "Uninstalling $pkg"
 exec /system/bin/cmd package uninstall --user 0 "$pkg"
@@ -1879,6 +1960,7 @@ exec /system/bin/cmd activity force-stop "$pkg"
             .data_dir
             .join(".droidlinux-display")
             .join("frame.bin");
+        let _ = fs::remove_file(frame.with_file_name("display.cfg"));
         let log_path = self.layout.logs_dir.join("presenter.log");
         let log = match OpenOptions::new()
             .create(true)

@@ -1981,6 +1981,15 @@ impl Dispatch<xdg_surface::XdgSurface, ()> for State {
                     state.target_height = height;
                     state.settle_since = Some(Instant::now());
                 }
+            } else if state.target_width == 0 || state.target_height == 0 {
+                // The compositor's initial configure leaves the size to the
+                // client. Attach an initial buffer at the reference size so
+                // the compositor can place and size the window; it then sends
+                // the settled geometry, which we publish before Android's UI
+                // comes up instead of forcing a display hotplug later.
+                state.target_width = REFERENCE_WIDTH as u32;
+                state.target_height = REFERENCE_HEIGHT as u32;
+                state.settle_since = Some(Instant::now());
             }
             let (width, height) = (state.target_width, state.target_height);
             if width > 0 && height > 0 {

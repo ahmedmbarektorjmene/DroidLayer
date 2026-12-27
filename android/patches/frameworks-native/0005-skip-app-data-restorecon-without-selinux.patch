@@ -1,0 +1,21 @@
+diff --git a/cmds/installd/InstalldNativeService.cpp b/cmds/installd/InstalldNativeService.cpp
+index d9479f1..59ed678 100644
+--- a/cmds/installd/InstalldNativeService.cpp
++++ b/cmds/installd/InstalldNativeService.cpp
+@@ -63,5 +63,6 @@
+ #include <private/android_filesystem_config.h>
+ #include <private/android_projectid_config.h>
+ #include <selinux/android.h>
++#include <selinux/selinux.h>
+ #include <system/thread_defs.h>
+ #include <utils/Trace.h>
+@@ -506,6 +507,9 @@ static std::string lgetfilecon(const std::string& path) {
+ static int restorecon_app_data_lazy(const std::string& path, const std::string& seInfo, uid_t uid,
+         bool existing) {
+     ScopedTrace tracer("restorecon-lazy");
++    if (is_selinux_enabled() <= 0) {
++        return 0;
++    }
+     if (!existing) {
+         ScopedTrace tracer("new-path");
+         if (selinux_android_restorecon_pkgdir(path.c_str(), seInfo.c_str(), uid,

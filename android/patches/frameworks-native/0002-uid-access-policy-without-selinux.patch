@@ -11,7 +11,7 @@ index 6e2abf6..ecb4d8d 100644
  #include <log/log_safetynet.h>
  #include <selinux/android.h>
  #include <selinux/avc.h>
-@@ -90,8 +92,30 @@ std::string Access::CallingContext::toDebugString() const {
+@@ -90,8 +92,35 @@ std::string Access::CallingContext::toDebugString() const {
      return ss.str();
  }
  
