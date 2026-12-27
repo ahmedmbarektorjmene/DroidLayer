@@ -9,7 +9,7 @@ shutdown_grace_ms = 3000
 
 [session]
 binderfs = true
-boot_properties = { "ro.init.mnt_ns.count" = "1", "ro.hardware.vulkan" = "droidlinux", "ro.hardware.egl" = "angle", "debug.sf.nobootanimation" = "1", "sys.use_memfd" = "true", "bpf.progs_loaded" = "1", "persist.zygote.app_data_isolation" = "false", "ro.gsid.image_running" = "1", "ro.frp.pst" = "/data/gsi_persistent_data" }
+boot_properties = { "ro.init.mnt_ns.count" = "1", "ro.hardware.vulkan" = "droidlinux", "ro.hardware.egl" = "angle", "debug.sf.nobootanimation" = "1", "debug.renderengine.graphite" = "false", "debug.renderengine.backend" = "skiavkthreaded", "sys.use_memfd" = "true", "bpf.progs_loaded" = "1", "persist.zygote.app_data_isolation" = "false", "ro.gsid.image_running" = "1", "ro.frp.pst" = "/data/gsi_persistent_data" }
 
 [graphics]
 enabled = true
@@ -65,6 +65,13 @@ env = { ASEC_MOUNTPOINT = "/mnt/asec" }
 id = "lights"
 program = "/vendor/bin/hw/android.hardware.lights-service.example"
 profile = "system"
+
+[[tasks]]
+id = "usb_hal"
+program = "/vendor/bin/hw/android.hardware.usb-service.example"
+profile = "system"
+uid = 1000
+gid = 1000
 
 [[tasks]]
 id = "lmkd"

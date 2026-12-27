@@ -18,13 +18,18 @@ index 6e2abf6..ecb4d8d 100644
 +// UID policy used only when the host kernel has no SELinux LSM or labels.
 +// Caller identity is attested by the kernel binder driver (sender_euid via
 +// IPCThreadState::getCallingUid), not by any client-supplied value.
-+// - Service registration ("add") and enumeration ("list") are restricted to
-+//   the session service UIDs (root inside the session user namespace and
-+//   AID_SYSTEM).
++// - Service registration ("add") is restricted to root inside the session
++//   user namespace and system UIDs (AID_SYSTEM through the system app range
++//   below AID_APP_START, which includes system services such as com.android.se
++//   and com.android.phone that register framework services).
++// - Service enumeration ("list") is restricted to root and AID_SYSTEM.
 +// - Service lookup ("find") is allowed for all UIDs because app processes need
 +//   to resolve framework services (for example SurfaceFlinger via libgui).
 +static bool uidAllowedForServiceManager(uid_t uid, const char* perm) {
 +    if (uid == 0 || uid == AID_SYSTEM) {
++        return true;
++    }
++    if (strcmp(perm, "add") == 0 && uid >= AID_SYSTEM && uid < AID_APP_START) {
 +        return true;
 +    }
 +    return strcmp(perm, "find") == 0;

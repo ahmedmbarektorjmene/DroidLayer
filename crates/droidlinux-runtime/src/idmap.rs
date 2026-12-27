@@ -50,6 +50,26 @@ pub fn parse_subid_file(path: &Path, name: &str, uid: u32) -> Result<(u32, u32),
     ))
 }
 
+/// Android ID ranges that the session user namespace must map.
+///
+/// Real app processes are assigned supplementary shared-application GIDs in
+/// 50000-59999 in addition to their primary UID, and isolated processes
+/// (WebView renderers, isolated services) drop to UIDs/GIDs in 90000-99999.
+/// A map that only covers 1-29999 makes zygote fail when applying an app's
+/// credentials and every app aborts at startup.
+///
+/// The ranges are sorted by inside ID; the last range is sized so the default
+/// 65535 subordinate IDs fit the full /etc/subuid allocation while covering
+/// system/app/SDK-sandbox/PCC (1-39999), shared app GIDs (50000-59999),
+/// the low PCC cache GIDs available within the budget, and isolated processes
+/// (90000-99999).
+const ANDROID_ID_RANGES: &[(u32, u32)] = &[
+    (1, 39_999),
+    (50_000, 10_000),
+    (60_000, 5_536),
+    (90_000, 10_000),
+];
+
 /// Compose the session ID maps from the host user's subordinate ID ranges and
 /// optional overrides. Kept pure so range validation can be unit tested.
 #[allow(clippy::too_many_arguments)]
@@ -65,57 +85,64 @@ pub fn compose_maps(
     let uid_base = session.subuid_base.unwrap_or(subuid_base);
     let gid_base = session.subgid_base.unwrap_or(subgid_base);
     let default_count = subuid_count.min(subgid_count);
-    let mut count = session.id_count.unwrap_or(default_count);
-    if count == 0 {
+    let requested_count = session.id_count.unwrap_or(default_count);
+    if requested_count == 0 {
         return Err("subordinate ID count is zero".into());
     }
-    count = count.min(65_535);
+    let budget = requested_count.min(65_535);
+    let mut uid_map = vec![IdMapEntry {
+        inside: 0,
+        outside: host_uid,
+        count: 1,
+    }];
+    let mut gid_map = vec![IdMapEntry {
+        inside: 0,
+        outside: host_gid,
+        count: 1,
+    }];
+    let mut used = 0u32;
+    for &(inside, full_count) in ANDROID_ID_RANGES {
+        let remaining = budget - used;
+        if remaining == 0 {
+            break;
+        }
+        let count = full_count.min(remaining);
+        uid_map.push(IdMapEntry {
+            inside,
+            outside: uid_base + used,
+            count,
+        });
+        gid_map.push(IdMapEntry {
+            inside,
+            outside: gid_base + used,
+            count,
+        });
+        used += count;
+    }
+    let total_count = used;
+
     let uid_end = uid_base
-        .checked_add(count)
+        .checked_add(total_count)
         .ok_or_else(|| "uid range overflows u32".to_string())?;
     let subuid_end = subuid_base
         .checked_add(subuid_count)
         .ok_or_else(|| "host subuid range overflows u32".to_string())?;
     if uid_base < subuid_base || uid_end > subuid_end {
         return Err(format!(
-            "session.subuid_base {uid_base} count {count} outside /etc/subuid range {subuid_base}:{subuid_count}"
+            "session.subuid_base {uid_base} count {total_count} outside /etc/subuid range {subuid_base}:{subuid_count}"
         ));
     }
     let gid_end = gid_base
-        .checked_add(count)
+        .checked_add(total_count)
         .ok_or_else(|| "gid range overflows u32".to_string())?;
     let subgid_end = subgid_base
         .checked_add(subgid_count)
         .ok_or_else(|| "host subgid range overflows u32".to_string())?;
     if gid_base < subgid_base || gid_end > subgid_end {
         return Err(format!(
-            "session.subgid_base {gid_base} count {count} outside /etc/subgid range {subgid_base}:{subgid_count}"
+            "session.subgid_base {gid_base} count {total_count} outside /etc/subgid range {subgid_base}:{subgid_count}"
         ));
     }
-    let uid_map = vec![
-        IdMapEntry {
-            inside: 0,
-            outside: host_uid,
-            count: 1,
-        },
-        IdMapEntry {
-            inside: 1,
-            outside: uid_base,
-            count,
-        },
-    ];
-    let gid_map = vec![
-        IdMapEntry {
-            inside: 0,
-            outside: host_gid,
-            count: 1,
-        },
-        IdMapEntry {
-            inside: 1,
-            outside: gid_base,
-            count,
-        },
-    ];
     Ok((uid_map, gid_map))
 }
 
@@ -273,13 +300,39 @@ mod tests {
     }
 
     #[test]
-    fn composes_default_maps_with_65535_subids() {
+    fn composes_default_maps_with_android_ranges() {
         let session = SessionConfig::default();
         let (u, g) = compose_maps(1000, 1000, 100000, 65536, 200000, 65536, &session).unwrap();
-        assert_eq!(u.len(), 2);
+        assert_eq!(u.len(), 5);
         assert_eq!((u[0].inside, u[0].outside, u[0].count), (0, 1000, 1));
-        assert_eq!((u[1].inside, u[1].outside, u[1].count), (1, 100000, 65535));
-        assert_eq!((g[1].inside, g[1].outside, g[1].count), (1, 200000, 65535));
+        assert_eq!((u[1].inside, u[1].outside, u[1].count), (1, 100000, 39_999));
+        assert_eq!(
+            (u[2].inside, u[2].outside, u[2].count),
+            (50_000, 139_999, 10_000)
+        );
+        assert_eq!(
+            (u[3].inside, u[3].outside, u[3].count),
+            (60_000, 149_999, 5_536)
+        );
+        assert_eq!(
+            (u[4].inside, u[4].outside, u[4].count),
+            (90_000, 155_535, 10_000)
+        );
+        assert_eq!(g.len(), 5);
+        assert_eq!((g[0].inside, g[0].outside, g[0].count), (0, 1000, 1));
+        assert_eq!((g[1].inside, g[1].outside, g[1].count), (1, 200000, 39_999));
+        assert_eq!(
+            (g[2].inside, g[2].outside, g[2].count),
+            (50_000, 239_999, 10_000)
+        );
+        assert_eq!(
+            (g[3].inside, g[3].outside, g[3].count),
+            (60_000, 249_999, 5_536)
+        );
+        assert_eq!(
+            (g[4].inside, g[4].outside, g[4].count),
+            (90_000, 255_535, 10_000)
+        );
     }
 
     #[test]
@@ -292,6 +345,7 @@ mod tests {
             ..SessionConfig::default()
         };
         let (u, _) = compose_maps(1000, 1000, 100000, 65536, 200000, 65536, &session).unwrap();
+        assert_eq!(u.len(), 2);
         assert_eq!((u[1].outside, u[1].count), (120000, 2000));
 
         let bad = SessionConfig {

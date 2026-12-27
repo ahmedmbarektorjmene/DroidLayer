@@ -260,10 +260,11 @@ def patch_local_net_listener(dex: bytes) -> bytes:
         raise SystemExit(
             "patch-guest-network: unexpected DEX header in service-connectivity.jar"
         )
-    checksum = zlib.adler32(result[12:]) & 0xFFFFFFFF
     signature = hashlib.sha1(result[32:]).digest()
-    header = result[:8] + struct.pack("<I", checksum) + signature
-    return header + result[32:]
+    updated = result[:12] + signature + result[32:]
+    checksum = zlib.adler32(updated[12:]) & 0xFFFFFFFF
+    header = updated[:8] + struct.pack("<I", checksum)
+    return header + updated[12:]
 
 with zipfile.ZipFile(jar_path) as source:
     infos = source.infolist()
@@ -285,6 +286,157 @@ if patched_dex != original_dex:
     os.replace(tmp, jar_path)
     print(
         "patch-guest-network: disabled BPF LocalNetEventListener.start in "
+        + jar_rel
+    )
+PY
+
+# Without BPF, the framework firewall/data-saver maps have no entries. Some
+# BpfNetMapsUtils methods dereference the missing values and crash the network
+# stack process during validated-state polling. Make those read-only fallbacks
+# report "not blocked" and "data saver disabled" instead of throwing NPEs.
+python3 - "$BUNDLE" <<'PY'
+import hashlib
+import os
+import stat
+import struct
+import sys
+import zipfile
+import zlib
+from pathlib import Path
+
+out = Path(sys.argv[1])
+jar_rel = "apex/com.android.tethering/javalib/framework-connectivity.jar"
+jar_path = out / jar_rel
+if not jar_path.is_file():
+    raise SystemExit(f"patch-guest-network: missing {jar_rel} in {out}")
+
+TARGET_TYPE = (
+    "Landroid/net/connectivity/android/net/BpfNetMapsUtils;"
+)
+# method name -> (original instruction count, original head bytes)
+TARGET_METHODS = {
+    "getUidNetworkingBlockedReasons": (
+        207,
+        bytes.fromhex("160000007701ef2310000a0213031027"),
+    ),
+    "getDataSaverEnabled": (
+        53,
+        bytes.fromhex("12101a019c277110060b010062011d05"),
+    ),
+}
+
+def patch_bpf_utils(dex: bytes) -> bytes:
+    def u32(off):
+        return struct.unpack_from("<I", dex, off)[0]
+
+    def uleb(off):
+        value = 0
+        shift = 0
+        while True:
+            byte = dex[off]
+            off += 1
+            value |= (byte & 0x7F) << shift
+            if not (byte & 0x80):
+                return value, off
+            shift += 7
+
+    string_ids_off = u32(0x3C)
+    type_ids_off = u32(0x44)
+    method_ids_off = u32(0x5C)
+    class_defs_size = u32(0x60)
+    class_defs_off = u32(0x64)
+
+    def string(idx):
+        off = u32(string_ids_off + idx * 4)
+        _, off = uleb(off)
+        end = dex.index(0, off)
+        return dex[off:end].decode("utf-8")
+
+    def type_name(idx):
+        return string(u32(type_ids_off + idx * 4))
+
+    code_items = {}
+    for i in range(class_defs_size):
+        off = class_defs_off + i * 32
+        if type_name(u32(off)) != TARGET_TYPE:
+            continue
+        pos = u32(off + 24)
+        static_fields, pos = uleb(pos)
+        instance_fields, pos = uleb(pos)
+        direct_methods, pos = uleb(pos)
+        virtual_methods, pos = uleb(pos)
+        for _ in range(static_fields + instance_fields):
+            _, pos = uleb(pos)
+            _, pos = uleb(pos)
+        for count in (direct_methods, virtual_methods):
+            method_idx = 0
+            for _ in range(count):
+                diff, pos = uleb(pos)
+                method_idx += diff
+                _, pos = uleb(pos)
+                candidate_code, pos = uleb(pos)
+                method_off = method_ids_off + method_idx * 8
+                name = string(u32(method_off + 4))
+                if name in TARGET_METHODS and candidate_code:
+                    code_items[name] = candidate_code
+        break
+
+    missing = set(TARGET_METHODS) - set(code_items)
+    if missing:
+        raise SystemExit(
+            "patch-guest-network: BpfNetMapsUtils methods not found: "
+            + ", ".join(sorted(missing))
+        )
+
+    result = bytearray(dex)
+    for name, (expected_insns, original_head) in TARGET_METHODS.items():
+        code_off = code_items[name]
+        insns_size = u32(code_off + 12)
+        insns_off = code_off + 16
+        current = bytearray(result[insns_off : insns_off + insns_size * 2])
+        # nop-padding followed by const/4 v0, 0; return v0
+        patched = bytearray(
+            b"\x00\x00" * (insns_size - 2) + b"\x12\x00\x0f\x00"
+        )
+        if current == patched:
+            continue
+        if insns_size != expected_insns or bytes(current[: len(original_head)]) != original_head:
+            raise SystemExit(
+                "patch-guest-network: unexpected BpfNetMapsUtils." + name
+                + " bytecode: " + bytes(current[:16]).hex()
+            )
+        result[insns_off : insns_off + insns_size * 2] = patched
+
+    if len(result) < 32 or bytes(result[:4]) != b"dex\n":
+        raise SystemExit(
+            "patch-guest-network: unexpected DEX header in framework-connectivity.jar"
+        )
+    signature = hashlib.sha1(bytes(result[32:])).digest()
+    updated = bytes(result[:12]) + signature + bytes(result[32:])
+    checksum = zlib.adler32(updated[12:]) & 0xFFFFFFFF
+    header = updated[:8] + struct.pack("<I", checksum)
+    return header + updated[12:]
+
+with zipfile.ZipFile(jar_path) as source:
+    infos = source.infolist()
+    entries = {info.filename: source.read(info.filename) for info in infos}
+if "classes.dex" not in entries:
+    raise SystemExit(
+        f"patch-guest-network: classes.dex missing from {jar_rel}"
+    )
+original_dex = entries["classes.dex"]
+patched_dex = patch_bpf_utils(original_dex)
+if patched_dex != original_dex:
+    mode = stat.S_IMODE(jar_path.stat().st_mode)
+    tmp = jar_path.with_name(f".{jar_path.name}.network.tmp")
+    entries["classes.dex"] = patched_dex
+    with zipfile.ZipFile(tmp, "w") as target:
+        for info in infos:
+            target.writestr(info, entries[info.filename])
+    tmp.chmod(mode)
+    os.replace(tmp, jar_path)
+    print(
+        "patch-guest-network: disabled BPF firewall fallbacks in "
         + jar_rel
     )
 PY

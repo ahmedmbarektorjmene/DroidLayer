@@ -121,6 +121,14 @@ by it.
   ConnectivityService registers network 101 (ETHERNET), NetworkMonitor validates
   `connectivitycheck.gstatic.com` and `www.google.com`, and DNS queries use the
   host resolver through the host interface.
+- **Googlebook guest identity:** `scripts/install.sh` runs
+  `scripts/patch-guest-googlebook.sh` on the staged bundle so Android reports an
+  x86_64 Googlebook Acer 14 (`google/googlebook_acer_14/googlebook_acer_14`,
+  `user/release-keys`, desktop characteristics) instead of the AOSP emulator
+  image. The patch removes emulator-only build properties, `ro.kernel.qemu`,
+  goldfish/ranchu SoC props, test-keys/userdebug identifiers and emulator RROs,
+  and declares the PC features (`android.hardware.type.pc`, `com.google.desktop.gms`,
+  Ethernet, USB host, freeform windows) for the Googlebook desktop experience. The rewrite is deterministic and idempotent.
 - **Optional Google Apps:** `droidlinux init --gapps` (with
   `--gapps-archive PATH` or `LITEGAPPS_ARCHIVE`) verifies the pinned LiteGapps
   x86_64 Android 17 archive, its SHA-256, and the original APK signer

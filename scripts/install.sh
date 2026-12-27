@@ -62,10 +62,11 @@ Environment:
   APKSIGNER                Android SDK apksigner executable.
   DROIDLINUX_DATA_DIR      Directory containing the GApps supplementary overlay.
 
-The installer applies the deterministic host-network compatibility patches
-from scripts/patch-guest-network.sh to the staged bundle after merging any
-compiled development overlay. It does not prepare Android payloads, compile
-AOSP components, or run tests. Those are development/build tasks.
+The installer applies the deterministic Googlebook guest identity and
+host-network compatibility patches (scripts/patch-guest-googlebook.sh and
+scripts/patch-guest-network.sh) to the staged bundle after merging any compiled
+development overlay. It does not prepare Android payloads, compile AOSP
+components, or run tests. Those are development/build tasks.
 EOF
 }
 
@@ -296,7 +297,24 @@ for root, dirs, files in os.walk(source, followlinks=False):
 PY
 fi
 
+# The guest preload libraries were historically built as libandlink_*.
+# The runtime config now loads the canonical libdroidlinux_* names, so
+# materialize those names when only the legacy build artifacts are present.
+for preload in apex_mounts keystore_sid selinux; do
+    legacy="$STAGE/system/lib64/libandlink_${preload}_preload.so"
+    canonical="$STAGE/system/lib64/libdroidlinux_${preload}_preload.so"
+    if [[ ! -e "$canonical" && -f "$legacy" ]]; then
+        cp -a -- "$legacy" "$canonical"
+    fi
+done
 
+# Present the guest as an x86_64 Googlebook laptop instead of the AOSP x86_64
+# emulator image. This rewrites only the staged copy and is idempotent.
+GOOGLEBOOK_PATCH="$REPO_ROOT/scripts/patch-guest-googlebook.sh"
+[[ -f "$GOOGLEBOOK_PATCH" ]] || die "missing scripts/patch-guest-googlebook.sh"
+log "applying Googlebook guest identity"
+"$GOOGLEBOOK_PATCH" "$STAGE" ||
+    die "failed to apply Googlebook guest identity in staged bundle"
 
 # Apply the deterministic host-network compatibility patches. This is
 # idempotent: bundles that already carry the patched bytes are accepted

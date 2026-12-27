@@ -12,6 +12,7 @@ public final class NetworkCapabilities {
     public static final int NET_CAPABILITY_NOT_VPN = 15;
     public static final int NET_CAPABILITY_VALIDATED = 16;
     public static final int NET_CAPABILITY_NOT_ROAMING = 18;
+    public static final int NET_CAPABILITY_NOT_VCN_MANAGED = 28;
 
     public static final class Builder {
         public Builder() {}
