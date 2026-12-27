@@ -113,8 +113,8 @@ profile = "system"
 
 [[tasks]]
 id = "keystore2"
-program = "/system/bin/sh"
-args = ["-c", "sleep 1; exec /system/bin/keystore2 /data/misc/keystore"]
+program = "/system/bin/keystore2"
+args = ["/data/misc/keystore"]
 profile = "system"
 env = { LD_PRELOAD = "/system/lib64/libdroidlinux_keystore_sid_preload.so" }
 property_permissions = ["keystore.*"]
@@ -209,8 +209,7 @@ env = { ANDLINK_GRAPHICS_TRACE = "1" }
 
 [[tasks]]
 id = "surfaceflinger"
-program = "/system/bin/sh"
-args = ["-c", "sleep 2; exec /system/bin/surfaceflinger"]
+program = "/system/bin/surfaceflinger"
 profile = "system"
 property_permissions = ["service.sf.*", "service.surfaceflinger.*", "service.bootanim.*"]
 
