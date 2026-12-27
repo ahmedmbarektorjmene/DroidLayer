@@ -139,6 +139,15 @@ by it.
   goldfish/ranchu SoC props, test-keys/userdebug identifiers and emulator RROs,
   and declares the PC features (`android.hardware.type.pc`, `com.google.desktop.gms`,
   Ethernet, USB host, freeform windows) for the Googlebook desktop experience. The rewrite is deterministic and idempotent.
+- **Desktop-only bundle pruning:** `scripts/install.sh` invokes
+  `scripts/patch-guest-desktop.sh` to remove handheld-only components from the
+  staged bundle: Launcher3, QuickSearchBox, Calendar and provider, Contacts and
+  providers, Dialer, Camera and webcam/extension helpers, Gallery and photo
+  dream, Messaging and MMS, DeskClock, Music/PhotoTable/BasicDreams, the AOSP
+  soft keyboard, carrier/SIM/IMS/cell-broadcast/telephony apps and the
+  emulator-only MultiDisplayProvider. Genuine Android framework jars, WebView,
+  providers used by apps, and GApps stay intact. The patch is deterministic and
+  idempotent.
 - **Optional Google Apps:** `droidlinux init --gapps` (with
   `--gapps-archive PATH` or `LITEGAPPS_ARCHIVE`) verifies the pinned LiteGapps
   x86_64 Android 17 archive, its SHA-256, and the original APK signer

@@ -63,9 +63,9 @@ Environment:
   DROIDLINUX_DATA_DIR      Directory containing the GApps supplementary overlay.
 
 The installer applies the deterministic Googlebook guest identity and
-host-network compatibility patches (scripts/patch-guest-googlebook.sh and
-scripts/patch-guest-network.sh) to the staged bundle after merging any compiled
-development overlay. It does not prepare Android payloads, compile AOSP
+host-network compatibility patches (scripts/patch-guest-googlebook.sh,
+scripts/patch-guest-desktop.sh and scripts/patch-guest-network.sh) to the staged
+bundle after merging any compiled development overlay. It does not prepare Android payloads, compile AOSP
 components, or run tests. Those are development/build tasks.
 EOF
 }
@@ -315,6 +315,14 @@ GOOGLEBOOK_PATCH="$REPO_ROOT/scripts/patch-guest-googlebook.sh"
 log "applying Googlebook guest identity"
 "$GOOGLEBOOK_PATCH" "$STAGE" ||
     die "failed to apply Googlebook guest identity in staged bundle"
+
+# Remove handheld-only launcher, phone/SIM, contacts, calendar, camera,
+# gallery, messaging, clock, search and media apps from the staged bundle.
+DESKTOP_PATCH="$REPO_ROOT/scripts/patch-guest-desktop.sh"
+[[ -f "$DESKTOP_PATCH" ]] || die "missing scripts/patch-guest-desktop.sh"
+log "pruning handheld applications from guest bundle"
+"$DESKTOP_PATCH" "$STAGE" ||
+    die "failed to prune handheld applications in staged bundle"
 
 # Apply the deterministic host-network compatibility patches. This is
 # idempotent: bundles that already carry the patched bytes are accepted
