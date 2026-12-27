@@ -416,6 +416,17 @@ def cmd_shutdown(args: argparse.Namespace) -> int:
     return 0 if remaining == 0 else 1
 
 
+def find_presenter_pids(package: str | None = None) -> list[int]:
+    pids: list[int] = []
+    for p in all_procs().values():
+        if "droidlinux-presenter" not in p.cmdline:
+            continue
+        if package is not None and f"droidlinux-{package}" not in p.cmdline:
+            continue
+        pids.append(p.pid)
+    return sorted(pids)
+
+
 def cmd_cold_start(args: argparse.Namespace) -> int:
     config = Path(args.config).expanduser()
     cfg = load_config(config)
@@ -428,6 +439,7 @@ def cmd_cold_start(args: argparse.Namespace) -> int:
     if not daemon.exists():
         print(f"daemon binary not found: {daemon}", file=sys.stderr)
         return 2
+    cli = Path(args.cli).expanduser()
     log_path = Path(args.log).expanduser() if args.log else None
     if log_path:
         log_path.parent.mkdir(parents=True, exist_ok=True)
@@ -448,8 +460,13 @@ def cmd_cold_start(args: argparse.Namespace) -> int:
         "socket_ready": None,
         "session_state_running": None,
         "boot_completed": None,
+        "presenter_ready": None,
+        "launch_cli_complete": None,
     }
-    snapshots: dict[str, int] = {}
+    launch_proc: subprocess.Popen[str] | None = None
+    launch_output = ""
+    launch_rc: int | None = None
+    last_boot_probe = -1.0
     deadline = time.monotonic() + args.timeout
     try:
         while time.monotonic() < deadline:
@@ -462,16 +479,69 @@ def cmd_cold_start(args: argparse.Namespace) -> int:
                 milestones["state_visible"] = now
             if milestones["socket_ready"] is None and control_socket_ready(paths):
                 milestones["socket_ready"] = now
-            if milestones["socket_ready"] is not None and milestones["session_state_running"] is None:
-                if state.get("session", {}).get("state") == "running":
+            if args.launch:
+                if milestones["socket_ready"] is not None and launch_proc is None:
+                    launch_proc = subprocess.Popen(
+                        [str(cli), "--config", str(config), "launch", args.launch],
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.STDOUT,
+                        text=True,
+                    )
+                if launch_proc is not None:
+                    if (
+                        milestones["session_state_running"] is None
+                        and state.get("session", {}).get("state") == "running"
+                    ):
+                        milestones["session_state_running"] = now
+                    if (
+                        milestones["presenter_ready"] is None
+                        and find_presenter_pids(args.launch)
+                    ):
+                        milestones["presenter_ready"] = now
+                    if (
+                        milestones["session_state_running"] is not None
+                        and milestones["boot_completed"] is None
+                        and now - last_boot_probe >= 0.2
+                    ):
+                        last_boot_probe = now
+                        if guest_boot_completed(daemon_processes(proc.pid)):
+                            milestones["boot_completed"] = now
+                    if launch_proc.poll() is not None:
+                        launch_output = launch_proc.stdout.read() if launch_proc.stdout else ""
+                        launch_rc = launch_proc.returncode
+                        milestones["launch_cli_complete"] = now
+                        if milestones["presenter_ready"] is not None or launch_rc != 0:
+                            break
+                else:
+                    time.sleep(0.02)
+                    continue
+            else:
+                if (
+                    milestones["socket_ready"] is not None
+                    and milestones["session_state_running"] is None
+                    and state.get("session", {}).get("state") == "running"
+                ):
                     milestones["session_state_running"] = now
-            if milestones["session_state_running"] is not None and milestones["boot_completed"] is None:
-                procs = daemon_processes(proc.pid)
-                if guest_boot_completed(procs):
-                    milestones["boot_completed"] = now
-                    break
-            time.sleep(0.1)
-        if milestones["boot_completed"] is None:
+                if (
+                    milestones["session_state_running"] is not None
+                    and milestones["boot_completed"] is None
+                ):
+                    if guest_boot_completed(daemon_processes(proc.pid)):
+                        milestones["boot_completed"] = now
+                        break
+            time.sleep(0.05)
+        if launch_proc is not None and launch_proc.poll() is None:
+            launch_proc.kill()
+            launch_proc.wait()
+        if args.launch:
+            if launch_rc != 0 or milestones["presenter_ready"] is None:
+                print(
+                    "timed out waiting for presenter after launch "
+                    f"(rc={launch_rc}, presenter={milestones['presenter_ready']})",
+                    file=sys.stderr,
+                )
+                return 1
+        elif milestones["boot_completed"] is None:
             print("timed out waiting for sys.boot_completed", file=sys.stderr)
             return 1
         # Allow the first-frame/system settling interval, then snapshot.
@@ -480,6 +550,9 @@ def cmd_cold_start(args: argparse.Namespace) -> int:
         report = {
             "config": str(config),
             "daemon_pid": proc.pid,
+            "launch_package": args.launch,
+            "launch_returncode": launch_rc,
+            "launch_output": launch_output,
             "milestones_s": milestones,
             "settle_s": args.settle,
             "snapshot": snap,
@@ -487,12 +560,25 @@ def cmd_cold_start(args: argparse.Namespace) -> int:
         if args.json:
             Path(args.json).write_text(json.dumps(report, indent=2) + "\n")
         print(f"spawn={milestones['spawn']:.3f}s")
-        for key in ("state_visible", "socket_ready", "session_state_running", "boot_completed"):
+        keys = [
+            "state_visible",
+            "socket_ready",
+            "session_state_running",
+            "boot_completed",
+        ]
+        if args.launch:
+            keys.extend(["presenter_ready", "launch_cli_complete"])
+        for key in keys:
             val = milestones[key]
             print(f"{key}={val:.3f}s" if val is not None else f"{key}=timeout")
+        if launch_output:
+            print(launch_output.strip())
         print_snapshot(snap)
-        return 0
+        return 0 if not args.launch or launch_rc == 0 else 1
     finally:
+        if launch_proc is not None and launch_proc.poll() is None:
+            launch_proc.kill()
+            launch_proc.wait()
         log_f.close()
 
 
@@ -514,10 +600,7 @@ def cmd_launch(args: argparse.Namespace) -> int:
     presenter_at = None
     deadline = time.monotonic() + args.presenter_timeout
     while time.monotonic() < deadline:
-        if any(
-            "droidlinux-presenter" in p.cmdline and f"droidlinux-{args.package}" in p.cmdline
-            for p in all_procs().values()
-        ):
+        if find_presenter_pids(args.package):
             presenter_at = time.monotonic() - t0
             break
         time.sleep(0.02)
@@ -534,12 +617,63 @@ def cmd_launch(args: argparse.Namespace) -> int:
     }
     if args.json:
         Path(args.json).write_text(json.dumps(report, indent=2) + "\n")
-    print(f"package={args.package} rc={res.returncode} cli={cli_elapsed:.3f}s "
-          f"presenter={presenter_at:.3f}s" if presenter_at is not None else
-          f"package={args.package} rc={res.returncode} cli={cli_elapsed:.3f}s presenter=timeout")
+    presenter_text = f"{presenter_at:.3f}s" if presenter_at is not None else "timeout"
+    print(
+        f"package={args.package} rc={res.returncode} cli={cli_elapsed:.3f}s "
+        f"presenter={presenter_text}"
+    )
     print(res.stdout.strip())
     print(f"processes before={before['total']['count']} after={after['total']['count']}")
     return 0 if res.returncode == 0 else res.returncode
+
+
+def cmd_idle_stop(args: argparse.Namespace) -> int:
+    config = Path(args.config).expanduser()
+    cfg = load_config(config)
+    paths = resolve_paths(config, cfg)
+    pid = daemon_pid_from_state(paths)
+    if pid is None:
+        print("daemon not running", file=sys.stderr)
+        return 2
+    procs = descendants(all_procs(), pid)
+    presenter_pids = [
+        p.pid for p in procs if "droidlinux-presenter" in p.cmdline
+    ]
+    if not presenter_pids:
+        print("no presenter window is open", file=sys.stderr)
+        return 2
+    t0 = time.monotonic()
+    for presenter_pid in presenter_pids:
+        os.kill(presenter_pid, signal.SIGTERM)
+    deadline = time.monotonic() + args.timeout
+    elapsed: float | None = None
+    while time.monotonic() < deadline:
+        state = read_state(paths)
+        current = descendants(all_procs(), pid)
+        if state.get("session", {}).get("state") == "idle" and len(current) == 1:
+            elapsed = time.monotonic() - t0
+            break
+        time.sleep(0.05)
+    snap = snapshot_dict(paths, config)
+    report = {
+        "config": str(config),
+        "daemon_pid": pid,
+        "presenter_pids": presenter_pids,
+        "idle_stop_elapsed_s": round(elapsed, 3) if elapsed is not None else None,
+        "snapshot": snap,
+    }
+    if args.json:
+        Path(args.json).write_text(json.dumps(report, indent=2) + "\n")
+    if elapsed is None:
+        print("timed out waiting for daemon idle state", file=sys.stderr)
+        print_snapshot(snap)
+        return 1
+    print(
+        f"idle stop complete in {elapsed:.3f}s; remaining processes="
+        f"{snap['total']['count']} pss={snap['total']['pss_mb']}MB"
+    )
+    print_snapshot(snap)
+    return 0 if snap["total"]["count"] == 1 else 1
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -558,9 +692,17 @@ def build_parser() -> argparse.ArgumentParser:
     pd.add_argument("--timeout", type=float, default=20.0)
     pd.set_defaults(func=cmd_shutdown)
 
-    pc = sub.add_parser("cold-start", help="start droidlinuxd and time session milestones")
+    pc = sub.add_parser(
+        "cold-start", help="start droidlinuxd and time session/launch milestones"
+    )
     pc.add_argument("--config", default=argparse.SUPPRESS)
     pc.add_argument("--daemon", default="target/debug/droidlinuxd")
+    pc.add_argument("--cli", default="target/debug/droidlinux")
+    pc.add_argument(
+        "--launch",
+        metavar="PACKAGE",
+        help="trigger an on-demand session by launching this package",
+    )
     pc.add_argument("--log")
     pc.add_argument("--json")
     pc.add_argument("--timeout", type=float, default=120.0)
@@ -576,6 +718,14 @@ def build_parser() -> argparse.ArgumentParser:
     pl.add_argument("--presenter-timeout", type=float, default=30.0)
     pl.add_argument("--settle", type=float, default=1.0)
     pl.set_defaults(func=cmd_launch)
+
+    pi = sub.add_parser(
+        "idle-stop", help="close the presenter and time automatic Android shutdown"
+    )
+    pi.add_argument("--config", default=argparse.SUPPRESS)
+    pi.add_argument("--json")
+    pi.add_argument("--timeout", type=float, default=30.0)
+    pi.set_defaults(func=cmd_idle_stop)
     return p
 
 

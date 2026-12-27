@@ -12,6 +12,16 @@ by it.
   shared session user/mount/PID namespace, binderfs, multi-UID app tasks,
   Landlock, baseline seccomp, persistent `/data`, control socket, restart
   policy, single-instance lock and graceful shutdown.
+- **Demand-driven Android lifecycle:** `droidlinuxd` starts with only its
+  host process and control socket when `[daemon] android_on_demand = true`
+  (the default), so Linux boot/idle uses no Android or GPU-daemon memory. The
+  first `launch`, `install`, `uninstall` or `applications` request starts the
+  GPU daemons and Android session on demand; when the last app presenter closes
+  and `idle_shutdown_ms` (default 10000 ms) elapses with no operations running,
+  `droidlinuxd` gracefully stops the session and GPU daemons and returns to
+  `session: state=idle`, preserving persistent `/data` and installed apps for
+  the next launch. Set `android_on_demand = false` to opt into the previous
+  eager-start behavior where the Android session keeps running continuously.
 - **Android properties/ServiceManager:** genuine property service (Rust,
   `/dev/__properties__`, property_info, task ACLs), genuine AOSP 17
   servicemanager and hwservicemanager (pinned forks/patches under `android/`)

@@ -36,12 +36,22 @@ struct PathsFile {
 #[serde(default, deny_unknown_fields)]
 pub struct DaemonConfig {
     pub shutdown_grace_ms: u64,
+    /// Start the Android session and GPU daemons only when a control request
+    /// needs them instead of at daemon startup. When true, the session is also
+    /// stopped after the last app window closes and `idle_shutdown_ms` elapses.
+    pub android_on_demand: bool,
+    /// Grace period with no presenter window and no running operation before
+    /// an on-demand Android session is stopped and its memory released.
+    /// Set to 0 to stop immediately; ignored when `android_on_demand` is false.
+    pub idle_shutdown_ms: u64,
 }
 
 impl Default for DaemonConfig {
     fn default() -> Self {
         Self {
             shutdown_grace_ms: 3000,
+            android_on_demand: true,
+            idle_shutdown_ms: 10_000,
         }
     }
 }
@@ -504,6 +514,14 @@ mod tests {
     }
 
     #[test]
+    fn daemon_lifecycle_defaults_are_demand_driven() {
+        let cfg = DaemonConfig::default();
+        assert!(cfg.android_on_demand);
+        assert_eq!(cfg.idle_shutdown_ms, 10_000);
+        assert_eq!(cfg.shutdown_grace_ms, 3000);
+    }
+
+    #[test]
     fn loads_relative_paths_and_validates_tasks() {
         let dir = tmp_dir("ok");
         let cfg_path = dir.join("config.toml");
@@ -520,6 +538,8 @@ run_dir = "run"
 
 [daemon]
 shutdown_grace_ms = 1200
+android_on_demand = false
+idle_shutdown_ms = 2500
 
 [session]
 binderfs = false
@@ -548,6 +568,8 @@ restart_backoff_ms = 200
         assert_eq!(cfg.run_dir, base.join("run"));
         assert!(!cfg.session.binderfs);
         assert_eq!(cfg.daemon.shutdown_grace_ms, 1200);
+        assert!(!cfg.daemon.android_on_demand);
+        assert_eq!(cfg.daemon.idle_shutdown_ms, 2500);
         assert_eq!(cfg.tasks.len(), 1);
         assert_eq!(cfg.tasks[0].uid, Some(10000));
         assert_eq!(cfg.tasks[0].restart, RestartPolicy::OnFailure);

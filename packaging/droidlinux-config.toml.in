@@ -6,6 +6,10 @@ bundle = @BUNDLE@
 
 [daemon]
 shutdown_grace_ms = 3000
+# Start Android only when a request needs it and release it when idle.
+android_on_demand = true
+# Time without an app window before the Android session is stopped.
+idle_shutdown_ms = 10000
 
 [session]
 binderfs = true

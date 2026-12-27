@@ -134,6 +134,10 @@ struct Daemon {
     started_at_ms: u128,
     session: Option<SessionHandle>,
     session_state: String,
+    session_desired: bool,
+    idle_deadline: Option<Instant>,
+    stopping_for_idle: bool,
+    idle_stop_deadline: Option<Instant>,
     last_landlock_abi: Option<i64>,
     session_restarts: u32,
     session_restart_at: Option<Instant>,
@@ -759,12 +763,8 @@ exit 0
             );
             self.session = None;
             self.stop_presenter("Android session exited");
-            self.session_state = if self.shutting_down {
-                "stopped".into()
-            } else {
-                "exited".into()
-            };
             if self.shutting_down {
+                self.session_state = "stopped".into();
                 for t in self.tasks.iter_mut() {
                     if matches!(
                         t.state.as_str(),
@@ -775,7 +775,11 @@ exit 0
                         t.state = "stopped".into();
                     }
                 }
+                self.write_state();
+            } else if self.stopping_for_idle || !self.session_desired {
+                self.finish_idle_shutdown("session helper exited");
             } else {
+                self.session_state = "exited".into();
                 for t in self.tasks.iter_mut() {
                     if matches!(t.state.as_str(), "running" | "starting" | "restarting") {
                         t.pid = None;
@@ -791,8 +795,8 @@ exit 0
                     }
                 }
                 self.schedule_session_restart();
+                self.write_state();
             }
-            self.write_state();
         }
     }
 
@@ -836,7 +840,24 @@ exit 0
         format!("{action}-{}-{}", std::process::id(), self.next_op_seq)
     }
 
-    fn wait_for_session_ready(&mut self, timeout: Duration) -> Result<(), String> {
+    fn reset_tasks_for_next_session(&mut self) {
+        for t in self.tasks.iter_mut() {
+            t.pid = None;
+            t.restart_at = None;
+            t.failure_streak = 0;
+            t.last_exit = None;
+            t.state = "pending".into();
+        }
+    }
+
+    /// Start the GPU daemons and Android session if they are not already
+    /// running, then wait until the sandbox is ready for control operations.
+    fn ensure_android_session(&mut self, timeout: Duration) -> Result<(), String> {
+        if self.shutting_down || STOP_REQUESTED.load(Ordering::Relaxed) {
+            return Err("daemon is shutting down".into());
+        }
+        self.session_desired = true;
+        self.idle_deadline = None;
         let deadline = Instant::now() + timeout;
         loop {
             if self.session.as_ref().map(|s| s.ready).unwrap_or(false) {
@@ -853,7 +874,112 @@ exit 0
             }
             self.drain_session_events();
             self.reap_session();
+            if self.session.is_none() && !self.stopping_for_idle {
+                let restart_due = match self.session_restart_at {
+                    Some(at) => Instant::now() >= at,
+                    None => true,
+                };
+                if restart_due {
+                    self.session_restart_at = None;
+                    self.session_backoff_ms = 500;
+                    self.ensure_gpu_daemon();
+                    self.refresh_host_network();
+                    self.start_session();
+                }
+            }
             std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn schedule_idle_shutdown(&mut self) {
+        if self.shutting_down || !self.cfg.daemon.android_on_demand {
+            return;
+        }
+        if self.session.is_none()
+            || self.presenter.is_some()
+            || !self.pending_ops.is_empty()
+            || self.stopping_for_idle
+        {
+            return;
+        }
+        self.session_desired = false;
+        if self.idle_deadline.is_none() {
+            let delay = self.cfg.daemon.idle_shutdown_ms;
+            if delay == 0 {
+                self.begin_idle_stop("no active app or operation");
+            } else {
+                self.idle_deadline = Some(Instant::now() + Duration::from_millis(delay));
+                self.log(
+                    "INFO",
+                    &format!("Android session idle; stopping in {delay} ms unless an app starts"),
+                );
+            }
+        }
+    }
+
+    fn begin_idle_stop(&mut self, reason: &str) {
+        if self.shutting_down || self.session.is_none() || self.stopping_for_idle {
+            return;
+        }
+        self.session_desired = false;
+        self.idle_deadline = None;
+        self.stopping_for_idle = true;
+        self.log("INFO", &format!("stopping Android session ({reason})"));
+        let grace = self.cfg.daemon.shutdown_grace_ms;
+        if let Some(session) = self.session.as_mut() {
+            if session.ready {
+                let cmd = SessionCommand::Shutdown { grace_ms: grace };
+                if let Err(e) = send_session_command(&mut session.stream, &cmd) {
+                    self.log("ERROR", &format!("send idle shutdown to session: {e}"));
+                }
+            }
+        }
+        self.session_state = "stopping".into();
+        self.idle_stop_deadline = Some(Instant::now() + Duration::from_millis(grace + 2500));
+        self.write_state();
+    }
+
+    fn finish_idle_shutdown(&mut self, reason: &str) {
+        self.stopping_for_idle = false;
+        self.idle_stop_deadline = None;
+        self.session_restart_at = None;
+        self.session_backoff_ms = 500;
+        self.reset_tasks_for_next_session();
+        self.stop_presenter("Android session stopped");
+        let restart_wanted = self.session_desired && !self.shutting_down;
+        if !restart_wanted {
+            self.stop_gpu_daemon(reason);
+        }
+        self.session_state = if restart_wanted {
+            "starting".into()
+        } else {
+            "idle".into()
+        };
+        self.log("INFO", &format!("Android session stopped ({reason})"));
+        self.write_state();
+    }
+
+    fn maybe_idle_shutdown(&mut self) {
+        if self.shutting_down || !self.cfg.daemon.android_on_demand {
+            return;
+        }
+        if let Some(deadline) = self.idle_deadline {
+            if Instant::now() >= deadline && self.presenter.is_none() && self.pending_ops.is_empty()
+            {
+                self.begin_idle_stop("idle timeout");
+            }
+        }
+        if self.stopping_for_idle && self.session.is_some() {
+            if let Some(dl) = self.idle_stop_deadline {
+                if Instant::now() >= dl {
+                    self.log(
+                        "WARN",
+                        "idle shutdown grace expired; forcing session termination",
+                    );
+                    self.force_kill_session();
+                    self.finish_idle_shutdown("idle shutdown grace expired");
+                }
+            }
         }
     }
 
@@ -1042,7 +1168,7 @@ exit 0
     }
 
     fn handle_install(&mut self, apk_path: &str) -> ControlResponse {
-        if let Err(e) = self.wait_for_session_ready(Duration::from_secs(15)) {
+        if let Err(e) = self.ensure_android_session(Duration::from_secs(60)) {
             return ControlResponse::error(format!("install: {e}"));
         }
         let resolved = match fs::canonicalize(apk_path) {
@@ -1180,7 +1306,7 @@ exec /system/bin/cmd package install -r --user 0 "$apk"
             Ok(c) => c,
             Err(e) => return ControlResponse::error(format!("launch: {e}")),
         };
-        if let Err(e) = self.wait_for_session_ready(Duration::from_secs(15)) {
+        if let Err(e) = self.ensure_android_session(Duration::from_secs(60)) {
             return ControlResponse::error(format!("launch: {e}"));
         }
         let id = self.allocate_op_id("launch");
@@ -1200,10 +1326,20 @@ while [ "$(/system/bin/getprop sys.boot_completed 2>/dev/null)" != "1" ]; do
   sleep 1
 done
 if [ "$component" = "-" ]; then
-  component=$(/system/bin/cmd package resolve-activity --brief --user 0 -c android.intent.category.LAUNCHER "$pkg" | tail -n 1)
-  if [ -z "$component" ] || [ "$component" = "No activity found" ]; then
-    echo "no launcher activity found for package $pkg"; exit 1
-  fi
+  # sys.boot_completed can become visible just before the package service
+  # has fully published launcher resolutions on a cold on-demand boot.
+  i=0
+  while :; do
+    component=$(/system/bin/cmd package resolve-activity --brief --user 0 -c android.intent.category.LAUNCHER "$pkg" 2>/dev/null | tail -n 1)
+    if [ -n "$component" ] && [ "$component" != "No activity found" ]; then
+      break
+    fi
+    i=$((i + 1))
+    if [ "$i" -ge 50 ]; then
+      echo "no launcher activity found for package $pkg"; exit 1
+    fi
+    sleep 0.2
+  done
 fi
 /system/bin/cmd settings put system screen_off_timeout 2147483647 >/dev/null 2>&1 || true
 /system/bin/cmd settings put global stay_on_while_plugged_in 7 >/dev/null 2>&1 || true
@@ -1272,7 +1408,7 @@ exec /system/bin/cmd activity start-activity -W -n "$component"
         if let Err(e) = Self::validate_package_name(package) {
             return ControlResponse::error(format!("uninstall: {e}"));
         }
-        if let Err(e) = self.wait_for_session_ready(Duration::from_secs(15)) {
+        if let Err(e) = self.ensure_android_session(Duration::from_secs(60)) {
             return ControlResponse::error(format!("uninstall: {e}"));
         }
         let id = self.allocate_op_id("uninstall");
@@ -1368,7 +1504,7 @@ exec /system/bin/cmd package uninstall --user 0 "$pkg"
     }
 
     fn handle_list_apps(&mut self) -> ControlResponse {
-        if let Err(e) = self.wait_for_session_ready(std::time::Duration::from_secs(15)) {
+        if let Err(e) = self.ensure_android_session(std::time::Duration::from_secs(60)) {
             return ControlResponse::error(format!("applications: {e}"));
         }
         let id = self.allocate_op_id("list-apps");
@@ -1458,6 +1594,7 @@ exec /system/bin/cmd activity force-stop "$pkg"
                 }
                 self.cleanup_staging_dir(&stage_dir);
             }
+            self.schedule_idle_shutdown();
         }
     }
 
@@ -1828,6 +1965,10 @@ exec /system/bin/cmd activity force-stop "$pkg"
         }
         self.shutting_down = true;
         self.clean_shutdown = false;
+        self.session_desired = false;
+        self.idle_deadline = None;
+        self.stopping_for_idle = false;
+        self.idle_stop_deadline = None;
         self.log("INFO", "shutdown requested");
         self.stop_presenter("daemon shutdown");
         self.stop_gpu_daemon("daemon shutdown");
@@ -1912,6 +2053,9 @@ exec /system/bin/cmd activity force-stop "$pkg"
             Ok(ControlRequest::ListApps) => self.handle_list_apps(),
             Err(e) => ControlResponse::error(format!("invalid request: {e}")),
         };
+        if !shutdown_after {
+            self.schedule_idle_shutdown();
+        }
         if let Ok(mut s) = serde_json::to_string(&resp) {
             s.push('\n');
             let _ = stream.write_all(s.as_bytes());
@@ -1933,9 +2077,20 @@ exec /system/bin/cmd activity force-stop "$pkg"
         );
         self.clean_staging_root();
         network::clear_published(&self.layout.network_dir());
-        self.refresh_host_network();
-        self.ensure_gpu_daemon();
-        self.start_session();
+        if self.cfg.daemon.android_on_demand {
+            self.session_desired = false;
+            self.session_state = "idle".into();
+            self.log(
+                "INFO",
+                "Android session is demand-driven; waiting for a control request",
+            );
+            self.write_state();
+        } else {
+            self.session_desired = true;
+            self.refresh_host_network();
+            self.ensure_gpu_daemon();
+            self.start_session();
+        }
         loop {
             if STOP_REQUESTED.load(Ordering::Relaxed) {
                 self.begin_shutdown();
@@ -1969,7 +2124,7 @@ exec /system/bin/cmd activity force-stop "$pkg"
             self.reap_session();
             self.reap_presenter();
             self.reap_gpu_daemon();
-            if !self.shutting_down {
+            if !self.shutting_down && (self.session.is_some() || self.session_desired) {
                 self.ensure_gpu_daemon();
                 if self
                     .network_retry_at
@@ -1979,6 +2134,7 @@ exec /system/bin/cmd activity force-stop "$pkg"
                     self.refresh_host_network();
                 }
             }
+            self.maybe_idle_shutdown();
 
             if !self.shutting_down {
                 if self.session.is_none() {
@@ -2132,6 +2288,7 @@ fn main() {
     install_signal_handlers();
     let tasks = cfg.tasks.iter().cloned().map(TaskRuntime::new).collect();
     let network_dir = layout.network_dir();
+    let on_demand = cfg.daemon.android_on_demand;
     let mut daemon = Daemon {
         cfg,
         layout,
@@ -2141,7 +2298,15 @@ fn main() {
         listener,
         started_at_ms: now_ms(),
         session: None,
-        session_state: "starting".into(),
+        session_state: if on_demand {
+            "idle".into()
+        } else {
+            "starting".into()
+        },
+        session_desired: !on_demand,
+        idle_deadline: None,
+        stopping_for_idle: false,
+        idle_stop_deadline: None,
         last_landlock_abi: None,
         session_restarts: 0,
         session_restart_at: None,
