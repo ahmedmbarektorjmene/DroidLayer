@@ -107,16 +107,16 @@ patches = [
 
 [[projects]]
 name = "system/netd"
-used_for = "genuine netd under the shared host network namespace without CAP_NET_ADMIN/initial-netns marking, privileged controller init exit, or iptables-restore child commands"
+used_for = "genuine netd under the shared host network namespace without CAP_NET_ADMIN/initial-netns marking, privileged controller init exit, or persistent iptables-restore child processes"
 upstream = "https://android.googlesource.com/platform/system/netd"
 upstream_tag = "android-17.0.0_r2"
 upstream_commit = "478ae94cef5381723008fe4cbbb23fa0ed89abdf"
 fork = "unpublished-local-patch-series"
 fork_revision = "unpublished-local-patch-series"
 fork_status = "local-patch-series-verified-no-remote"
-patched_tree = "2cc2c220be192cffb00e5b9b927d605ed8926691"
-patch_series_sha256 = "1f4283f1a61c8e22cad3cff55f26b1ac52c141bd088fc91aca66f795555355b0"
-patched_diff_sha256 = "08632f9bf1f56ac42787f07caba614acf38ec4ce9f7da14afd37b12f5fb6c13c"
+patched_tree = "698922fc6a904777f331eb4eb046b54d44ef6a05"
+patch_series_sha256 = "d1310bafef66ae85e24aac6ad7a9f901ee9f060e60f06d0df629e2704070e259"
+patched_diff_sha256 = "bea4ee34ad5ed452b0ddfeed5c7d2ce428eae95ffd067ddcb0fa9d23e57b377f"
 patches = [
   "android/patches/system-netd/0001-host-network-namespace.patch",
   "android/patches/system-netd/0002-skip-iptables-restore-in-host-network-namespace.patch",

@@ -64,6 +64,10 @@ patches = (
         [
             (0x552B0, bytes.fromhex("554889e5"), bytes.fromhex("31c0c390"),
              "netd skip privileged iptables startup in host network namespace"),
+            (0x5B4D0,
+             bytes.fromhex("554889e54156534889fb31ff"),
+             bytes.fromhex("31c0c3") + bytes.fromhex("90") * 9,
+             "netd skip spawning persistent iptables-restore children"),
             (0x5B970,
              bytes.fromhex("554889e54157415641554154534883ec38"),
              bytes.fromhex("31c0c3") + bytes.fromhex("90") * 14,
@@ -175,6 +179,45 @@ jar_path = out / jar_rel
 if not jar_path.is_file():
     raise SystemExit(f"patch-guest-network: missing {jar_rel} in {out}")
 
+
+def zip_entry_needs_alignment(path, infos):
+    data = path.read_bytes()
+    for info in infos:
+        if info.compress_type != zipfile.ZIP_STORED:
+            continue
+        off = info.header_offset
+        if off + 30 > len(data) or data[off : off + 4] != b"PK\x03\x04":
+            return True
+        name_len = struct.unpack_from("<H", data, off + 26)[0]
+        extra_len = struct.unpack_from("<H", data, off + 28)[0]
+        data_off = off + 30 + name_len + extra_len
+        align = 4096 if info.filename.endswith(".so") else 4
+        if data_off % align != 0:
+            return True
+    return False
+
+def write_aligned_zip(path, infos, entries, suffix):
+    mode = stat.S_IMODE(path.stat().st_mode)
+    tmp = path.with_name(f".{path.name}.{suffix}.tmp")
+    with zipfile.ZipFile(tmp, "w") as target:
+        for info in infos:
+            out_info = zipfile.ZipInfo(info.filename, info.date_time)
+            out_info.compress_type = info.compress_type
+            out_info.comment = info.comment
+            out_info.extra = info.extra
+            out_info.create_system = info.create_system
+            out_info.external_attr = info.external_attr
+            out_info.internal_attr = info.internal_attr
+            out_info.flag_bits = info.flag_bits
+            if info.compress_type == zipfile.ZIP_STORED:
+                align = 4096 if info.filename.endswith(".so") else 4
+                name_len = len(info.filename.encode("utf-8"))
+                pad = (-(target.fp.tell() + 30 + name_len + len(info.extra))) % align
+                out_info.extra = info.extra + b"\0" * pad
+            target.writestr(out_info, entries[info.filename])
+    tmp.chmod(mode)
+    os.replace(tmp, path)
+
 TARGET_TYPE = (
     "Landroid/net/connectivity/com/android/server/connectivity/"
     "LocalNetEventListener;"
@@ -281,19 +324,16 @@ if "classes.dex" not in entries:
     )
 original_dex = entries["classes.dex"]
 patched_dex = patch_local_net_listener(original_dex)
-if patched_dex != original_dex:
-    mode = stat.S_IMODE(jar_path.stat().st_mode)
-    tmp = jar_path.with_name(f".{jar_path.name}.network.tmp")
+if patched_dex != original_dex or zip_entry_needs_alignment(jar_path, infos):
     entries["classes.dex"] = patched_dex
-    with zipfile.ZipFile(tmp, "w") as target:
-        for info in infos:
-            target.writestr(info, entries[info.filename])
-    tmp.chmod(mode)
-    os.replace(tmp, jar_path)
-    print(
-        "patch-guest-network: disabled BPF LocalNetEventListener.start in "
-        + jar_rel
-    )
+    write_aligned_zip(jar_path, infos, entries, "network")
+    if patched_dex != original_dex:
+        print(
+            "patch-guest-network: disabled BPF LocalNetEventListener.start in "
+            + jar_rel
+        )
+    else:
+        print("patch-guest-network: aligned stored entries in " + jar_rel)
 PY
 
 # Without BPF, the framework firewall/data-saver maps have no entries. Some
@@ -315,6 +355,45 @@ jar_rel = "apex/com.android.tethering/javalib/framework-connectivity.jar"
 jar_path = out / jar_rel
 if not jar_path.is_file():
     raise SystemExit(f"patch-guest-network: missing {jar_rel} in {out}")
+
+
+def zip_entry_needs_alignment(path, infos):
+    data = path.read_bytes()
+    for info in infos:
+        if info.compress_type != zipfile.ZIP_STORED:
+            continue
+        off = info.header_offset
+        if off + 30 > len(data) or data[off : off + 4] != b"PK\x03\x04":
+            return True
+        name_len = struct.unpack_from("<H", data, off + 26)[0]
+        extra_len = struct.unpack_from("<H", data, off + 28)[0]
+        data_off = off + 30 + name_len + extra_len
+        align = 4096 if info.filename.endswith(".so") else 4
+        if data_off % align != 0:
+            return True
+    return False
+
+def write_aligned_zip(path, infos, entries, suffix):
+    mode = stat.S_IMODE(path.stat().st_mode)
+    tmp = path.with_name(f".{path.name}.{suffix}.tmp")
+    with zipfile.ZipFile(tmp, "w") as target:
+        for info in infos:
+            out_info = zipfile.ZipInfo(info.filename, info.date_time)
+            out_info.compress_type = info.compress_type
+            out_info.comment = info.comment
+            out_info.extra = info.extra
+            out_info.create_system = info.create_system
+            out_info.external_attr = info.external_attr
+            out_info.internal_attr = info.internal_attr
+            out_info.flag_bits = info.flag_bits
+            if info.compress_type == zipfile.ZIP_STORED:
+                align = 4096 if info.filename.endswith(".so") else 4
+                name_len = len(info.filename.encode("utf-8"))
+                pad = (-(target.fp.tell() + 30 + name_len + len(info.extra))) % align
+                out_info.extra = info.extra + b"\0" * pad
+            target.writestr(out_info, entries[info.filename])
+    tmp.chmod(mode)
+    os.replace(tmp, path)
 
 TARGET_TYPE = (
     "Landroid/net/connectivity/android/net/BpfNetMapsUtils;"
@@ -432,18 +511,15 @@ if "classes.dex" not in entries:
     )
 original_dex = entries["classes.dex"]
 patched_dex = patch_bpf_utils(original_dex)
-if patched_dex != original_dex:
-    mode = stat.S_IMODE(jar_path.stat().st_mode)
-    tmp = jar_path.with_name(f".{jar_path.name}.network.tmp")
+if patched_dex != original_dex or zip_entry_needs_alignment(jar_path, infos):
     entries["classes.dex"] = patched_dex
-    with zipfile.ZipFile(tmp, "w") as target:
-        for info in infos:
-            target.writestr(info, entries[info.filename])
-    tmp.chmod(mode)
-    os.replace(tmp, jar_path)
-    print(
-        "patch-guest-network: disabled BPF firewall fallbacks in "
-        + jar_rel
-    )
+    write_aligned_zip(jar_path, infos, entries, "network")
+    if patched_dex != original_dex:
+        print(
+            "patch-guest-network: disabled BPF firewall fallbacks in "
+            + jar_rel
+        )
+    else:
+        print("patch-guest-network: aligned stored entries in " + jar_rel)
 PY
 echo "patch-guest-network: ready at $BUNDLE"

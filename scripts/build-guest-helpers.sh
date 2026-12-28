@@ -147,9 +147,12 @@ for jar_name, dex_dir in (
     dex = (work / dex_dir / "classes.dex").read_bytes()
     target = out / jar_name
     tmp = out / f".{jar_name}.tmp"
-    with zipfile.ZipFile(tmp, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+    with zipfile.ZipFile(tmp, "w") as archive:
         info = zipfile.ZipInfo("classes.dex", date_time=(2008, 1, 1, 0, 0, 0))
+        info.compress_type = zipfile.ZIP_STORED
         info.external_attr = 0o644 << 16
+        # Keep the stored DEX 4-byte aligned so ART mmaps it directly.
+        info.extra = b"\0" * ((-(30 + len(info.filename))) % 4)
         archive.writestr(info, dex)
     tmp.replace(target)
 for stale in ("andlink-launcher.jar", "andlink-input-bridge.jar"):
