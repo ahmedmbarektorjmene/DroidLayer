@@ -82,6 +82,99 @@ REMOVE_DIRS = (
     "apex/com.android.cellbroadcast/priv-app/CellBroadcastServiceModule@*",
     # USB webcam mode is a handheld-only camera feature.
     "system/priv-app/DeviceAsWebcam",
+    # Developer/telemetry, printing, backup and enterprise-only helpers that
+    # auto-start background processes on a desktop session without being needed
+    # for apps, permissions, or the core Android runtime.
+    "system/app/Traceur",
+    "system/priv-app/DeviceDiagnostics",
+    "system/app/PrintSpooler",
+    "system/priv-app/BuiltInPrintService",
+    "system/app/PrintRecommendationService",
+    "system/priv-app/DynamicSystemInstallationService",
+    "system/priv-app/ManagedProvisioning",
+    "system/priv-app/LocalTransport",
+    "product/priv-app/StatementService",
+    # Optional mobile/ads/health/remote-provisioning APK payloads inside APEX
+    # containers. The APEX framework jars remain on the boot classpath.
+    "apex/com.android.healthfitness/priv-app/HealthConnectController@*",
+    "apex/com.android.healthfitness/app/HealthConnectBackupRestore@*",
+    "apex/com.android.adservices/priv-app/AdServicesApk@*",
+    "apex/com.android.ondevicepersonalization/priv-app/OnDevicePersonalization@*",
+    "apex/com.android.ondevicepersonalization/app/FederatedCompute@*",
+    "apex/com.android.rkpd/priv-app/rkpdapp@*",
+    # Bluetooth, Wi-Fi, NFC, UWB, tethering and cellular radios are outside the
+    # desktop runtime scope. Remove their optional APK payloads; the exploded
+    # APEX framework jars remain for boot-classpath compatibility.
+    "apex/com.android.bt/app/Bluetooth@*",
+    "apex/com.android.wifi/app/OsuLogin@*",
+    "apex/com.android.wifi/app/WifiDialog@*",
+    "apex/com.android.wifi/priv-app/ServiceWifiResources@*",
+    "apex/com.android.tethering/priv-app/TetheringNext@*",
+    "apex/com.android.nfcservices/priv-app/NfcNciApex@*",
+    "apex/com.android.uwb/priv-app/ServiceUwbResources@*",
+    "apex/com.android.virt/app/android.system.virtualmachine.res@*",
+    "apex/com.android.devicelock/priv-app/DeviceLockController@*",
+    # CTS shims, SDK setup, browser shell and miscellaneous optional helpers.
+    "apex/com.android.apex.cts.shim/app/CtsShim@MAIN",
+    "apex/com.android.apex.cts.shim/priv-app/CtsShimPriv@MAIN",
+    "system_ext/priv-app/SdkSetup",
+    "product/app/Browser2",
+    "system/priv-app/BackupRestoreConfirmation",
+    "system/priv-app/Tag",
+    "system_ext/priv-app/AvatarPicker",
+    "system/priv-app/EyeDropper",
+    "system/priv-app/SoundPicker",
+    "system/app/AppSearchAiSealConfig",
+    # Wallpaper, live-wallpaper, theme and device-emulation components are not
+    # used by the desktop runtime (SystemUI/launcher/screensaver are absent).
+    "system_ext/priv-app/ThemePicker",
+    "system/app/WallpaperBackup",
+    "system_ext/priv-app/WallpaperCropper",
+    "system/priv-app/LiveWallpapersPicker",
+    "product/overlay/DisplayCutoutEmulationCorner",
+    "product/overlay/DisplayCutoutEmulationDouble",
+    "product/overlay/DisplayCutoutEmulationEmu01",
+    "product/overlay/DisplayCutoutEmulationHole",
+    "product/overlay/DisplayCutoutEmulationTall",
+    "product/overlay/DisplayCutoutEmulationWaterfall",
+    "product/overlay/EmulationPixel2XL",
+    "product/overlay/EmulationPixel3",
+    "product/overlay/EmulationPixel3a",
+    "product/overlay/EmulationPixel3aXL",
+    "product/overlay/EmulationPixel3XL",
+    "product/overlay/EmulationPixel4",
+    "product/overlay/EmulationPixel4a",
+    "product/overlay/EmulationPixel4XL",
+    "product/overlay/EmulationPixel5",
+    "product/overlay/EmulationPixel6",
+    "product/overlay/EmulationPixel6a",
+    "product/overlay/EmulationPixel6Pro",
+    "product/overlay/EmulationPixel7",
+    "product/overlay/EmulationPixel7a",
+    "product/overlay/EmulationPixel7Pro",
+    "product/overlay/EmulationPixel8",
+    "product/overlay/EmulationPixel8a",
+    "product/overlay/EmulationPixel8Pro",
+    "product/overlay/EmulationPixelFold",
+    "product/overlay/FontNotoSerifSource",
+    "product/overlay/NotesRoleEnabled",
+    # Captive portal and MTP use-case apps.
+    "system/app/CaptivePortalLogin",
+    "system/priv-app/MtpService",
+)
+
+# Individual files (not package directories) to remove: overlays and hardware
+# feature declarations for radios that are intentionally not part of scope.
+REMOVE_FILES = (
+    "product/overlay/UwbOverlay.apk",
+    "vendor/etc/permissions/android.hardware.bluetooth.xml",
+    "vendor/etc/permissions/android.hardware.bluetooth_le.xml",
+    "vendor/etc/permissions/android.hardware.wifi.xml",
+    "vendor/etc/permissions/android.hardware.wifi.direct.xml",
+    "vendor/etc/permissions/android.hardware.wifi.passpoint.xml",
+    "vendor/etc/permissions/android.hardware.uwb.xml",
+    "apex/com.android.devicelock/etc/permissions/com.android.devicelockcontroller.xml",
+    "apex/com.android.devicelock/etc/sysconfig/preinstalled-packages-com.android.devicelockcontroller.xml",
 )
 
 removed = []
@@ -100,9 +193,34 @@ for rel in REMOVE_DIRS:
         shutil.rmtree(path)
         removed.append(str(path.relative_to(bundle)))
 
+for rel in REMOVE_FILES:
+    path = bundle / rel
+    if not path.exists() and not path.is_symlink():
+        missing.append(rel)
+        continue
+    if path.is_symlink() or path.is_dir():
+        raise SystemExit(
+            f"patch-guest-desktop: refusing to remove unexpected entry: {rel}"
+        )
+    path.unlink()
+    removed.append(rel)
+
+# BluetoothService validates that FEATURE_BLUETOOTH has an adapter app when the
+# feature is advertised. Remove the handheld feature declaration as well as the
+# separate feature XMLs so the genuinely absent Bluetooth stack is consistent.
+feature_xml = bundle / "vendor/etc/permissions/handheld_core_hardware.xml"
+if feature_xml.is_file():
+    text = feature_xml.read_text()
+    needle = '    <feature name="android.hardware.bluetooth" />' + "\n"
+    if needle in text:
+        feature_xml.write_text(text.replace(needle, "", 1))
+        removed.append("vendor/etc/permissions/handheld_core_hardware.xml#bluetooth")
+    else:
+        missing.append("vendor/etc/permissions/handheld_core_hardware.xml#bluetooth")
+
 print(
     "patch-guest-desktop: removed "
-    f"{len(removed)} handheld package directories "
+    f"{len(removed)} out-of-scope package/config entries "
     f"({len(missing)} already absent)"
 )
 PY

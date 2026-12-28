@@ -85,7 +85,7 @@ patches = [
 
 [[projects]]
 name = "frameworks/base"
-used_for = "disable Android screensaver/dreams policy and non-doze dream starts while preserving doze; deliver fallback alarms through DeliveryTracker so standalone/listener alarms do not crash system_server; derive logical display density from the active composer display mode so UI scales with Wayland window resizes; hide status and navigation bars permanently for desktop-style app windows; skip waiting for the absent SystemUI/ImageWallpaper window when completing boot"
+used_for = "disable Android screensaver/dreams policy and non-doze dream starts while preserving doze; deliver fallback alarms through DeliveryTracker so standalone/listener alarms do not crash system_server; derive logical display density from the active composer display mode so UI scales with Wayland window resizes; hide status and navigation bars permanently for desktop-style app windows; skip waiting for the absent SystemUI/ImageWallpaper window when completing boot; skip app-op permission mappings whose optional permission-declaring app was pruned"
 upstream = "https://android.googlesource.com/platform/frameworks/base"
 upstream_tag = "android-17.0.0_r2"
 # Tag android-17.0.0_r2 points to annotated tag 7ebd30a36c5f3504129104e0d46968722c65faed
@@ -94,15 +94,16 @@ upstream_commit = "008444ab4b0b846a884dcbe6de97d8d5cd4e7451"
 fork = "unpublished-local-patch-series"
 fork_revision = "unpublished-local-patch-series"
 fork_status = "local-patch-series-verified-no-remote"
-patched_tree = "e4ecf3c089715283cb35524fd5cdee1683d565fb"
-patch_series_sha256 = "7a9a3445d28fd0fc6d530b8bff54bbb350c8102166bb71f59cb3ff07d80d4633"
-patched_diff_sha256 = "3b7b6ea25a12484b498215565f6b93b35028d153606b76849fe9e7ef55478f60"
+patched_tree = "ca79d3c9ef554f09f9ed3e4d2e96887107e608e4"
+patch_series_sha256 = "5bf18bd4ddd2b3fc219e1322c79a06eb746ff5d7dc4619aea50362e72c9c2ef0"
+patched_diff_sha256 = "85c1aae751adc6daa1f6cfe3bf5951f3bf0774fcbcb29dfc3dc50552a0043132"
 patches = [
   "android/patches/frameworks-base/0001-disable-dreams-screensaver.patch",
   "android/patches/frameworks-base/0002-deliver-fallback-alarms-via-delivery-tracker.patch",
   "android/patches/frameworks-base/0003-use-active-mode-dpi-for-logical-density.patch",
   "android/patches/frameworks-base/0004-hide-system-bars-for-desktop-windows.patch",
   "android/patches/frameworks-base/0005-do-not-wait-for-absent-systemui-wallpaper-at-boot.patch",
+  "android/patches/frameworks-base/0006-skip-missing-app-op-permission-definitions.patch",
 ]
 
 [[projects]]

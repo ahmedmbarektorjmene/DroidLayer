@@ -334,6 +334,15 @@ log "removing mobile SystemUI and patching absent-wallpaper boot wait"
 "$SYSTEMUI_PATCH" "$STAGE" ||
     die "failed to remove mobile SystemUI in staged bundle"
 
+# Skip missing app-op permission definitions in AppOpsService after optional
+# permission-declaring apps (such as Health Connect) are pruned from mobile
+# scope. This is idempotent and keeps shared services.jar alignment intact.
+PERMISSIONS_PATCH="$REPO_ROOT/scripts/patch-guest-permissions.sh"
+[[ -f "$PERMISSIONS_PATCH" ]] || die "missing scripts/patch-guest-permissions.sh"
+log "patching app-op permission mapping for pruned optional apps"
+"$PERMISSIONS_PATCH" "$STAGE" ||
+    die "failed to patch app-op permission mapping in staged bundle"
+
 # Apply deterministic boot-path compatibility patches (disabled-SELinux
 # installd restorecon semantics). This is idempotent just like the network
 # compatibility patches below.
