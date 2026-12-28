@@ -72,21 +72,22 @@ by it.
 - **Native Wayland mouse and keyboard input (dev payload):** the host
   `droidlinux-presenter` also owns `/data/.droidlinux-input.sock` and translates
   native Wayland pointer and keyboard events into compact commands for the
-  guest-side `android/input/InputBridge.java` helper. Keyboard translation uses
+  guest-side native `android/input/droidlinux_input_bridge.c` helper. Keyboard translation uses
   the compositor's active XKB keymap (including layout changes, modifiers, dead
   keys through compose, and host-side key repeat), maps characters through
   Android's `Virtual.kcm` reverse table, and falls back to
   `ACTION_MULTIPLE` text for characters that cannot be represented as a
   keycode. Mouse translation emits hover, button, motion, and scroll events
   with coordinates mapped from the presented window to the current Android
-  display geometry. `InputBridge` reconstructs genuine Android
-  `KeyEvent`/`MotionEvent` objects and injects them through
-  `InputManagerGlobal.injectInputEvent` into the real
-  InputManager/InputDispatcher/WindowManager path as the system UID; it never
-  changes the host keyboard layout. Verified on KWin Wayland with the test APK:
-  mouse clicks activate the UI button, typed text matches the active host
-  layout for both configured `fr` and `us` layouts, and the host `kxkbrc` is
-  left unchanged.
+  display geometry. `droidlinux-input-bridge` is a native Bionic C process
+  (no Java/ART/JNI runtime) that serializes genuine Android
+  `KeyEvent`/`MotionEvent` Parcels and transacts directly with
+  `android.hardware.input.IInputManager` over the NDK Binder API as the system
+  UID, so input still travels through the real
+  InputManager/InputDispatcher/WindowManager path; it never changes the host
+  keyboard layout. Verified on KWin Wayland with the test APK: mouse clicks
+  activate the UI button, typed text matches the active host layout for both
+  configured `fr` and `us` layouts, and the host `kxkbrc` is left unchanged.
 - **Desktop screensaver removal (pinned source patch):**
   `android/patches/frameworks-base/0001-disable-dreams-screensaver.patch`
   disables Android dream/screensaver policy and non-doze dream starts while
@@ -242,8 +243,10 @@ Development payload and graphics HAL:
     # Host-backed graphics HAL (allocator/mapper/composer) + probe
     scripts/build-graphics-hal.sh --stage
 
-    # Guest helper jars (system_server launcher, host network agent, input bridge)
+    # Guest helper jar (system_server launcher, host network agent)
     scripts/build-guest-helpers.sh
+    # Native guest input bridge (Wayland presenter -> IInputManager)
+    scripts/build-input-bridge.sh --stage
 
 `scripts/install.sh` runs `scripts/patch-guest-network.sh` on the staged bundle
 so the deterministic host-network compatibility patches are applied (and

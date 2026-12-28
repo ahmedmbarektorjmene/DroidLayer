@@ -297,6 +297,14 @@ for root, dirs, files in os.walk(source, followlinks=False):
 PY
 fi
 
+# The input bridge moved from a Java helper jar to a native guest binary.
+# Drop any stale jar carried over from an older payload/overlay and require
+# the native helper staged by scripts/build-input-bridge.sh --stage.
+rm -f -- "$STAGE/system/framework/droidlinux-input-bridge.jar"
+if [[ ! -f "$STAGE/system/bin/droidlinux-input-bridge" ]]; then
+    die "staged bundle is missing system/bin/droidlinux-input-bridge; run scripts/build-input-bridge.sh --stage"
+fi
+
 # The guest preload libraries were historically built as libandlink_*.
 # The runtime config now loads the canonical libdroidlinux_* names, so
 # materialize those names when only the legacy build artifacts are present.

@@ -359,3 +359,35 @@ start GPU daemons + session on the first `launch`/`install`/app query, and
 gracefully stop the session + GPU daemons after the last presenter closes and
 an idle timeout expires. Persistent `/data`, package state, and the daemon
 itself remain, and explicit `shutdown` still performs a full clean teardown.
+
+
+## Addendum: post-optimization snapshot and native input bridge (2026-12-28)
+
+The baseline above is retained unchanged as the Phase 1 reference. Subsequent
+committed work replaced the Java/ART input helper with the native Bionic C
+`system/bin/droidlinux-input-bridge` built by `scripts/build-input-bridge.sh`.
+It links only `libbinder_ndk.so`, `libdl.so`, and `libc.so`, serializes
+genuine Android `KeyEvent`/`MotionEvent` Parcels directly, and uses
+asynchronous `IInputManager.injectInputEventToTarget` mode 0 over Binder NDK.
+No app_process/ART process is spawned for input, and the host input helper RSS
+measured about 4.5 MB versus the old Java helper's 49.2 MB PSS in the baseline.
+
+Latest development-payload measurements on the same host/bundle (scratch
+captures, not committed):
+
+- On-demand daemon idle: one `droidlinuxd` process at about 4.2 MB PSS;
+  automatic idle stop leaves only the daemon; explicit shutdown leaves zero
+  tracked processes in 0.1-0.8 s.
+- Boot after host-network, netd, SystemUI-removal and permissions fixes:
+  `session_state_running=0.497 s`, `sys.boot_completed=1` at 3.419 s,
+  launch CLI complete at 4.630 s; F-Droid warm launch `TotalTime: 1034 ms`,
+  `WaitTime: 1049 ms`, 60 processes, 1414.2 MB total PSS / 905.2 MB USS,
+  empty crash buffer.
+- First launch with the native input bridge: F-Droid COLD `TotalTime: 661 ms`,
+  `WaitTime: 665 ms`; native input helper host RSS about 4.5 MB.
+- Native input validation: host KWin Wayland mouse movement/click opened the
+  F-Droid search screen through the real presenter -> native bridge ->
+  `IInputManager` -> `InputDispatcher` path; the initial Parcel layout bug
+  (an extra `eventTime` before pointer properties) was fixed and verified by
+  successful injection. Keyboard/layout and touch parity validation remain
+  tracked separately.

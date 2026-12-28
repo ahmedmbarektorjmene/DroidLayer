@@ -1,11 +1,10 @@
 #!/usr/bin/env bash
-# Build the DEX helper jars that droidlinuxd loads into the Android guest:
+# Build the DEX helper jar that droidlinuxd loads into the Android guest:
 #   system/framework/droidlinux-launcher.jar      (system_server entry point)
-#   system/framework/droidlinux-input-bridge.jar  (Wayland input injection)
 #
-# The jars are standalone classes.dex archives. InputManagerGlobal is a hidden
-# framework class, so a compile-only stub supplies its signature for javac; the
-# stub is never packaged into the DEX output.
+# The jar is a standalone classes.dex archive. The Wayland input bridge is now
+# a native guest binary built by scripts/build-input-bridge.sh; this script
+# removes any stale legacy Java input-bridge jar from the output directory.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -109,10 +108,8 @@ command -v python3 >/dev/null 2>&1 || die "python3 not found in PATH"
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/droidlinux-guest-helpers.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
-mkdir -p "$WORK"/{stub-classes,launcher-stub-classes,launcher-classes,input-classes,launcher-dex,input-dex}
+mkdir -p "$WORK"/{launcher-stub-classes,launcher-classes,launcher-dex}
 
-javac -source 8 -target 8 -Xlint:-options -cp "$ANDROID_JAR" \
-  -d "$WORK/stub-classes" "$ROOT/android/input/stubs/android/hardware/input/InputManagerGlobal.java"
 javac -source 8 -target 8 -Xlint:-options -cp "$ANDROID_JAR" \
   -d "$WORK/launcher-stub-classes" \
   "$ROOT"/android/launcher/stubs/android/net/*.java
@@ -121,16 +118,11 @@ javac -source 8 -target 8 -Xlint:-options \
   -d "$WORK/launcher-classes" \
   "$ROOT/android/launcher/SystemServerLauncher.java" \
   "$ROOT/android/launcher/HostNetworkAgent.java"
-javac -source 8 -target 8 -Xlint:-options -cp "$ANDROID_JAR:$WORK/stub-classes" \
-  -d "$WORK/input-classes" "$ROOT/android/input/InputBridge.java"
 
 (cd "$WORK/launcher-classes" && jar cf "$WORK/launcher-classes.jar" .)
-(cd "$WORK/input-classes" && jar cf "$WORK/input-classes.jar" .)
 
 "$D8_BIN" --min-api 35 --release --lib "$ANDROID_JAR" \
   --output "$WORK/launcher-dex" "$WORK/launcher-classes.jar"
-"$D8_BIN" --min-api 35 --release --lib "$ANDROID_JAR" \
-  --output "$WORK/input-dex" "$WORK/input-classes.jar"
 
 mkdir -p "$OUTPUT_DIR"
 python3 - "$WORK" "$OUTPUT_DIR" <<'PY'
@@ -142,7 +134,6 @@ work = pathlib.Path(sys.argv[1])
 out = pathlib.Path(sys.argv[2])
 for jar_name, dex_dir in (
     ("droidlinux-launcher.jar", "launcher-dex"),
-    ("droidlinux-input-bridge.jar", "input-dex"),
 ):
     dex = (work / dex_dir / "classes.dex").read_bytes()
     target = out / jar_name
@@ -155,11 +146,14 @@ for jar_name, dex_dir in (
         info.extra = b"\0" * ((-(30 + len(info.filename))) % 4)
         archive.writestr(info, dex)
     tmp.replace(target)
-for stale in ("andlink-launcher.jar", "andlink-input-bridge.jar"):
+for stale in (
+    "andlink-launcher.jar",
+    "andlink-input-bridge.jar",
+    "droidlinux-input-bridge.jar",
+):
     old = out / stale
     if old.exists():
         old.unlink()
 PY
 
 echo "build-guest-helpers: wrote $OUTPUT_DIR/droidlinux-launcher.jar"
-echo "build-guest-helpers: wrote $OUTPUT_DIR/droidlinux-input-bridge.jar"
