@@ -27,7 +27,11 @@ import java.util.Map;
  * InputManager/InputDispatcher/WindowManager path.
  */
 public final class InputBridge {
-    private static final int INJECT_SYNC_WAIT_FOR_FINISHED = 2;
+    // Mode 0 injects asynchronously: InputDispatcher queues the event and
+    // coalesces pointer movement per display frame. Waiting for each event to
+    // finish here (mode 2) applies backpressure to the socket and lets
+    // high-rate mouse motion pile up behind slow app frames.
+    private static final int INJECT_ASYNC = 0;
     private static final String DEFAULT_SOCKET = "/data/.droidlinux-input.sock";
 
     private static InputManagerGlobal sInputManager;
@@ -49,7 +53,7 @@ public final class InputBridge {
 
     private static void inject(android.view.InputEvent event) {
         try {
-            boolean ok = inputManager().injectInputEvent(event, INJECT_SYNC_WAIT_FOR_FINISHED);
+            boolean ok = inputManager().injectInputEvent(event, INJECT_ASYNC);
             if (!ok) {
                 log("inject returned false for " + event);
             }
