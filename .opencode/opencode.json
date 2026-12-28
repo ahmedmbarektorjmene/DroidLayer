@@ -1,0 +1,31 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "servers": {
+      "gdb": {
+        "type": "local",
+        "command": ["/home/torchi/.local/bin/npx", "-y", "mcp-gdb"]
+      },
+      "mcptrace": {
+        "type": "local",
+        "command": ["/home/torchi/.cargo/bin/bpftrace-mcp-server"]
+      },
+      "admcp": {
+        "type": "local",
+        "command": ["/home/torchi/tools/admcp-1.0.0/bin/admcp"]
+      },
+      "android-re-mcp": {
+        "type": "local",
+        "command": ["/home/torchi/.local/bin/android-re-mcp"]
+      },
+      "perfetto": {
+        "type": "local",
+        "command": ["/home/torchi/.local/bin/perfetto-mcp"]
+      },
+      "renderdoc": {
+        "type": "local",
+        "command": ["/home/torchi/.local/bin/renderdoc-mcp"]
+      }
+    }
+  }
+}
