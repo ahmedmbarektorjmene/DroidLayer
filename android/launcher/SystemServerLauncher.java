@@ -119,6 +119,7 @@ public final class SystemServerLauncher {
         Thread.currentThread().setContextClassLoader(systemServerClassLoader);
         prefetchStandaloneSystemServerJars(systemServerClassLoader);
         HostNetworkAgent.start();
+        DroidlinuxWindowManager.start();
         Class<?> server = Class.forName(
                 "com.android.server.SystemServer", true, systemServerClassLoader);
         server.getMethod("main", String[].class).invoke(null, (Object) args);

@@ -304,6 +304,9 @@ rm -f -- "$STAGE/system/framework/droidlinux-input-bridge.jar"
 if [[ ! -f "$STAGE/system/bin/droidlinux-input-bridge" ]]; then
     die "staged bundle is missing system/bin/droidlinux-input-bridge; run scripts/build-input-bridge.sh --stage"
 fi
+if [[ ! -f "$STAGE/system/lib64/libdroidlinux_sink.so" ]]; then
+    die "staged bundle is missing system/lib64/libdroidlinux_sink.so; run scripts/build-sink.sh --stage"
+fi
 
 # The guest preload libraries were historically built as libandlink_*.
 # The runtime config now loads the canonical libdroidlinux_* names, so

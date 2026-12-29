@@ -16,7 +16,9 @@
 
 #include <errno.h>
 #include <math.h>
+#include <poll.h>
 #include <signal.h>
+#include <sys/stat.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -30,7 +32,7 @@
 /* LLNDK platform API exported by libbinder_ndk.so. */
 extern AIBinder* AServiceManager_waitForService(const char* instance);
 
-#define DEFAULT_SOCKET_PATH "/data/.droidlinux-input.sock"
+#define DEFAULT_SOCKET_PATH "/data/.droidlinux-wm/input.sock"
 #define INPUT_SERVICE_NAME "input"
 #define INPUT_INTERFACE_DESCRIPTOR "android.hardware.input.IInputManager"
 #define TRANSACTION_INJECT_INPUT_EVENT_TO_TARGET 0x0f
@@ -200,9 +202,9 @@ static bool transact_inject(AParcel* in) {
     return result;
 }
 
-static bool inject_key_event(int32_t action, int32_t code, int32_t meta, int32_t repeat,
-                             int64_t down_time, int64_t event_time, const char* text,
-                             int32_t text_len) {
+static bool inject_key_event(int32_t display_id, int32_t action, int32_t code,
+                             int32_t meta, int32_t repeat, int64_t down_time,
+                             int64_t event_time, const char* text, int32_t text_len) {
     if (!ensure_input_service()) {
         return false;
     }
@@ -218,7 +220,7 @@ static bool inject_key_event(int32_t action, int32_t code, int32_t meta, int32_t
     write_i32(in, g_next_event_id++);
     write_i32(in, KEY_DEVICE_VIRTUAL_KEYBOARD);
     write_i32(in, SOURCE_KEYBOARD);
-    write_i32(in, -1); /* displayId */
+    write_i32(in, display_id); /* displayId */
     write_i32(in, -1); /* mHmac == null (writeByteArray) */
     write_i32(in, action);
     write_i32(in, code);
@@ -236,9 +238,10 @@ static bool inject_key_event(int32_t action, int32_t code, int32_t meta, int32_t
     return transact_inject(in);
 }
 
-static bool inject_motion_event(int32_t action, float x, float y, int32_t meta, int32_t buttons,
-                                int32_t action_button, int32_t source, float hscroll,
-                                float vscroll, int64_t down_time, int64_t event_time) {
+static bool inject_motion_event(int32_t display_id, int32_t action, float x, float y,
+                                int32_t meta, int32_t buttons, int32_t action_button,
+                                int32_t source, float hscroll, float vscroll,
+                                int64_t down_time, int64_t event_time) {
     if (!ensure_input_service()) {
         return false;
     }
@@ -287,7 +290,7 @@ static bool inject_motion_event(int32_t action, float x, float y, int32_t meta, 
     write_i32(in, g_next_event_id++);
     write_i32(in, 0); /* deviceId */
     write_u32(in, (uint32_t)source);
-    write_i32(in, 0); /* displayId */
+    write_i32(in, display_id); /* displayId */
     const int8_t hmac[32] = {0};
     AParcel_writeByteArray(in, hmac, (int32_t)sizeof(hmac));
     write_i32(in, action);
@@ -387,7 +390,7 @@ static float parse_f32(const char* text) {
     return strtof(text, NULL);
 }
 
-static void handle_key(char** fields, int count) {
+static void handle_key(int32_t display_id, char** fields, int count) {
     if (count < 5) {
         return;
     }
@@ -413,10 +416,10 @@ static void handle_key(char** fields, int count) {
             g_key_down_time[code] = 0;
         }
     }
-    inject_key_event(action, code, meta, repeat, down_time, now, NULL, -1);
+    inject_key_event(display_id, action, code, meta, repeat, down_time, now, NULL, -1);
 }
 
-static void handle_text(char** fields, int count) {
+static void handle_text(int32_t display_id, char** fields, int count) {
     if (count < 2) {
         return;
     }
@@ -427,10 +430,10 @@ static void handle_text(char** fields, int count) {
     }
     decoded[length] = '\0';
     const int64_t now = now_ns();
-    inject_key_event(2 /* ACTION_MULTIPLE */, 0, 0, 0, now, now, decoded, length);
+    inject_key_event(display_id, 2 /* ACTION_MULTIPLE */, 0, 0, 0, now, now, decoded, length);
 }
 
-static void handle_motion(char** fields, int count) {
+static void handle_motion(int32_t display_id, char** fields, int count) {
     if (count < 10) {
         return;
     }
@@ -448,33 +451,47 @@ static void handle_motion(char** fields, int count) {
         g_pointer_down_time = now;
     }
     const int64_t down_time = g_pointer_down_time;
-    inject_motion_event(action, x, y, meta, buttons, action_button, source, hscroll, vscroll,
-                        down_time, now);
+    inject_motion_event(display_id, action, x, y, meta, buttons, action_button, source,
+                        hscroll, vscroll, down_time, now);
     if (action == ACTION_MOTION_UP || action == ACTION_MOTION_CANCEL) {
         g_pointer_down_time = 0;
     }
 }
 
+static void handle_back(int32_t display_id) {
+    const int64_t now = now_ns();
+    inject_key_event(display_id, ACTION_KEY_DOWN, 4 /* KEYCODE_BACK */, 0, 0, now, now, NULL, -1);
+    inject_key_event(display_id, 1 /* ACTION_KEY_UP */, 4, 0, 0, now, now, NULL, -1);
+}
+
 static void handle_line(char* line) {
-    char* fields[12];
+    char* fields[14];
     const int count = split_fields(line, fields, (int)(sizeof(fields) / sizeof(fields[0])));
-    if (count == 0) {
+    if (count < 2) {
         return;
     }
-    switch (fields[0][0]) {
+    const int32_t display_id = parse_i32(fields[0]);
+    char** cmd = fields + 1;
+    const int cmd_count = count - 1;
+    switch (cmd[0][0]) {
         case 'K':
-            if (fields[0][1] == '\0') {
-                handle_key(fields, count);
+            if (cmd[0][1] == '\0') {
+                handle_key(display_id, cmd, cmd_count);
             }
             break;
         case 'T':
-            if (fields[0][1] == '\0') {
-                handle_text(fields, count);
+            if (cmd[0][1] == '\0') {
+                handle_text(display_id, cmd, cmd_count);
             }
             break;
         case 'M':
-            if (fields[0][1] == '\0') {
-                handle_motion(fields, count);
+            if (cmd[0][1] == '\0') {
+                handle_motion(display_id, cmd, cmd_count);
+            }
+            break;
+        case 'B':
+            if (cmd[0][1] == '\0') {
+                handle_back(display_id);
             }
             break;
         default:
@@ -482,21 +499,32 @@ static void handle_line(char* line) {
     }
 }
 
-static int connect_input_socket(const char* path) {
+#define MAX_CLIENTS 64
+
+struct Client {
+    int fd;
+    char line[MAX_LINE];
+    size_t length;
+};
+
+static int open_listener(const char* path) {
     struct sockaddr_un address;
     const size_t path_len = strlen(path);
-    if (path_len >= sizeof(address.sun_path)) {
-        return -1;
-    }
-    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
-    if (fd < 0) {
-        return -1;
-    }
+    if (path_len >= sizeof(address.sun_path)) return -1;
+    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+    if (fd < 0) return -1;
+    unlink(path);
     memset(&address, 0, sizeof(address));
     address.sun_family = AF_UNIX;
     memcpy(address.sun_path, path, path_len + 1);
-    if (connect(fd, (struct sockaddr*)&address, (socklen_t)sizeof(address)) < 0) {
+    if (bind(fd, (struct sockaddr*)&address, (socklen_t)sizeof(address)) != 0) {
         close(fd);
+        return -1;
+    }
+    chmod(path, 0666);
+    if (listen(fd, 16) != 0) {
+        close(fd);
+        unlink(path);
         return -1;
     }
     return fd;
@@ -505,58 +533,93 @@ static int connect_input_socket(const char* path) {
 int main(int argc, char** argv) {
     const char* socket_path = argc > 1 ? argv[1] : DEFAULT_SOCKET_PATH;
     signal(SIGPIPE, SIG_IGN);
-
-    bool connected = false;
-    static char line[MAX_LINE];
-    size_t line_length = 0;
-
-    for (;;) {
-        int fd = connect_input_socket(socket_path);
-        if (fd < 0) {
-            if (connected) {
-                bridge_log("disconnected");
-                connected = false;
-            }
-            usleep(200000);
-            continue;
-        }
-        if (!connected) {
-            char message[256];
-            snprintf(message, sizeof(message), "connected to %s", socket_path);
-            bridge_log(message);
-            connected = true;
-        }
-        line_length = 0;
-        char buffer[4096];
-        for (;;) {
-            const ssize_t received = read(fd, buffer, sizeof(buffer));
-            if (received < 0) {
-                if (errno == EINTR) {
-                    continue;
-                }
-                break;
-            }
-            if (received == 0) {
-                break;
-            }
-            for (ssize_t i = 0; i < received; i++) {
-                const char c = buffer[i];
-                if (c == '\n') {
-                    line[line_length] = '\0';
-                    if (line_length > 0) {
-                        handle_line(line);
-                    }
-                    line_length = 0;
-                } else if (c != '\r' && line_length + 1 < sizeof(line)) {
-                    line[line_length++] = c;
-                }
-            }
-        }
-        close(fd);
-        if (connected) {
-            bridge_log("disconnected");
-            connected = false;
-        }
-        usleep(200000);
+    int listen_fd = -1;
+    struct Client clients[MAX_CLIENTS];
+    for (int i = 0; i < MAX_CLIENTS; i++) {
+        clients[i].fd = -1;
+        clients[i].length = 0;
     }
+    for (;;) {
+        if (listen_fd < 0) {
+            listen_fd = open_listener(socket_path);
+            if (listen_fd < 0) {
+                usleep(200000);
+                continue;
+            }
+            char message[256];
+            snprintf(message, sizeof(message), "listening on %s", socket_path);
+            bridge_log(message);
+        }
+        struct pollfd pfds[MAX_CLIENTS + 1];
+        int pfds_count = 1;
+        pfds[0].fd = listen_fd;
+        pfds[0].events = POLLIN;
+        pfds[0].revents = 0;
+        for (int i = 0; i < MAX_CLIENTS; i++) {
+            if (clients[i].fd < 0) continue;
+            pfds[pfds_count].fd = clients[i].fd;
+            pfds[pfds_count].events = POLLIN;
+            pfds[pfds_count].revents = 0;
+            pfds_count++;
+        }
+        int pr = poll(pfds, (nfds_t)pfds_count, 500);
+        if (pr < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (pr == 0) continue;
+        if (pfds[0].revents & POLLIN) {
+            for (;;) {
+                int cfd = accept4(listen_fd, NULL, NULL, SOCK_CLOEXEC | SOCK_NONBLOCK);
+                if (cfd < 0) break;
+                bool placed = false;
+                for (int i = 0; i < MAX_CLIENTS; i++) {
+                    if (clients[i].fd < 0) {
+                        clients[i].fd = cfd;
+                        clients[i].length = 0;
+                        placed = true;
+                        break;
+                    }
+                }
+                if (!placed) close(cfd);
+            }
+        }
+        for (int i = 0; i < MAX_CLIENTS; i++) {
+            if (clients[i].fd < 0) continue;
+            bool found = false;
+            for (int j = 1; j < pfds_count; j++) {
+                if (pfds[j].fd == clients[i].fd) {
+                    found = true;
+                    if (!(pfds[j].revents & (POLLIN | POLLERR | POLLHUP))) break;
+                    break;
+                }
+            }
+            if (!found) continue;
+            char buffer[4096];
+            for (;;) {
+                const ssize_t received = read(clients[i].fd, buffer, sizeof(buffer));
+                if (received < 0) {
+                    if (errno == EINTR) continue;
+                    break;
+                }
+                if (received == 0) {
+                    close(clients[i].fd);
+                    clients[i].fd = -1;
+                    clients[i].length = 0;
+                    break;
+                }
+                for (ssize_t k = 0; k < received; k++) {
+                    const char c = buffer[k];
+                    if (c == '\n') {
+                        clients[i].line[clients[i].length] = '\0';
+                        if (clients[i].length > 0) handle_line(clients[i].line);
+                        clients[i].length = 0;
+                    } else if (c != '\r' && clients[i].length + 1 < sizeof(clients[i].line)) {
+                        clients[i].line[clients[i].length++] = c;
+                    }
+                }
+            }
+        }
+    }
+    return 0;
 }

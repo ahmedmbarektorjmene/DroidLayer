@@ -14,7 +14,7 @@ use droidlinux_sandbox::{
 };
 use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -121,7 +121,19 @@ struct PendingOp {
 struct PresenterHandle {
     child: Child,
     package: String,
-    title: String,
+}
+
+struct ControllerConnection {
+    stream: UnixStream,
+    read_buf: Vec<u8>,
+    next_req: u64,
+}
+
+struct ControllerLaunchResult {
+    ok: bool,
+    display_id: i64,
+    task_id: i64,
+    message: String,
 }
 
 struct Daemon {
@@ -145,7 +157,10 @@ struct Daemon {
     session_error: Option<String>,
     tasks: Vec<TaskRuntime>,
     pending_ops: HashMap<String, PendingOp>,
-    presenter: Option<PresenterHandle>,
+    presenters: HashMap<i64, PresenterHandle>,
+    controller: Option<ControllerConnection>,
+    controller_retry_at: Option<Instant>,
+    launch_results: HashMap<String, ControllerLaunchResult>,
     gpu_daemon: Option<Child>,
     allocator_daemon: Option<Child>,
     gpu_retry_at: Option<Instant>,
@@ -429,6 +444,7 @@ impl Daemon {
     }
 
     fn start_session(&mut self) {
+        self.prepare_wm_dir();
         match self.create_session_handle() {
             Ok(h) => {
                 self.log(
@@ -765,7 +781,8 @@ exit 0
                 &format!("session helper pid={pid} exited status={status}"),
             );
             self.session = None;
-            self.stop_presenter("Android session exited");
+            self.stop_all_presenters("Android session exited");
+            self.drop_controller();
             if self.shutting_down {
                 self.session_state = "stopped".into();
                 for t in self.tasks.iter_mut() {
@@ -899,7 +916,7 @@ exit 0
             return;
         }
         if self.session.is_none()
-            || self.presenter.is_some()
+            || !self.presenters.is_empty()
             || !self.pending_ops.is_empty()
             || self.stopping_for_idle
         {
@@ -948,7 +965,8 @@ exit 0
         self.session_restart_at = None;
         self.session_backoff_ms = 500;
         self.reset_tasks_for_next_session();
-        self.stop_presenter("Android session stopped");
+        self.stop_all_presenters("Android session stopped");
+        self.drop_controller();
         let restart_wanted = self.session_desired && !self.shutting_down;
         if !restart_wanted {
             self.stop_gpu_daemon(reason);
@@ -967,7 +985,9 @@ exit 0
             return;
         }
         if let Some(deadline) = self.idle_deadline {
-            if Instant::now() >= deadline && self.presenter.is_none() && self.pending_ops.is_empty()
+            if Instant::now() >= deadline
+                && self.presenters.is_empty()
+                && self.pending_ops.is_empty()
             {
                 self.begin_idle_stop("idle timeout");
             }
@@ -1341,11 +1361,6 @@ exec /system/bin/cmd package install -r --user 0 "$apk"
         if let Err(e) = self.ensure_android_session(Duration::from_secs(60)) {
             return ControlResponse::error(format!("launch: {e}"));
         }
-        // Create the presenter window before starting the activity so the
-        // guest display settles at the window's final geometry and density
-        // during boot. Launching first makes SurfaceFlinger reconfigure the
-        // display after the activity is visible, forcing a full relaunch.
-        self.ensure_presenter(package);
         let id = self.allocate_op_id("launch");
         let stage_dir = match self.ensure_staging_dir(&id) {
             Ok(d) => d,
@@ -1387,32 +1402,8 @@ if [ "$component" = "-" ]; then
   done
 fi
 echo "Launching $component"
-# With a cached component the launcher resolution is skipped, so user 0
-# may still be finishing unlock for a few hundred milliseconds after
-# sys.boot_completed. Retry the activity start until it is accepted.
-i=0
-while :; do
-  result=$(/system/bin/cmd activity start-activity -W -n "$component" 2>&1)
-  rc=$?
-  case "$result" in
-    *"Status: ok"*)
-      printf '%s\n' "$result"
-      exit $rc
-      ;;
-    *"does not exist"*)
-      ;;
-    *)
-      printf '%s\n' "$result"
-      exit $rc
-      ;;
-  esac
-  i=$((i + 1))
-  if [ "$i" -ge 60 ]; then
-    printf '%s\n' "$result"
-    exit $rc
-  fi
-  sleep 0.05
-done
+echo "Status: ok"
+exit 0
 "#;
         if let Err(e) = self.spawn_op_task(
             &id,
@@ -1421,7 +1412,7 @@ done
             vec![guest_output, package.to_string(), component_arg],
         ) {
             self.cleanup_staging_dir(&stage_dir);
-            self.stop_presenter("launch request failed");
+            self.stop_presenters_for_package(package, "launch request failed");
             return ControlResponse::error(format!("launch: {e}"));
         }
         let completion = match self.wait_for_op(&id, Duration::from_secs(80)) {
@@ -1456,9 +1447,21 @@ done
                 .or(cached_component)
                 .or(resolved)
                 .unwrap_or_else(|| package.to_string());
-            let msg = format!("launched {target}");
+            let launch_title = match desktop::installed_app_title(package) {
+                Ok(Some(t)) => t,
+                _ => String::new(),
+            };
+            let (display_id, _task_id) =
+                match self.request_controller_launch(package, &target, &launch_title) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        let err = format!("activity launch failed: {e}");
+                        self.log("ERROR", &format!("{err} for {package}"));
+                        return ControlResponse::failed_operation(err, result);
+                    }
+                };
+            let msg = format!("launched {target} on display {display_id}");
             self.log("INFO", &msg);
-            self.ensure_presenter(package);
             ControlResponse {
                 ok: true,
                 error: None,
@@ -1467,7 +1470,7 @@ done
                 result: Some(result),
             }
         } else {
-            self.stop_presenter("activity launch failed");
+            self.stop_presenters_for_package(package, "activity launch failed");
             let summary = Self::summarize_output(&output);
             let err = if summary.is_empty() {
                 format!(
@@ -1549,14 +1552,7 @@ exec /system/bin/cmd package uninstall --user 0 "$pkg"
                     return ControlResponse::failed_operation(err, result);
                 }
             };
-            if self
-                .presenter
-                .as_ref()
-                .map(|presenter| presenter.package == package)
-                .unwrap_or(false)
-            {
-                self.stop_presenter("application uninstalled");
-            }
+            self.stop_presenters_for_package(package, "application uninstalled");
             let msg = format!("uninstalled package {package} ({})", shortcut.describe());
             self.log("INFO", &msg);
             ControlResponse {
@@ -1624,57 +1620,256 @@ exec /system/bin/cmd package uninstall --user 0 "$pkg"
         }
     }
 
-    fn stop_presenter(&mut self, reason: &str) {
-        if let Some(mut presenter) = self.presenter.take() {
+    fn wm_dir(&self) -> PathBuf {
+        self.layout.data_dir.join(".droidlinux-wm")
+    }
+
+    fn prepare_wm_dir(&mut self) {
+        let dir = self.wm_dir();
+        if let Err(e) = fs::create_dir_all(&dir) {
+            self.log("WARN", &format!("create wm dir {}: {e}", dir.display()));
+            return;
+        }
+        let _ = fs::set_permissions(&dir, fs::Permissions::from_mode(0o777));
+        if let Ok(entries) = fs::read_dir(&dir) {
+            for entry in entries.flatten() {
+                let name = entry.file_name();
+                let name = name.to_string_lossy();
+                if name == "controller.sock"
+                    || name == "input.sock"
+                    || name.starts_with("frame-")
+                    || name.starts_with("display-")
+                    || name.starts_with("back-")
+                {
+                    let _ = fs::remove_file(entry.path());
+                }
+            }
+        }
+    }
+
+    fn drop_controller(&mut self) {
+        self.controller = None;
+        self.controller_retry_at = Some(Instant::now() + Duration::from_millis(100));
+    }
+
+    fn ensure_controller_connection(&mut self) -> Result<(), String> {
+        if self.controller.is_some() {
+            return Ok(());
+        }
+        if let Some(at) = self.controller_retry_at {
+            if Instant::now() < at {
+                return Err("controller reconnect pending".into());
+            }
+        }
+        let path = self.wm_dir().join("controller.sock");
+        match UnixStream::connect(&path) {
+            Ok(stream) => {
+                let _ = stream.set_nonblocking(true);
+                self.controller = Some(ControllerConnection {
+                    stream,
+                    read_buf: Vec::new(),
+                    next_req: 1,
+                });
+                self.controller_retry_at = None;
+                self.log("INFO", "connected to guest window controller");
+                Ok(())
+            }
+            Err(e) => {
+                self.controller_retry_at = Some(Instant::now() + Duration::from_millis(100));
+                Err(format!("connect {}: {e}", path.display()))
+            }
+        }
+    }
+
+    fn send_controller_line(&mut self, line: &str) -> Result<(), String> {
+        let Some(controller) = self.controller.as_mut() else {
+            return Err("controller not connected".into());
+        };
+        let bytes = line.as_bytes();
+        let mut offset = 0usize;
+        let deadline = Instant::now() + Duration::from_millis(500);
+        while offset < bytes.len() {
+            match controller.stream.write(&bytes[offset..]) {
+                Ok(0) => return Err("controller write zero".into()),
+                Ok(n) => offset += n,
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    if Instant::now() >= deadline {
+                        return Err("controller write timeout".into());
+                    }
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(format!("controller write: {e}")),
+            }
+        }
+        Ok(())
+    }
+
+    fn handle_controller_line(&mut self, line: &str) {
+        let parts: Vec<&str> = line.split('\t').collect();
+        if parts.is_empty() {
+            return;
+        }
+        match parts[0] {
+            "WINDOW" | "UPDATE" => {
+                if parts.len() < 6 {
+                    return;
+                }
+                let Ok(display_id) = parts[1].parse::<i64>() else {
+                    return;
+                };
+                let _task_id = parts[2].parse::<i64>().unwrap_or(0);
+                let package = parts[3].to_string();
+                let title = parts[4].to_string();
+                let back = parts[5] == "1";
+                let back_path = self.wm_dir().join(format!("back-{display_id}"));
+                let _ = fs::write(&back_path, if back { "1\n" } else { "0\n" });
+                if parts[0] == "WINDOW" && !self.presenters.contains_key(&display_id) {
+                    self.spawn_presenter_for(display_id, &package, &title);
+                }
+            }
+            "REMOVED" => {
+                if parts.len() < 2 {
+                    return;
+                }
+                if let Ok(display_id) = parts[1].parse::<i64>() {
+                    self.stop_presenter_for(display_id, "Android task removed");
+                }
+            }
+            "LAUNCHED" => {
+                if parts.len() < 6 {
+                    return;
+                }
+                let req = parts[1].to_string();
+                let ok = parts[2] == "ok";
+                let display_id = parts[3].parse::<i64>().unwrap_or(0);
+                let task_id = parts[4].parse::<i64>().unwrap_or(0);
+                let message = parts[5].to_string();
+                self.launch_results.insert(
+                    req,
+                    ControllerLaunchResult {
+                        ok,
+                        display_id,
+                        task_id,
+                        message,
+                    },
+                );
+            }
+            _ => {}
+        }
+    }
+
+    fn drain_controller(&mut self) {
+        if self.controller.is_none() {
+            let now = Instant::now();
+            if self.controller_retry_at.map(|at| now >= at).unwrap_or(true) {
+                let _ = self.ensure_controller_connection();
+            }
+            if self.controller.is_none() {
+                return;
+            }
+        }
+        let mut lines: Vec<String> = Vec::new();
+        let mut closed = false;
+        if let Some(controller) = self.controller.as_mut() {
+            let mut buf = [0u8; 8192];
+            loop {
+                match controller.stream.read(&mut buf) {
+                    Ok(0) => {
+                        closed = true;
+                        break;
+                    }
+                    Ok(n) => controller.read_buf.extend_from_slice(&buf[..n]),
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(_) => {
+                        closed = true;
+                        break;
+                    }
+                }
+            }
+            loop {
+                let Some(pos) = controller.read_buf.iter().position(|&b| b == b'\n') else {
+                    break;
+                };
+                let line: Vec<u8> = controller.read_buf.drain(..=pos).collect();
+                let line = String::from_utf8_lossy(&line[..line.len() - 1]).into_owned();
+                if !line.is_empty() {
+                    lines.push(line);
+                }
+            }
+            if controller.read_buf.len() > 1024 * 1024 {
+                controller.read_buf.clear();
+            }
+        }
+        for line in lines {
+            self.handle_controller_line(&line);
+        }
+        if closed {
+            self.log("WARN", "guest window controller disconnected");
+            self.drop_controller();
+        }
+    }
+
+    fn stop_presenter_for(&mut self, display_id: i64, reason: &str) {
+        if let Some(mut presenter) = self.presenters.remove(&display_id) {
             let pid = presenter.child.id();
             let _ = presenter.child.kill();
             let _ = presenter.child.wait();
             self.log(
                 "INFO",
                 &format!(
-                    "stopped presenter pid={pid} for {} ({reason})",
+                    "stopped presenter pid={pid} for {} display={display_id} ({reason})",
                     presenter.package
                 ),
             );
         }
+        let _ = fs::remove_file(self.wm_dir().join(format!("display-{display_id}.cfg")));
+        let _ = fs::remove_file(self.wm_dir().join(format!("back-{display_id}")));
+    }
+
+    fn stop_presenters_for_package(&mut self, package: &str, reason: &str) {
+        let ids: Vec<i64> = self
+            .presenters
+            .iter()
+            .filter(|(_, p)| p.package == package)
+            .map(|(id, _)| *id)
+            .collect();
+        for id in ids {
+            self.stop_presenter_for(id, reason);
+        }
+    }
+
+    fn stop_all_presenters(&mut self, reason: &str) {
+        let ids: Vec<i64> = self.presenters.keys().copied().collect();
+        for id in ids {
+            self.stop_presenter_for(id, reason);
+        }
     }
 
     fn reap_presenter(&mut self) {
-        let exited = match self.presenter.as_mut() {
-            Some(presenter) => match presenter.child.try_wait() {
-                Ok(Some(status)) => Some((presenter.child.id(), presenter.package.clone(), status)),
-                _ => None,
-            },
-            None => None,
-        };
-        if let Some((pid, package, status)) = exited {
-            self.presenter = None;
+        let mut exited: Vec<(i64, u32, String, std::process::ExitStatus)> = Vec::new();
+        for (display_id, presenter) in self.presenters.iter_mut() {
+            if let Ok(Some(status)) = presenter.child.try_wait() {
+                exited.push((
+                    *display_id,
+                    presenter.child.id(),
+                    presenter.package.clone(),
+                    status,
+                ));
+            }
+        }
+        for (display_id, pid, package, status) in exited {
+            self.presenters.remove(&display_id);
             self.log(
                 "INFO",
-                &format!("presenter pid={pid} for {package} exited status={status}"),
+                &format!(
+                    "presenter pid={pid} for {package} display={display_id} exited status={status}"
+                ),
             );
-            // Close the Android app when its window closes so it does not
-            // keep running in the background and consume memory.
-            let id = self.allocate_op_id("force-stop");
-            if let Ok(stage_dir) = self.ensure_staging_dir(&id) {
-                let guest_dir = format!("/data/.droidlinux-staging/{id}");
-                let guest_output = format!("{guest_dir}/output");
-                let script = r#"out="$1"; pkg="$2"; exec >"$out" 2>&1
-exec /system/bin/cmd activity force-stop "$pkg"
-"#;
-                if self
-                    .spawn_op_task(
-                        &id,
-                        "force-stop",
-                        script,
-                        vec![guest_output, package.clone()],
-                    )
-                    .is_ok()
-                {
-                    let _ = self.wait_for_op(&id, std::time::Duration::from_secs(30));
-                }
-                self.cleanup_staging_dir(&stage_dir);
-            }
+            let _ = self.send_controller_line(&format!("CLOSE\t{display_id}\n"));
+            let _ = fs::remove_file(self.wm_dir().join(format!("display-{display_id}.cfg")));
+            let _ = fs::remove_file(self.wm_dir().join(format!("back-{display_id}")));
             self.schedule_idle_shutdown();
         }
     }
@@ -1930,24 +2125,25 @@ exec /system/bin/cmd activity force-stop "$pkg"
         }
     }
 
-    fn ensure_presenter(&mut self, package: &str) {
-        let title = match desktop::installed_app_title(package) {
-            Ok(Some(title)) => title,
-            Ok(None) => package.to_string(),
-            Err(e) => {
-                self.log(
-                    "WARN",
-                    &format!("presenter: cannot read desktop entry for {package}: {e}"),
-                );
-                package.to_string()
+    fn spawn_presenter_for(&mut self, display_id: i64, package: &str, title_hint: &str) {
+        if self.presenters.contains_key(&display_id) {
+            return;
+        }
+        let title = if !title_hint.is_empty() {
+            title_hint.to_string()
+        } else {
+            match desktop::installed_app_title(package) {
+                Ok(Some(title)) => title,
+                Ok(None) => package.to_string(),
+                Err(e) => {
+                    self.log(
+                        "WARN",
+                        &format!("presenter: cannot read desktop entry for {package}: {e}"),
+                    );
+                    package.to_string()
+                }
             }
         };
-        if let Some(presenter) = self.presenter.as_ref() {
-            if presenter.package == package && presenter.title == title {
-                return;
-            }
-        }
-        self.stop_presenter("switching application");
         let bin = match find_presenter_bin() {
             Ok(bin) => bin,
             Err(e) => {
@@ -1960,7 +2156,11 @@ exec /system/bin/cmd activity force-stop "$pkg"
             .data_dir
             .join(".droidlinux-display")
             .join("frame.bin");
-        let _ = fs::remove_file(frame.with_file_name("display.cfg"));
+        let wm_dir = self.wm_dir();
+        let display_socket = wm_dir.join(format!("frame-{display_id}.sock"));
+        let control = wm_dir.join(format!("display-{display_id}.cfg"));
+        let back_file = wm_dir.join(format!("back-{display_id}"));
+        let input_socket = wm_dir.join("input.sock");
         let log_path = self.layout.logs_dir.join("presenter.log");
         let log = match OpenOptions::new()
             .create(true)
@@ -1992,17 +2192,24 @@ exec /system/bin/cmd activity force-stop "$pkg"
             }
         };
         let app_id = format!("droidlinux-{package}");
-        let input_socket = self.layout.data_dir.join(".droidlinux-input.sock");
         let mut command = Command::new(&bin);
         command
             .arg("--frame")
             .arg(&frame)
+            .arg("--display-socket")
+            .arg(&display_socket)
+            .arg("--display-id")
+            .arg(display_id.to_string())
             .arg("--title")
             .arg(&title)
             .arg("--app-id")
             .arg(&app_id)
+            .arg("--control")
+            .arg(&control)
             .arg("--input-socket")
             .arg(&input_socket)
+            .arg("--back-file")
+            .arg(&back_file)
             .stdin(Stdio::null())
             .stdout(Stdio::from(stdout))
             .stderr(Stdio::from(stderr));
@@ -2011,17 +2218,73 @@ exec /system/bin/cmd activity force-stop "$pkg"
                 let pid = child.id();
                 self.log(
                     "INFO",
-                    &format!("started presenter pid={pid} for {package} title={title:?}"),
+                    &format!(
+                        "started presenter pid={pid} for {package} display={display_id} title={title:?}"
+                    ),
                 );
-                self.presenter = Some(PresenterHandle {
-                    child,
-                    package: package.to_string(),
-                    title,
-                });
+                self.presenters.insert(
+                    display_id,
+                    PresenterHandle {
+                        child,
+                        package: package.to_string(),
+                    },
+                );
             }
             Err(e) => {
                 self.log("ERROR", &format!("presenter: spawn {}: {e}", bin.display()));
             }
+        }
+    }
+
+    fn request_controller_launch(
+        &mut self,
+        package: &str,
+        component: &str,
+        title: &str,
+    ) -> Result<(i64, i64), String> {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            match self.ensure_controller_connection() {
+                Ok(()) => break,
+                Err(e) => {
+                    if Instant::now() >= deadline {
+                        return Err(e);
+                    }
+                    self.drain_session_events();
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            }
+        }
+        let req = {
+            let controller = self.controller.as_mut().unwrap();
+            let req = controller.next_req;
+            controller.next_req += 1;
+            req.to_string()
+        };
+        let clean = |s: &str| s.replace(['\t', '\n', '\r'], " ");
+        let line = format!(
+            "LAUNCH\t{req}\t{}\t{}\t{}\n",
+            clean(package),
+            clean(component),
+            clean(title)
+        );
+        self.send_controller_line(&line)?;
+        loop {
+            self.drain_controller();
+            if let Some(result) = self.launch_results.remove(&req) {
+                if result.ok {
+                    return Ok((result.display_id, result.task_id));
+                }
+                return Err(if result.message.is_empty() {
+                    "guest controller launch failed".into()
+                } else {
+                    result.message
+                });
+            }
+            if Instant::now() >= deadline {
+                return Err("timed out waiting for guest controller launch".into());
+            }
+            std::thread::sleep(Duration::from_millis(5));
         }
     }
 
@@ -2052,7 +2315,8 @@ exec /system/bin/cmd activity force-stop "$pkg"
         self.stopping_for_idle = false;
         self.idle_stop_deadline = None;
         self.log("INFO", "shutdown requested");
-        self.stop_presenter("daemon shutdown");
+        self.stop_all_presenters("daemon shutdown");
+        self.drop_controller();
         self.stop_gpu_daemon("daemon shutdown");
         let grace = self.cfg.daemon.shutdown_grace_ms;
         if let Some(session) = self.session.as_mut() {
@@ -2204,6 +2468,7 @@ exec /system/bin/cmd activity force-stop "$pkg"
                 }
             }
             self.reap_session();
+            self.drain_controller();
             self.reap_presenter();
             self.reap_gpu_daemon();
             if !self.shutting_down && (self.session.is_some() || self.session_desired) {
@@ -2396,7 +2661,10 @@ fn main() {
         session_error: None,
         tasks,
         pending_ops: HashMap::new(),
-        presenter: None,
+        presenters: HashMap::new(),
+        controller: None,
+        controller_retry_at: None,
+        launch_results: HashMap::new(),
         gpu_daemon: None,
         allocator_daemon: None,
         gpu_retry_at: None,

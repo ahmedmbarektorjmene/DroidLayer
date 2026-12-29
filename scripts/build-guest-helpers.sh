@@ -117,7 +117,9 @@ javac -source 8 -target 8 -Xlint:-options \
   -cp "$WORK/launcher-stub-classes:$ANDROID_JAR" \
   -d "$WORK/launcher-classes" \
   "$ROOT/android/launcher/SystemServerLauncher.java" \
-  "$ROOT/android/launcher/HostNetworkAgent.java"
+  "$ROOT/android/launcher/HostNetworkAgent.java" \
+  "$ROOT/android/launcher/DroidlinuxSink.java" \
+  "$ROOT/android/launcher/DroidlinuxWindowManager.java"
 
 (cd "$WORK/launcher-classes" && jar cf "$WORK/launcher-classes.jar" .)
 

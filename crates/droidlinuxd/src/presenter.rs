@@ -13,8 +13,7 @@ mod input;
 use std::fs::{self, File};
 use std::io::Write;
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd, RawFd};
-use std::os::unix::fs::PermissionsExt;
-use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{Ordering, fence};
 use std::time::{Duration, Instant};
@@ -22,7 +21,7 @@ use wayland_client::protocol::{
     wl_buffer, wl_compositor, wl_keyboard, wl_pointer, wl_region, wl_registry, wl_seat, wl_shm,
     wl_shm_pool, wl_subcompositor, wl_subsurface, wl_surface,
 };
-use wayland_client::{Connection, Dispatch, QueueHandle, WEnum, delegate_noop};
+use wayland_client::{Connection, Dispatch, Proxy, QueueHandle, WEnum, delegate_noop};
 use wayland_protocols::wp::cursor_shape::v1::client::{
     wp_cursor_shape_device_v1, wp_cursor_shape_manager_v1,
 };
@@ -46,6 +45,11 @@ const REFERENCE_DPI: f64 = 160.0;
 const MIN_DPI: f64 = 120.0;
 const MAX_DPI: f64 = 640.0;
 const RESIZE_SETTLE_DELAY: Duration = Duration::from_millis(80);
+const TITLEBAR_HEIGHT: u32 = 36;
+const BACK_HIT_X0: f64 = 8.0;
+const BACK_HIT_X1: f64 = 44.0;
+const BACK_HIT_Y0: f64 = 4.0;
+const BACK_HIT_Y1: f64 = 32.0;
 
 const DISPLAY_FRAME_MAGIC: u32 = 0x4644_4c41; // "ALDF"
 const DISPLAY_FRAME_VERSION: u32 = 1;
@@ -368,6 +372,55 @@ impl DisplayFrameSocket {
 /// roughly constant across window sizes makes UI elements scale with the
 /// desktop window instead of becoming tiny in large windows or oversized in
 /// small ones.
+fn paint_titlebar(pixels: &mut [u32], width: u32, height: u32, back_available: bool) {
+    if width == 0 || height == 0 {
+        return;
+    }
+    let w = width as usize;
+    let tb_h = TITLEBAR_HEIGHT.min(height) as usize;
+    let bar = 0xff333333u32;
+    for y in 0..tb_h {
+        for x in 0..w {
+            pixels[y * w + x] = bar;
+        }
+    }
+    let mut put = |x: i32, y: i32, color: u32| {
+        if x >= 0 && y >= 0 && (x as u32) < width && (y as u32) < tb_h as u32 {
+            pixels[(y as usize) * w + (x as usize)] = color;
+        }
+    };
+    let back_color = if back_available {
+        0xfff0f0f0
+    } else {
+        0xff777777
+    };
+    let cy = (tb_h / 2) as i32;
+    for i in 0..7 {
+        put(27 - i, cy - 7 + i, back_color);
+        put(27 - i, cy + 7 - i, back_color);
+    }
+    let right = width as i32;
+    let fg = 0xffd8d8d8;
+    // minimize
+    for x in (right - 98)..(right - 82) {
+        put(x, cy, fg);
+    }
+    // maximize
+    for x in (right - 66)..(right - 50) {
+        put(x, cy - 6, fg);
+        put(x, cy + 6, fg);
+    }
+    for y in (cy - 6)..=(cy + 6) {
+        put(right - 66, y, fg);
+        put(right - 51, y, fg);
+    }
+    // close
+    for i in 0..11 {
+        put(right - 32 + i, cy - 5 + i, fg);
+        put(right - 32 + i, cy + 5 - i, fg);
+    }
+}
+
 fn density_for_size(width: u32, height: u32) -> u32 {
     if width == 0 || height == 0 {
         return REFERENCE_DPI as u32;
@@ -704,11 +757,16 @@ enum BufferSlot {
 }
 
 struct State {
+    display_id: u64,
     title: String,
     app_id: String,
     control_path: PathBuf,
     input_path: PathBuf,
-    input_listener: Option<UnixListener>,
+    back_file: Option<PathBuf>,
+    back_available: bool,
+    last_back_check: Instant,
+    pointer_on_titlebar: bool,
+    maximized: bool,
     input_client: Option<UnixStream>,
     input_pending: Vec<u8>,
     key_translator: input::KeyTranslator,
@@ -774,18 +832,24 @@ struct State {
 
 impl State {
     fn new(
+        display_id: u64,
         title: String,
         app_id: String,
         control_path: PathBuf,
         input_path: PathBuf,
-        input_listener: Option<UnixListener>,
+        back_file: Option<PathBuf>,
     ) -> Self {
         Self {
+            display_id,
             title,
             app_id,
             control_path,
             input_path,
-            input_listener,
+            back_file,
+            back_available: false,
+            last_back_check: Instant::now(),
+            pointer_on_titlebar: false,
+            maximized: false,
             input_client: None,
             input_pending: Vec::new(),
             key_translator: input::KeyTranslator::new(),
@@ -852,12 +916,30 @@ impl State {
 
     fn send_input(&mut self, command: String) {
         if self.input_client.is_none() {
+            self.try_connect_input();
+        }
+        if self.input_client.is_none() {
             return;
         }
         if self.input_pending.len() > 262144 {
             self.input_pending.clear();
         }
-        self.input_pending.extend_from_slice(command.as_bytes());
+        for line in command.split_inclusive('\n') {
+            self.input_pending
+                .extend_from_slice(format!("{} {line}", self.display_id).as_bytes());
+        }
+    }
+
+    fn try_connect_input(&mut self) {
+        if self.input_client.is_some() {
+            return;
+        }
+        if let Ok(stream) = std::os::unix::net::UnixStream::connect(&self.input_path) {
+            if stream.set_nonblocking(true).is_ok() {
+                self.input_client = Some(stream);
+                self.input_pending.clear();
+            }
+        }
     }
 
     fn flush_input(&mut self) {
@@ -895,26 +977,8 @@ impl State {
     }
 
     fn handle_input_io(&mut self) {
-        loop {
-            let accepted = match self.input_listener.as_ref() {
-                Some(listener) => match listener.accept() {
-                    Ok((stream, _)) => Some(stream),
-                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => None,
-                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                    Err(e) => {
-                        eprintln!("droidlinux-presenter: input accept: {e}");
-                        None
-                    }
-                },
-                None => None,
-            };
-            let Some(stream) = accepted else {
-                break;
-            };
-            let _ = stream.set_nonblocking(true);
-            self.input_client = Some(stream);
-            self.input_pending.clear();
-            eprintln!("droidlinux-presenter: input bridge connected");
+        if self.input_client.is_none() {
+            self.try_connect_input();
         }
         self.flush_input();
     }
@@ -965,7 +1029,7 @@ impl State {
     fn pointer_enter(&mut self, x: f64, y: f64) {
         self.pointer_surface_x = x;
         self.pointer_surface_y = y;
-        if self.pointer_entered {
+        if self.pointer_on_titlebar || self.pointer_entered {
             return;
         }
         self.pointer_entered = true;
@@ -978,7 +1042,7 @@ impl State {
     fn pointer_motion(&mut self, x: f64, y: f64) {
         self.pointer_surface_x = x;
         self.pointer_surface_y = y;
-        if !self.pointer_entered {
+        if self.pointer_on_titlebar || !self.pointer_entered {
             return;
         }
         if self.pointer_buttons != 0 {
@@ -1019,9 +1083,44 @@ impl State {
             self.pointer_hovering = false;
         }
         self.pointer_entered = false;
+        self.pointer_on_titlebar = false;
+    }
+
+    fn titlebar_click(&mut self) {
+        let x = self.pointer_surface_x;
+        let y = self.pointer_surface_y;
+        let w = self.target_width as f64;
+        if x >= BACK_HIT_X0 && x < BACK_HIT_X1 && y >= BACK_HIT_Y0 && y < BACK_HIT_Y1 {
+            self.send_input(String::from("B\n"));
+            return;
+        }
+        if y < TITLEBAR_HEIGHT as f64 {
+            if x > w - 38.0 {
+                self.running = false;
+            } else if x > w - 72.0 {
+                self.maximized = !self.maximized;
+                if let Some(toplevel) = self.toplevel.as_ref() {
+                    if self.maximized {
+                        toplevel.set_maximized();
+                    } else {
+                        toplevel.unset_maximized();
+                    }
+                }
+            } else if x > w - 106.0 {
+                if let Some(toplevel) = self.toplevel.as_ref() {
+                    toplevel.set_minimized();
+                }
+            }
+        }
     }
 
     fn pointer_button(&mut self, button: u32, pressed: bool) {
+        if self.pointer_on_titlebar {
+            if pressed && button == 0x110 {
+                self.titlebar_click();
+            }
+            return;
+        }
         let Some(mask) = mouse_button_mask(button) else {
             return;
         };
@@ -1093,7 +1192,7 @@ impl State {
         if v == 0.0 && h == 0.0 {
             return;
         }
-        if !self.pointer_entered {
+        if self.pointer_on_titlebar || !self.pointer_entered {
             return;
         }
         if self.pointer_buttons == 0 {
@@ -1156,9 +1255,28 @@ impl State {
             return;
         };
         let decoration = manager.get_toplevel_decoration(toplevel, qh, ());
-        decoration.set_mode(zxdg_toplevel_decoration_v1::Mode::ServerSide);
+        decoration.set_mode(zxdg_toplevel_decoration_v1::Mode::ClientSide);
         surface.commit();
         self.decoration = Some(decoration);
+    }
+
+    fn poll_back_file(&mut self) -> bool {
+        if self.last_back_check.elapsed() < Duration::from_millis(100) {
+            return false;
+        }
+        self.last_back_check = Instant::now();
+        let Some(path) = self.back_file.as_ref() else {
+            return false;
+        };
+        let next = fs::read_to_string(path)
+            .map(|s| s.trim() == "1")
+            .unwrap_or(self.back_available);
+        if next != self.back_available {
+            self.back_available = next;
+            true
+        } else {
+            false
+        }
     }
 
     fn set_content_opaque(&self, width: u32, height: u32, qh: &QueueHandle<Self>) {
@@ -1193,16 +1311,23 @@ impl State {
             ) {
                 let sub = subcompositor.get_subsurface(content, surface, qh, ());
                 self.content_subsurface = Some(sub.clone());
-                sub.set_position(0, 0);
+                sub.set_position(0, TITLEBAR_HEIGHT as i32);
             }
         }
     }
 
-    fn ensure_parent_buffer(&mut self, qh: &QueueHandle<Self>, width: u32, height: u32) {
+    fn ensure_parent_buffer(
+        &mut self,
+        qh: &QueueHandle<Self>,
+        width: u32,
+        height: u32,
+        force: bool,
+    ) {
         if width == 0 || height == 0 {
             return;
         }
-        if self.parent_buffer.is_some()
+        if !force
+            && self.parent_buffer.is_some()
             && self.parent_width == width
             && self.parent_height == height
         {
@@ -1219,7 +1344,7 @@ impl State {
             return;
         };
         let fd =
-            unsafe { libc::memfd_create(b"droidlinux-bg ".as_ptr().cast(), libc::MFD_CLOEXEC) };
+            unsafe { libc::memfd_create(b"droidlinux-bg\0".as_ptr().cast(), libc::MFD_CLOEXEC) };
         if fd < 0 {
             return;
         }
@@ -1245,6 +1370,7 @@ impl State {
             let pixels =
                 std::slice::from_raw_parts_mut(ptr.cast::<u32>(), width as usize * height as usize);
             pixels.fill(0xff2c2820);
+            paint_titlebar(pixels, width, height, self.back_available);
             libc::munmap(ptr.cast::<libc::c_void>(), size as usize);
         }
         let owned = unsafe { OwnedFd::from_raw_fd(fd) };
@@ -1427,7 +1553,7 @@ impl State {
             self.ensure_subsurface(qh);
             self.set_content_opaque(target_width, target_height, qh);
         }
-        self.ensure_parent_buffer(qh, target_width, target_height);
+        self.ensure_parent_buffer(qh, target_width, target_height + TITLEBAR_HEIGHT, false);
         if let Some(surface) = self.content_surface.as_ref().or(self.surface.as_ref()) {
             surface.attach(Some(&copied), 0, 0);
             surface.damage(0, 0, target_width as i32, target_height as i32);
@@ -1537,7 +1663,15 @@ impl State {
             self.last_opaque = (target_width, target_height);
         }
         self.ensure_subsurface(qh);
-        self.ensure_parent_buffer(qh, target_width, target_height);
+        self.ensure_parent_buffer(qh, target_width, target_height + TITLEBAR_HEIGHT, false);
+        if let Some(xs) = self.xdg_surface.as_ref() {
+            xs.set_window_geometry(
+                0,
+                0,
+                target_width as i32,
+                (target_height + TITLEBAR_HEIGHT) as i32,
+            );
+        }
         let Some(content) = self.content_surface.as_ref() else {
             return false;
         };
@@ -1558,9 +1692,7 @@ impl State {
 
 impl Drop for State {
     fn drop(&mut self) {
-        self.input_listener = None;
         self.input_client = None;
-        let _ = fs::remove_file(&self.input_path);
         for b in self.buffers.drain(..) {
             b.buffer.destroy();
         }
@@ -1731,12 +1863,26 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
         match event {
             wl_pointer::Event::Enter {
                 serial,
+                surface,
                 surface_x,
                 surface_y,
-                ..
             } => {
                 state.pointer_enter_serial = Some(serial);
-                state.pointer_enter(surface_x, surface_y);
+                let on_titlebar = state
+                    .surface
+                    .as_ref()
+                    .map(|parent| parent.id() == surface.id())
+                    .unwrap_or(false);
+                if state.pointer_entered {
+                    state.pointer_leave();
+                }
+                state.pointer_on_titlebar = on_titlebar;
+                if !on_titlebar {
+                    state.pointer_enter(surface_x, surface_y);
+                } else {
+                    state.pointer_surface_x = surface_x;
+                    state.pointer_surface_y = surface_y;
+                }
                 if let Some(device) = state.cursor_shape_device.as_ref() {
                     device.set_shape(serial, wp_cursor_shape_device_v1::Shape::Default);
                 }
@@ -1899,18 +2045,8 @@ impl Dispatch<wl_buffer::WlBuffer, BufferSlot> for State {
                     }
                 }
                 BufferSlot::Dmabuf(index) => {
-                    let released = if let Some(b) = state.dmabuf_buffers.get_mut(index) {
-                        if b.busy {
-                            b.busy = false;
-                            Some(b.seq)
-                        } else {
-                            None
-                        }
-                    } else {
-                        None
-                    };
-                    if let Some(seq) = released {
-                        state.pending_release_acks.push(seq);
+                    if let Some(b) = state.dmabuf_buffers.get_mut(index) {
+                        b.busy = false;
                     }
                 }
             }
@@ -1973,12 +2109,13 @@ impl Dispatch<xdg_surface::XdgSurface, ()> for State {
             xdg_surface.ack_configure(serial);
             state.configured = true;
             if let Some((width, height)) = state.pending_size.take() {
+                let content_height = height.saturating_sub(TITLEBAR_HEIGHT).max(1);
                 if width > 0
                     && height > 0
-                    && (width != state.target_width || height != state.target_height)
+                    && (width != state.target_width || content_height != state.target_height)
                 {
                     state.target_width = width;
-                    state.target_height = height;
+                    state.target_height = content_height;
                     state.settle_since = Some(Instant::now());
                 }
             } else if state.target_width == 0 || state.target_height == 0 {
@@ -1993,9 +2130,10 @@ impl Dispatch<xdg_surface::XdgSurface, ()> for State {
             }
             let (width, height) = (state.target_width, state.target_height);
             if width > 0 && height > 0 {
-                state.ensure_parent_buffer(qh, width, height);
+                let full_height = height + TITLEBAR_HEIGHT;
+                state.ensure_parent_buffer(qh, width, full_height, false);
                 if let Some(xs) = state.xdg_surface.as_ref() {
-                    xs.set_window_geometry(0, 0, width as i32, height as i32);
+                    xs.set_window_geometry(0, 0, width as i32, full_height as i32);
                 }
             }
             if let Some(surface) = state.surface.as_ref() {
@@ -2033,19 +2171,23 @@ impl Dispatch<xdg_toplevel::XdgToplevel, ()> for State {
 struct Args {
     frame: PathBuf,
     display_socket: PathBuf,
+    display_id: u64,
     title: String,
     app_id: String,
     control: PathBuf,
     input_socket: PathBuf,
+    back_file: Option<PathBuf>,
 }
 
 fn parse_args() -> Result<Args, String> {
     let mut frame = None;
     let mut display_socket = None;
+    let mut display_id = 1u64;
     let mut title = None;
     let mut app_id = None;
     let mut control = None;
     let mut input_socket = None;
+    let mut back_file = None;
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
         let value = it
@@ -2054,76 +2196,48 @@ fn parse_args() -> Result<Args, String> {
         match arg.as_str() {
             "--frame" => frame = Some(PathBuf::from(value)),
             "--display-socket" => display_socket = Some(PathBuf::from(value)),
+            "--display-id" => {
+                display_id = value.parse().map_err(|_| "bad --display-id".to_string())?
+            }
             "--title" => title = Some(value),
             "--app-id" => app_id = Some(value),
             "--control" => control = Some(PathBuf::from(value)),
             "--input-socket" => input_socket = Some(PathBuf::from(value)),
+            "--back-file" => back_file = Some(PathBuf::from(value)),
             other => return Err(format!("unknown argument: {other}")),
         }
     }
     let frame = frame.ok_or("--frame is required")?;
     let display_socket = display_socket.unwrap_or_else(|| frame.with_file_name("display.sock"));
     let control = control.unwrap_or_else(|| frame.with_file_name("display.cfg"));
-    let input_socket = input_socket.unwrap_or_else(|| {
-        frame
-            .parent()
-            .and_then(|p| p.parent())
-            .map(|p| p.join(".droidlinux-input.sock"))
-            .unwrap_or_else(|| PathBuf::from("/data/.droidlinux-input.sock"))
-    });
+    let input_socket =
+        input_socket.unwrap_or_else(|| PathBuf::from("/data/.droidlinux-wm/input.sock"));
     Ok(Args {
         frame,
         display_socket,
+        display_id,
         title: title.unwrap_or_else(|| "Android app".into()),
         app_id: app_id.unwrap_or_else(|| "droidlinux".into()),
         control,
         input_socket,
+        back_file,
     })
 }
 
 fn run() -> Result<(), String> {
     let args = parse_args()?;
-    if let Some(parent) = args.input_socket.parent() {
-        if let Err(e) = fs::create_dir_all(parent) {
-            eprintln!("droidlinux-presenter: create input socket dir: {e}");
-        }
-    }
-    let _ = fs::remove_file(&args.input_socket);
-    let input_listener = match UnixListener::bind(&args.input_socket) {
-        Ok(listener) => {
-            if let Err(e) =
-                fs::set_permissions(&args.input_socket, fs::Permissions::from_mode(0o666))
-            {
-                eprintln!("droidlinux-presenter: chmod input socket: {e}");
-            }
-            match listener.set_nonblocking(true) {
-                Ok(()) => Some(listener),
-                Err(e) => {
-                    eprintln!("droidlinux-presenter: input socket nonblocking: {e}");
-                    None
-                }
-            }
-        }
-        Err(e) => {
-            eprintln!(
-                "droidlinux-presenter: bind input socket {}: {e}",
-                args.input_socket.display()
-            );
-            None
-        }
-    };
-
     let conn = Connection::connect_to_env().map_err(|e| format!("Wayland connect: {e}"))?;
     let mut queue = conn.new_event_queue();
     let qh = queue.handle();
     let display = conn.display();
     display.get_registry(&qh, ());
     let mut state = State::new(
+        args.display_id,
         args.title,
         args.app_id,
         args.control,
         args.input_socket,
-        input_listener,
+        args.back_file,
     );
     queue
         .roundtrip(&mut state)
@@ -2144,11 +2258,6 @@ fn run() -> Result<(), String> {
         conn.flush().map_err(|e| format!("Wayland flush: {e}"))?;
         if let Some(guard) = conn.prepare_read() {
             let wayland_fd = guard.connection_fd().as_raw_fd();
-            let listener_fd = state
-                .input_listener
-                .as_ref()
-                .map(|listener| listener.as_raw_fd())
-                .unwrap_or(-1);
             let client_fd = state
                 .input_client
                 .as_ref()
@@ -2165,11 +2274,6 @@ fn run() -> Result<(), String> {
                 libc::pollfd {
                     fd: wayland_fd,
                     events: libc::POLLIN,
-                    revents: 0,
-                },
-                libc::pollfd {
-                    fd: listener_fd,
-                    events: if listener_fd >= 0 { libc::POLLIN } else { 0 },
                     revents: 0,
                 },
                 libc::pollfd {
@@ -2215,6 +2319,29 @@ fn run() -> Result<(), String> {
         if !state.running {
             break;
         }
+        if state.poll_back_file()
+            && state.configured
+            && state.target_width > 0
+            && state.target_height > 0
+        {
+            state.ensure_parent_buffer(
+                &qh,
+                state.target_width,
+                state.target_height + TITLEBAR_HEIGHT,
+                true,
+            );
+            if let Some(xs) = state.xdg_surface.as_ref() {
+                xs.set_window_geometry(
+                    0,
+                    0,
+                    state.target_width as i32,
+                    (state.target_height + TITLEBAR_HEIGHT) as i32,
+                );
+            }
+            if let Some(surface) = state.surface.as_ref() {
+                surface.commit();
+            }
+        }
         state.maybe_publish_display_control();
 
         // Drain all published frames and keep only the newest one. Superseded
@@ -2223,9 +2350,16 @@ fn run() -> Result<(), String> {
         // its GPU acquire fence before being attached to Wayland.
         while let Some(received) = frame_socket.try_receive() {
             state.dmabuf_active = true;
+            // The presenter owns a duplicate of the dma-buf fd, so the guest
+            // sink can release its Image as soon as the frame reaches us.
+            // Waiting for wl_buffer.release would deadlock: the guest sends
+            // one frame at a time and KWin releases the previous buffer only
+            // when the next one is attached.
+            let seq = received.msg.seq;
             if let Some(old) = pending_dmabuf.replace(received) {
                 state.pending_release_acks.push(old.msg.seq);
             }
+            state.pending_release_acks.push(seq);
             pending_since = Some(Instant::now());
         }
         for seq in state.pending_release_acks.drain(..) {
@@ -2243,10 +2377,8 @@ fn run() -> Result<(), String> {
         if fence_ready {
             if let Some(received) = pending_dmabuf.take() {
                 pending_since = None;
-                let seq = received.msg.seq;
-                let presented = state.dmabuf.is_some() && state.present_dmabuf(received, &qh);
-                if !presented {
-                    state.pending_release_acks.push(seq);
+                if state.dmabuf.is_some() {
+                    state.present_dmabuf(received, &qh);
                 }
             }
         } else if let Some(since) = pending_since {
@@ -2300,7 +2432,7 @@ fn run() -> Result<(), String> {
 
 fn print_help() {
     println!(
-        "usage: droidlinux-presenter --frame PATH --title TITLE --app-id ID [--control PATH]\n\n\
+        "usage: droidlinux-presenter --frame PATH --title TITLE --app-id ID [--control PATH] [--display-socket PATH] [--display-id N] [--input-socket PATH] [--back-file PATH]\n\n\
          Presents the Android primary display frame published by the composer HAL\n\
          in a native Wayland xdg-shell window, requests the Android display size\n\
          to match the window, and adapts Android density to the window size.\n\
