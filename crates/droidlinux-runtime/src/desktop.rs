@@ -550,6 +550,20 @@ fn ensure_category_definition(paths: &DesktopPaths) -> Result<(), String> {
     if fs::read_to_string(&menu).ok().as_deref() != Some(menu_entry) {
         write_entry_atomic(&menu, menu_entry)?;
     }
+    if let Some(menus_dir) = menu.parent().and_then(Path::parent) {
+        let kmenuedit = menus_dir.join("applications-kmenuedit.menu");
+        if let Ok(existing) = fs::read_to_string(&kmenuedit) {
+            if !existing.contains("<Name>droidlinux</Name>") {
+                if let Some(idx) = existing.rfind("</Menu>") {
+                    let mut updated = String::with_capacity(existing.len() + 256);
+                    updated.push_str(&existing[..idx]);
+                    updated.push_str(" <Menu>\n  <Name>droidlinux</Name>\n  <Directory>droidlinux-category.directory</Directory>\n  <Include>\n   <Category>droidlinux</Category>\n  </Include>\n </Menu>\n");
+                    updated.push_str(&existing[idx..]);
+                    write_entry_atomic(&kmenuedit, &updated)?;
+                }
+            }
+        }
+    }
     Ok(())
 }
 
