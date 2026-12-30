@@ -1,3 +1,5 @@
+mod portal;
+
 use droidlinux_runtime::apk::preflight_apk;
 use droidlinux_runtime::bundle::Bundle;
 use droidlinux_runtime::config::{self, Profile, ResolvedConfig, RestartPolicy, TaskConfig};
@@ -2606,6 +2608,16 @@ fn main() {
             std::process::exit(2);
         }
     };
+    let wm_dir = layout.data_dir.join(".droidlinux-wm");
+    if let Err(e) = fs::create_dir_all(&wm_dir) {
+        eprintln!("andlinkd: create wm dir: {e}");
+        std::process::exit(2);
+    }
+    let _ = fs::set_permissions(&wm_dir, fs::Permissions::from_mode(0o777));
+    if let Err(e) = portal::start(&wm_dir) {
+        eprintln!("andlinkd: start host file portal broker: {e}");
+        std::process::exit(2);
+    }
     // The presenter rewrites this file for every launched window; never let a
     // previous session's window geometry leak into a fresh Android boot.
     let _ = fs::remove_file(

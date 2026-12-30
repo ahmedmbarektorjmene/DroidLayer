@@ -1,11 +1,11 @@
 ---
 name: gortex-example-gfxbench-1-dirs
-description: "Work in the example/gfxbench +1 dirs area — 130 symbols across 6 files (98% cohesion)"
+description: "Work in the example/gfxbench +1 dirs area — 129 symbols across 6 files (97% cohesion)"
 ---
 
 # example/gfxbench +1 dirs
 
-130 symbols | 6 files | 98% cohesion
+129 symbols | 6 files | 97% cohesion
 
 ## When to Use
 
@@ -21,12 +21,12 @@ Use this skill when working on files in:
 
 | File | Symbols |
 |------|---------|
-| `android/launcher/HostNetworkAgent.java` | parseConfig, destination, iface, iface, Override, ... |
-| `tests/apk/gfx-bench/src/com/example/gfxbench/BenchView.java` | primitives, start, BenchView.<init>, BenchView, lastFrameNs, ... |
-| `tests/apk/gfx-bench/src/com/example/gfxbench/GlBenchView.java` | stopRun, param, mode, context, label, ... |
-| `tests/apk/gfx-bench/src/com/example/gfxbench/MainActivity.java` | log, dumpFrameMetrics, ev, primitives, ms, ... |
-| `tests/apk/gfx-bench/src/com/example/gfxbench/ResultLog.java` | context, TAG, path, init, write, ... |
-| `tests/apk/gfx-bench/src/com/example/gfxbench/Stats.java` | count, summary, ns, sum, max, ... |
+| `android/launcher/HostNetworkAgent.java` | destination, iface, gateway, destination, content, ... |
+| `tests/apk/gfx-bench/src/com/example/gfxbench/BenchView.java` | h, frameIndex, draw, TAG, textPaint, ... |
+| `tests/apk/gfx-bench/src/com/example/gfxbench/GlBenchView.java` | renderThreadMain, mode, startRun, surfaceCreated, holder, ... |
+| `tests/apk/gfx-bench/src/com/example/gfxbench/MainActivity.java` | savedInstanceState, label, startBackground, ev, busy, ... |
+| `tests/apk/gfx-bench/src/com/example/gfxbench/ResultLog.java` | out, TAG, init, line, path, ... |
+| `tests/apk/gfx-bench/src/com/example/gfxbench/Stats.java` | max, add, Stats, summary, reset, ... |
 
 ## Entry Points
 
@@ -39,7 +39,7 @@ Use this skill when working on files in:
 ## How to Explore
 
 ```
-analyze(operation:"communities", id:"community-778")
+analyze(operation:"communities", id:"community-779")
 explore(operation:"context", task:"understand example/gfxbench +1 dirs", format:"gcx")
 relations(operation:"usages", target:{symbol:"tests/apk/gfx-bench/src/com/example/gfxbench/GlBenchView.java::GlBenchView.renderThreadMain"}, format:"gcx")
 ```

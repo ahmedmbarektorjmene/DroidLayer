@@ -645,6 +645,15 @@ public final class DroidlinuxWindowManager {
             if (intent == null || ai == null) return null;
             String targetPkg = ai.packageName;
             if (targetPkg == null && ai.applicationInfo != null) targetPkg = ai.applicationInfo.packageName;
+            if ("com.droidlinux.files".equals(targetPkg)) {
+                // The file picker is an invisible bridge to the native Linux
+                // XDG dialog. Keep it off the visible task displays so it
+                // never creates or replaces an app window.
+                Intent newIntent = new Intent(intent);
+                android.app.ActivityOptions newOpts = android.app.ActivityOptions.makeBasic();
+                newOpts.setLaunchDisplayId(PRIMARY_DISPLAY_ID);
+                return resultCtor.newInstance(newIntent, newOpts, false);
+            }
             if (isDialogPackage(targetPkg)) return null;
             if (opts != null) {
                 try {

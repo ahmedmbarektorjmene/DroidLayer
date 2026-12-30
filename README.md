@@ -140,6 +140,20 @@ by it.
   goldfish/ranchu SoC props, test-keys/userdebug identifiers and emulator RROs,
   and declares the PC features (`android.hardware.type.pc`, `com.google.desktop.gms`,
   Ethernet, USB host, freeform windows) for the Googlebook desktop experience. The rewrite is deterministic and idempotent.
+- **Host filesystem picker integration (dev payload):** Android document
+  intents (`OPEN_DOCUMENT`, `CREATE_DOCUMENT`, `OPEN_DOCUMENT_TREE`,
+  `GET_CONTENT`) are handled by the invisible `com.droidlinux.files` bridge APK
+  built by `scripts/build-files-app.sh`. It opens the native Linux XDG
+  `FileChooser` dialog through the host `droidlinuxd` portal broker over
+  `/data/.droidlinux-wm/portal.sock`; selected files are returned to apps as
+  granted content URIs while a `ContentProvider` asks the host broker for file
+  descriptors over `SCM_RIGHTS`. Host home and mounted media are visible at their
+  matching paths inside the session (`/root` is excluded), while app tasks remain
+  confined by Landlock and Android URI permissions so only user-picked documents
+  are readable. `DocumentsUI` and preinstalled Files apps are removed by
+  `scripts/patch-guest-desktop.sh`. Verified with the test picker app: the KDE
+  native file dialog listed host Downloads, returned `/home/torchi/Downloads`,
+  and the app read the selected file through the provider.
 - **Desktop-only bundle pruning:** `scripts/install.sh` invokes
   `scripts/patch-guest-desktop.sh` to remove handheld-only components from the
   staged bundle: Launcher3, QuickSearchBox, Calendar and provider, Contacts and

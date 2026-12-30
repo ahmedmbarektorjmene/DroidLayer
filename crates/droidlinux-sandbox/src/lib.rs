@@ -11,6 +11,7 @@
 //! part of this crate.
 
 pub mod cgroup;
+pub mod fuse;
 pub mod property;
 pub mod session;
 
@@ -52,6 +53,15 @@ pub struct GraphicDeviceBind {
     pub guest_path: String,
 }
 
+/// Host directory exposed inside the guest at the same absolute path. Used for
+/// the host user's home and mounted removable media so Android system and the
+/// host file-picker broker can address host files without a second filesystem.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostPathBind {
+    pub host_path: PathBuf,
+    pub guest_path: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SandboxSpec {
     pub bundle: BundleDirs,
@@ -70,6 +80,17 @@ pub struct SandboxSpec {
     pub graphics_sockets: Vec<GraphicSocketBind>,
     #[serde(default)]
     pub graphics_devices: Vec<GraphicDeviceBind>,
+    /// Host home and host-mounted media exposed read-write at matching guest
+    /// paths. `/root` is never included. Android apps still reach these files
+    /// only through granted content URIs returned by the host picker broker;
+    /// only the guest file broker (uid 0) and system services can traverse the
+    /// host home directory inode because of its normal 0710 permissions.
+    #[serde(default)]
+    pub host_paths: Vec<HostPathBind>,
+    /// Host user's home directory, mounted inside the guest as Android shared
+    /// internal storage at /storage/emulated/0 through the raw FUSE server.
+    #[serde(default)]
+    pub shared_home: Option<PathBuf>,
     /// Host directory containing the host network description (config.json),
     /// bind-mounted read-only at /run/droidlinux-net in the sandbox.
     #[serde(default)]

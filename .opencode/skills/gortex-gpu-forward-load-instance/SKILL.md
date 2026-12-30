@@ -25,16 +25,16 @@ Use this skill when working on files in:
 
 | File | Symbols |
 |------|---------|
-| `android/gpu/forward/protocol/src/generated.rs` | PFN_vkAllocateMemory, PFN_vkGetDeviceMemoryOpaqueCaptureAddress, PFN_vkCmdEndRendering, PFN_vkGetQueryPoolResults, PFN_vkCmdSetStencilOp, ... |
-| `android/gpu/forward/protocol/src/layout.rs` | shm_size, render_node, Hello, android, protocol, ... |
-| `android/gpu/forward/protocol/src/sys.rs` | base, result, fd, socket, size, ... |
-| `android/gpu/forward/server/src/compressed.rs` | Decoder, PushDescriptorSet, kernel, luts, layout, ... |
-| `android/gpu/forward/server/src/generated.rs` | gipa, gipa, load_global, handle, handle, ... |
-| `android/gpu/forward/server/src/gpu.rs` | first_nvidia, pci_address, pci, driver, render_node, ... |
-| `android/gpu/forward/server/src/main.rs` | socket, imported, load_vulkan, all_layouts, host_memory, ... |
-| `android/gpu/forward/server/src/probe.rs` | mappable_vram, memfd, vram, imported, gpu, ... |
-| `android/gpu/forward/server/src/rt.rs` | gipa, fail, unknown, imported, android, ... |
-| `android/gpu/forward/vulkan/src/rt.rs` | connect, socket_path, ensure_connected |
+| `android/gpu/forward/protocol/src/generated.rs` | PFN_vkCmdBindIndexBuffer, PFN_vkCmdBindPipeline, PFN_vkCreateSemaphore, PFN_vkCmdSetColorWriteEnableEXT, PFN_vkCmdSetDepthTestEnable, ... |
+| `android/gpu/forward/protocol/src/layout.rs` | protocol, android, Hello, magic, magic, ... |
+| `android/gpu/forward/protocol/src/sys.rs` | bytes, Shm, base, check, create, ... |
+| `android/gpu/forward/server/src/compressed.rs` | gdpa, push, storage, physical, s, ... |
+| `android/gpu/forward/server/src/generated.rs` | handle, load_instance, load_global, gipa, gipa, ... |
+| `android/gpu/forward/server/src/gpu.rs` | pci, physical, pci, first_nvidia, pci_address, ... |
+| `android/gpu/forward/server/src/main.rs` | gpu, listener, serve, socket, path, ... |
+| `android/gpu/forward/server/src/probe.rs` | memfd, probe, gdpa, device, gpu, ... |
+| `android/gpu/forward/server/src/rt.rs` | imported, fail, gpu, new, gipa, ... |
+| `android/gpu/forward/vulkan/src/rt.rs` | ensure_connected, socket_path, connect |
 
 ## Entry Points
 
@@ -44,18 +44,19 @@ Use this skill when working on files in:
 ## Connected Communities
 
 - **server/src +2 dirs** (4 cross-edges)
-- **droidlinux-runtime/src +3 dirs · close** (4 cross-edges)
-- **droidlinux-runtime/src +4 dirs** (3 cross-edges)
+- **droidlinux-runtime/src +5 dirs** (3 cross-edges)
+- **droidlinux-sandbox/src +2 dirs · close** (3 cross-edges)
 - **protocol/src · ioctl** (2 cross-edges)
-- **protocol/src +3 dirs · recv** (2 cross-edges)
+- **protocol/src +3 dirs** (2 cross-edges)
 - **gpu/forward · missing** (1 cross-edges)
-- **vulkan/src +3 dirs** (1 cross-edges)
+- **droidlinux-runtime/src +1 dirs · handle_client** (1 cross-edges)
+- **gpu/forward · put** (1 cross-edges)
 - **gpu/forward · count** (1 cross-edges)
 
 ## How to Explore
 
 ```
-analyze(operation:"communities", id:"community-229")
+analyze(operation:"communities", id:"community-230")
 explore(operation:"context", task:"understand gpu/forward · load_instance", format:"gcx")
 relations(operation:"usages", target:{symbol:"android/gpu/forward/server/src/generated.rs::Fns.load_instance"}, format:"gcx")
 ```

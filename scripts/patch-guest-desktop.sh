@@ -161,6 +161,16 @@ REMOVE_DIRS = (
     # Captive portal and MTP use-case apps.
     "system/app/CaptivePortalLogin",
     "system/priv-app/MtpService",
+    # Android's document/file pickers are replaced by the native XDG portal
+    # bridge APK; keep framework content providers but remove the old UI.
+    "system/priv-app/DocumentsUI",
+    "system/priv-app/Files",
+    "system_ext/priv-app/Files",
+    "product/app/Files",
+    "system/app/Files",
+    # ExternalStorageProvider is replaced by the host-backed provider in the
+    # DroidlinuxFiles APK, which uses the standard externalstorage authority.
+    "system/priv-app/ExternalStorageProvider",
 )
 
 # Individual files (not package directories) to remove: overlays and hardware
@@ -175,6 +185,8 @@ REMOVE_FILES = (
     "vendor/etc/permissions/android.hardware.uwb.xml",
     "apex/com.android.devicelock/etc/permissions/com.android.devicelockcontroller.xml",
     "apex/com.android.devicelock/etc/sysconfig/preinstalled-packages-com.android.devicelockcontroller.xml",
+    "system/etc/permissions/com.android.documentsui.xml",
+    "system/etc/compatconfig/documents-ui-compat-config.xml",
 )
 
 removed = []

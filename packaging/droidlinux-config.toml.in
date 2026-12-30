@@ -208,6 +208,14 @@ profile = "system"
 env = { ANDLINK_GRAPHICS_TRACE = "1" }
 
 [[tasks]]
+id = "media_swcodec"
+program = "/apex/com.android.media.swcodec/bin/mediaswcodec"
+profile = "system"
+uid = 1046
+gid = 1046
+restart = "on_failure"
+
+[[tasks]]
 id = "surfaceflinger"
 program = "/system/bin/surfaceflinger"
 profile = "system"

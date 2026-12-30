@@ -233,10 +233,36 @@ fn setup_mounts(
         "sys",
         "mnt",
         "storage",
-        "sdcard",
         "root",
     ] {
         fs::create_dir_all(rootfs.join(d)).map_err(|e| format!("mkdir {d}: {e}"))?;
+    }
+    fs::create_dir_all(rootfs.join("storage/emulated"))
+        .map_err(|e| format!("mkdir storage/emulated: {e}"))?;
+    fs::create_dir_all(rootfs.join("storage/self"))
+        .map_err(|e| format!("mkdir storage/self: {e}"))?;
+    let primary = rootfs.join("storage/emulated/0");
+    if primary.is_symlink() || primary.is_file() {
+        fs::remove_file(&primary)
+            .map_err(|e| format!("remove stale {}: {e}", primary.display()))?;
+    } else if primary.is_dir() {
+        fs::remove_dir(&primary).map_err(|e| format!("remove stale {}: {e}", primary.display()))?;
+    }
+    // MediaProvider's genuine FUSE daemon (started by vold) resolves its
+    // lower filesystem through /storage/emulated/0. The raw host-home FUSE
+    // mount is rooted at /data/media and exposes the host home only under its
+    // virtual user directory "0", matching Android's raw emulated layout.
+    for (link, target) in [
+        ("storage/emulated/0", "/data/media/0"),
+        ("storage/self/primary", "/storage/emulated/0"),
+        ("sdcard", "/storage/self/primary"),
+        ("mnt/sdcard", "/storage/self/primary"),
+    ] {
+        let p = rootfs.join(link);
+        if !p.exists() && !p.is_symlink() {
+            std::os::unix::fs::symlink(target, &p)
+                .map_err(|e| format!("symlink {link} -> {target}: {e}"))?;
+        }
     }
     bind_mount(rootfs, &spec.bundle.system, "/system", true)?;
     bind_mount(rootfs, &spec.bundle.system_ext, "/system_ext", true)?;
@@ -244,6 +270,22 @@ fn setup_mounts(
     bind_mount(rootfs, &spec.bundle.vendor, "/vendor", true)?;
     bind_mount(rootfs, &spec.bundle.apex, "/apex", true)?;
     bind_mount(rootfs, &spec.bundle.linkerconfig, "/linkerconfig", true)?;
+
+    // Expose the host user's home and mounted media at the same absolute
+    // paths. Normal host permissions still apply: the guest home directory
+    // inode is owned by the mapped session uid (guest uid 0), while ordinary
+    // Android app UIDs cannot traverse it. File picker selections are served
+    // to apps as heterogeneous content URIs / passed fds, preserving Android
+    // scoped-storage enforcement.
+    for share in &spec.host_paths {
+        if share.guest_path == "/root" || share.guest_path.starts_with("/root/") {
+            continue;
+        }
+        if !share.host_path.exists() {
+            continue;
+        }
+        bind_mount(rootfs, &share.host_path, &share.guest_path, false)?;
+    }
 
     // Android rootfs layout symlinks that init establishes before services
     // start. In particular /etc is /system/etc (cgroups.json, task profiles,
@@ -335,6 +377,7 @@ fn setup_mounts(
         ("/dev/full", 0o666),
         ("/dev/random", 0o666),
         ("/dev/urandom", 0o666),
+        ("/dev/fuse", 0o666),
     ] {
         bind_device(rootfs, name, name, mode)?;
     }
@@ -657,6 +700,19 @@ pub fn run_session(spec: SandboxSpec, control_fd: RawFd) -> i32 {
         if let Err(e) = pivot_into(&stage.rootfs) {
             fail(e);
         }
+        // Root was made private above to isolate the sandbox from the host.
+        // Give the guest a fresh shared peer group so vold's runtime FUSE and
+        // /mnt/pass_through bind mounts propagate into app mount namespaces
+        // (notably MediaProvider's pass-through /storage view).
+        if let Err(e) = do_mount(
+            None,
+            Path::new("/"),
+            None,
+            libc::MS_SHARED | libc::MS_REC,
+            None,
+        ) {
+            fail(format!("make sandbox mounts shared: {e}"));
+        }
         if unsafe { libc::unshare(CLONE_NEWPID) } != 0 {
             fail(format!(
                 "unshare(CLONE_NEWPID): {}",
@@ -794,7 +850,7 @@ fn base_env() -> BTreeMap<String, String> {
         ("ANDROID_ART_ROOT", "/apex/com.android.art"),
         ("ANDROID_I18N_ROOT", "/apex/com.android.i18n"),
         ("ANDROID_TZDATA_ROOT", "/apex/com.android.tzdata"),
-        ("HOME", "/data"),
+        ("HOME", "/storage/emulated/0"),
         ("TMPDIR", "/tmp"),
     ] {
         env.insert(k.to_string(), v.to_string());
@@ -1181,6 +1237,9 @@ fn apply_landlock_app(spec: &SandboxSpec, uid: u32) -> Result<(), String> {
     if Path::new("/tmp").exists() {
         ll_add_rule(ruleset, Path::new("/tmp"), rw_dir)?;
     }
+    if Path::new("/storage/emulated/0").exists() {
+        ll_add_rule(ruleset, Path::new("/storage/emulated/0"), rw_dir)?;
+    }
     let mut dev_file = LL_READ_FILE | LL_WRITE_FILE;
     if abi >= 6 {
         dev_file |= LL_IOCTL_DEV;
@@ -1462,7 +1521,8 @@ fn provision_boot_data() -> Result<(), String> {
             Some(1000),
             Some(1000),
         ),
-        ("/data/media", 0o770, Some(1023), Some(1023)),
+        ("/data/media", 0o771, Some(1023), Some(1023)),
+        ("/data/media/0", 0o770, Some(1023), Some(1023)),
         ("/data/misc/user", 0o771, None, None),
         ("/data/misc/user/0", 0o750, Some(1000), Some(9997)),
         ("/data/misc_ce", 0o551, Some(1000), Some(9997)),
@@ -1520,6 +1580,18 @@ fn provision_boot_data() -> Result<(), String> {
         ("/mnt/user_de/0", 0o710, Some(2000), Some(9997)),
         ("/mnt/pass_through", 0o755, None, None),
         ("/mnt/pass_through/0", 0o710, Some(0), Some(1016)),
+        // Storage view mount points normally created by init.rc before vold
+        // mounts the emulated volume. vold's first fs_prepare_dir requires the
+        // parent view directory to exist.
+        ("/mnt/runtime", 0o700, None, None),
+        ("/mnt/runtime/default", 0o755, None, None),
+        ("/mnt/runtime/default/self", 0o755, None, None),
+        ("/mnt/runtime/read", 0o755, None, None),
+        ("/mnt/runtime/read/self", 0o755, None, None),
+        ("/mnt/runtime/write", 0o755, None, None),
+        ("/mnt/runtime/write/self", 0o755, None, None),
+        ("/mnt/runtime/full", 0o755, None, None),
+        ("/mnt/runtime/full/self", 0o755, None, None),
         ("/mnt/installer", 0o755, None, None),
         ("/mnt/installer/0", 0o755, None, None),
         ("/mnt/androidwritable", 0o755, None, None),
@@ -1539,6 +1611,21 @@ fn provision_boot_data() -> Result<(), String> {
             if unsafe { libc::chown(c.as_ptr(), u, g) } != 0 {
                 return Err(format!("chown {path}: {}", std::io::Error::last_os_error()));
             }
+        }
+    }
+    for (link, target) in [
+        ("/mnt/user/0/primary", "/storage/emulated/0"),
+        ("/mnt/user/0/self/primary", "/storage/emulated/0"),
+        ("/mnt/sdcard", "/storage/self/primary"),
+    ] {
+        let p = Path::new(link);
+        if !p.exists() && !p.is_symlink() {
+            if let Some(parent) = p.parent() {
+                fs::create_dir_all(parent)
+                    .map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
+            }
+            std::os::unix::fs::symlink(target, p)
+                .map_err(|e| format!("symlink {link} -> {target}: {e}"))?;
         }
     }
     // File-backed persistent data block used by GSI-style sessions where
@@ -1963,6 +2050,9 @@ fn run_supervisor(spec: SandboxSpec, control_fd: RawFd) -> Result<(), String> {
     install_stop_handlers();
     let abi = query_landlock_abi();
     provision_boot_data()?;
+    if let Some(home) = &spec.shared_home {
+        crate::fuse::mount_host_home(home, "/data/media")?;
+    }
     let mut property = PropertyService::start(&spec.boot_properties)?;
     send_event(
         control_fd,

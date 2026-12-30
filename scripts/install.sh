@@ -64,7 +64,8 @@ Environment:
 
 The installer applies the deterministic Googlebook guest identity and
 host-network compatibility patches (scripts/patch-guest-googlebook.sh,
-scripts/patch-guest-desktop.sh and scripts/patch-guest-network.sh) to the staged
+scripts/patch-guest-desktop.sh, scripts/patch-guest-storage.sh and
+scripts/patch-guest-network.sh) to the staged
 bundle after merging any compiled development overlay. It does not prepare Android payloads, compile AOSP
 components, or run tests. Those are development/build tasks.
 EOF
@@ -307,6 +308,24 @@ fi
 if [[ ! -f "$STAGE/system/lib64/libdroidlinux_sink.so" ]]; then
     die "staged bundle is missing system/lib64/libdroidlinux_sink.so; run scripts/build-sink.sh --stage"
 fi
+if [[ ! -f "$STAGE/system/priv-app/DroidlinuxFiles/DroidlinuxFiles.apk" ]]; then
+    die "staged bundle is missing system/priv-app/DroidlinuxFiles/DroidlinuxFiles.apk; run scripts/build-files-app.sh --stage"
+fi
+python3 - "$STAGE/system/priv-app/DroidlinuxFiles/DroidlinuxFiles.apk" <<'PY'
+import sys, zipfile
+path = sys.argv[1]
+try:
+    with zipfile.ZipFile(path) as apk:
+        names = set(apk.namelist())
+        bad = apk.testzip()
+except Exception as exc:
+    raise SystemExit(f"install: ERROR: invalid DroidlinuxFiles.apk: {exc}")
+if bad is not None:
+    raise SystemExit(f"install: ERROR: corrupt entry in DroidlinuxFiles.apk: {bad}")
+for required in ("AndroidManifest.xml", "classes.dex"):
+    if required not in names:
+        raise SystemExit(f"install: ERROR: DroidlinuxFiles.apk is missing {required}")
+PY
 
 # The guest preload libraries were historically built as libandlink_*.
 # The runtime config now loads the canonical libdroidlinux_* names, so
@@ -362,6 +381,22 @@ BOOT_PATCH="$REPO_ROOT/scripts/patch-guest-boot.sh"
 log "patching guest boot compatibility"
 "$BOOT_PATCH" "$STAGE" ||
     die "failed to patch guest boot compatibility in staged bundle"
+
+# Remove dynamic-partition flags from the guest fstab so vold can start
+# without device-mapper. This is deterministic and idempotent.
+STORAGE_PATCH="$REPO_ROOT/scripts/patch-guest-storage.sh"
+[[ -f "$STORAGE_PATCH" ]] || die "missing scripts/patch-guest-storage.sh"
+log "patching guest storage fstab for the sandbox"
+"$STORAGE_PATCH" "$STAGE" ||
+    die "failed to patch guest storage fstab in staged bundle"
+
+# Drop the Goldfish Codec2 VINTF manifest; the sandbox runs the genuine
+# software Codec2 service instead of the unsupported Goldfish hardware store.
+MEDIA_PATCH="$REPO_ROOT/scripts/patch-guest-media.sh"
+[[ -f "$MEDIA_PATCH" ]] || die "missing scripts/patch-guest-media.sh"
+log "patching guest media codec service configuration"
+"$MEDIA_PATCH" "$STAGE" ||
+    die "failed to patch guest media codec service configuration in staged bundle"
 
 # Apply the deterministic host-network compatibility patches. This is
 # idempotent: bundles that already carry the patched bytes are accepted

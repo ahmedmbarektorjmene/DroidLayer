@@ -2,7 +2,7 @@ use crate::config::SessionConfig;
 use droidlinux_sandbox::{BundleDirs, IdMapEntry, SandboxSpec};
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 fn current_username(uid: u32) -> Option<String> {
     let passwd = fs::read_to_string("/etc/passwd").ok()?;
@@ -173,6 +173,70 @@ pub fn build_session_id_maps(
     )
 }
 
+fn host_path_forbidden(path: &Path) -> bool {
+    path == Path::new("/root") || path.starts_with("/root")
+}
+
+fn push_host_path(
+    out: &mut Vec<droidlinux_sandbox::HostPathBind>,
+    path: &Path,
+    seen: &mut std::collections::BTreeSet<PathBuf>,
+) {
+    let Ok(real) = fs::canonicalize(path) else {
+        return;
+    };
+    if !real.is_dir() || host_path_forbidden(&real) || !seen.insert(real.clone()) {
+        return;
+    }
+    let Some(guest_path) = real.to_str().map(str::to_owned) else {
+        return;
+    };
+    out.push(droidlinux_sandbox::HostPathBind {
+        host_path: real,
+        guest_path,
+    });
+}
+
+/// Host-visible filesystem locations exposed inside the session at matching
+/// paths: the user's home, mounted media roots, and individual mountpoints
+/// below /mnt. `/root` is explicitly excluded.
+pub fn discover_host_paths() -> Vec<droidlinux_sandbox::HostPathBind> {
+    let mut out = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    let host_uid = unsafe { libc::getuid() };
+    let user = current_username(host_uid).unwrap_or_else(|| host_uid.to_string());
+    if let Ok(home) = std::env::var("HOME") {
+        push_host_path(&mut out, Path::new(&home), &mut seen);
+    }
+    push_host_path(
+        &mut out,
+        &PathBuf::from(format!("/run/media/{user}")),
+        &mut seen,
+    );
+    push_host_path(&mut out, Path::new("/media"), &mut seen);
+    // Expose host-mounted removable disks mounted directly under /mnt (for
+    // example /mnt/usb), without replacing Android's /mnt/user etc.
+    if let Ok(mountinfo) = fs::read_to_string("/proc/self/mountinfo") {
+        for line in mountinfo.lines() {
+            let mut fields = line.split_whitespace();
+            let Some(mount_point) = fields.nth(4) else {
+                continue;
+            };
+            if mount_point.contains('\\') {
+                continue;
+            }
+            let mp = Path::new(mount_point);
+            let is_mnt_child = mp.starts_with("/mnt") && mp != Path::new("/mnt");
+            let is_media = mp.starts_with("/media") || mp.starts_with("/run/media");
+            if is_mnt_child || is_media {
+                push_host_path(&mut out, mp, &mut seen);
+            }
+        }
+    }
+    out.sort_by(|a, b| a.host_path.cmp(&b.host_path));
+    out
+}
+
 pub fn build_sandbox_spec(
     cfg: &crate::config::ResolvedConfig,
     bundle: &crate::bundle::Bundle,
@@ -234,6 +298,12 @@ pub fn build_sandbox_spec(
             env.insert("ANDLINK_GFX_DRM_MODIFIER".into(), modifier.clone());
         }
     }
+    let host_paths = discover_host_paths();
+    let shared_home = std::env::var("HOME").ok().and_then(|home| {
+        fs::canonicalize(home)
+            .ok()
+            .filter(|p| p.is_dir() && !host_path_forbidden(p))
+    });
     Ok(SandboxSpec {
         bundle: BundleDirs {
             system: bundle.system.clone(),
@@ -251,6 +321,8 @@ pub fn build_sandbox_spec(
         binderfs: cfg.session.binderfs,
         graphics_sockets,
         graphics_devices,
+        host_paths,
+        shared_home,
         network_config_dir: Some(layout.network_dir()),
         env,
         boot_properties: cfg.session.boot_properties.clone(),
@@ -297,6 +369,38 @@ mod tests {
         let bad = tmp_file("subuid5", "torchi:notanumber:10\n");
         assert!(parse_subid_file(&bad, "torchi", 1000).is_err());
         let _ = fs::remove_dir_all(missing.parent().unwrap());
+    }
+
+    #[test]
+    fn host_path_discovery_excludes_root_and_skips_missing_or_duplicates() {
+        assert!(host_path_forbidden(Path::new("/root")));
+        assert!(host_path_forbidden(Path::new("/root/secret")));
+        assert!(!host_path_forbidden(Path::new("/home/torchi")));
+        assert!(!host_path_forbidden(Path::new("/rootfs")));
+
+        let dir = std::env::temp_dir().join(format!(
+            "droidlinux-host-path-test-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let a = dir.join("a");
+        fs::create_dir_all(&a).unwrap();
+        let link = dir.join("link");
+        std::os::unix::fs::symlink(&a, &link).unwrap();
+        let root_link = dir.join("root-link");
+        std::os::unix::fs::symlink("/root", &root_link).unwrap();
+        let mut out = Vec::new();
+        let mut seen = std::collections::BTreeSet::new();
+        push_host_path(&mut out, &dir.join("missing"), &mut seen);
+        push_host_path(&mut out, &root_link, &mut seen);
+        push_host_path(&mut out, &a, &mut seen);
+        push_host_path(&mut out, &link, &mut seen);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].host_path, fs::canonicalize(&a).unwrap());
+        assert_eq!(out[0].guest_path, out[0].host_path.to_str().unwrap());
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
