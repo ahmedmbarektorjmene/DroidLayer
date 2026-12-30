@@ -1797,7 +1797,13 @@ exec /system/bin/cmd package uninstall --user 0 "$pkg"
                         return;
                     }
                 };
-                match desktop::sync_guest_apps(&apps, &self.cfg.config_path, &executable) {
+                let guest_icons = self.wm_dir().join("icons");
+                match desktop::sync_guest_apps(
+                    &apps,
+                    &self.cfg.config_path,
+                    &executable,
+                    &guest_icons,
+                ) {
                     Ok(outcomes) => {
                         let changed: Vec<String> = outcomes
                             .into_iter()

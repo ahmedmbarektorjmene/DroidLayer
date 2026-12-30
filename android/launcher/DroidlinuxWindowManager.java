@@ -7,7 +7,10 @@ import android.content.pm.ActivityInfo;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
 import android.graphics.PixelFormat;
+import android.graphics.drawable.Drawable;
 import android.hardware.HardwareBuffer;
 import android.hardware.display.DisplayManager;
 import android.hardware.display.VirtualDisplay;
@@ -25,6 +28,7 @@ import android.util.Log;
 import android.view.Surface;
 
 import java.io.File;
+import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.lang.reflect.Constructor;
@@ -389,6 +393,43 @@ public final class DroidlinuxWindowManager {
         }
     }
 
+    private static void exportAppIcon(PackageManager pm, String pkg) {
+        try {
+            File dir = new File(WM_DIR + "/icons");
+            if (!dir.exists()) {
+                dir.mkdirs();
+                dir.setReadable(true, false);
+                dir.setWritable(true, false);
+                dir.setExecutable(true, false);
+            }
+            File target = new File(dir, pkg + ".png");
+            if (target.isFile() && target.length() > 0) return;
+            Drawable drawable = pm.getApplicationIcon(pkg);
+            if (drawable == null) return;
+            final int size = 256;
+            Bitmap bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
+            Canvas canvas = new Canvas(bitmap);
+            drawable.setBounds(0, 0, size, size);
+            drawable.draw(canvas);
+            File tmp = new File(dir, "." + pkg + ".png.tmp");
+            FileOutputStream out = new FileOutputStream(tmp);
+            try {
+                bitmap.compress(Bitmap.CompressFormat.PNG, 100, out);
+                out.flush();
+            } finally {
+                out.close();
+                bitmap.recycle();
+            }
+            tmp.setReadable(true, false);
+            if (!tmp.renameTo(target)) {
+                target.delete();
+                tmp.renameTo(target);
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "export icon " + pkg + ": " + t);
+        }
+    }
+
     private static void emitInstalledApps() {
         if (sContext == null) return;
         synchronized (OUT_LOCK) {
@@ -413,6 +454,7 @@ public final class DroidlinuxWindowManager {
                     }
                     String label = sanitize(cs == null ? pkg : cs.toString());
                     apps.put(pkg, new String[] { component, label });
+                    exportAppIcon(pm, pkg);
                 }
                 emit("APPS_BEGIN\t" + apps.size());
                 for (Map.Entry<String, String[]> e : apps.entrySet()) {

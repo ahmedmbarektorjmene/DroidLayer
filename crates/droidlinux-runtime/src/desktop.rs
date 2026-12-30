@@ -553,14 +553,30 @@ fn ensure_category_definition(paths: &DesktopPaths) -> Result<(), String> {
     if let Some(menus_dir) = menu.parent().and_then(Path::parent) {
         let kmenuedit = menus_dir.join("applications-kmenuedit.menu");
         if let Ok(existing) = fs::read_to_string(&kmenuedit) {
-            if !existing.contains("<Name>droidlinux</Name>") {
-                if let Some(idx) = existing.rfind("</Menu>") {
-                    let mut updated = String::with_capacity(existing.len() + 256);
-                    updated.push_str(&existing[..idx]);
-                    updated.push_str(" <Menu>\n  <Name>droidlinux</Name>\n  <Directory>droidlinux-category.directory</Directory>\n  <Include>\n   <Category>droidlinux</Category>\n  </Include>\n </Menu>\n");
-                    updated.push_str(&existing[idx..]);
-                    write_entry_atomic(&kmenuedit, &updated)?;
+            let mut updated = existing.clone();
+            if !updated.contains("<Name>droidlinux</Name>") {
+                if let Some(idx) = updated.rfind("</Menu>") {
+                    let mut with_menu = String::with_capacity(updated.len() + 256);
+                    with_menu.push_str(&updated[..idx]);
+                    with_menu.push_str(" <Menu>\n  <Name>droidlinux</Name>\n  <Directory>droidlinux-category.directory</Directory>\n  <Include>\n   <Category>droidlinux</Category>\n  </Include>\n </Menu>\n");
+                    with_menu.push_str(&updated[idx..]);
+                    updated = with_menu;
                 }
+            }
+            let exclude_marker = "<Category>droidlinux</Category>\n </Exclude>";
+            if !updated.contains(exclude_marker) {
+                if let Some(idx) = updated.find("<Menu>\n") {
+                    let insert_at = idx + "<Menu>\n".len();
+                    let block = " <Exclude>\n  <Category>droidlinux</Category>\n </Exclude>\n";
+                    let mut with_exclude = String::with_capacity(updated.len() + block.len());
+                    with_exclude.push_str(&updated[..insert_at]);
+                    with_exclude.push_str(block);
+                    with_exclude.push_str(&updated[insert_at..]);
+                    updated = with_exclude;
+                }
+            }
+            if updated != existing {
+                write_entry_atomic(&kmenuedit, &updated)?;
             }
         }
     }
@@ -578,11 +594,44 @@ fn existing_icon(paths: &DesktopPaths, package: &str) -> Option<PathBuf> {
     })
 }
 
+fn sync_guest_icon(
+    paths: &DesktopPaths,
+    package: &str,
+    guest_icons_dir: &Path,
+) -> Result<Option<PathBuf>, String> {
+    let source = guest_icons_dir.join(format!("{package}.png"));
+    let bytes = match fs::read(&source) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("read {}: {e}", source.display())),
+    };
+    if !icon_bytes_valid(&bytes, "png") {
+        return Ok(None);
+    }
+    let target = paths.icon_path(package, "png");
+    if fs::read(&target).ok().as_deref() != Some(bytes.as_slice()) {
+        write_bytes_atomic(&target, &bytes)?;
+    }
+    for other in ICON_EXTENSIONS {
+        if other == "png" {
+            continue;
+        }
+        let stale = paths.icon_path(package, other);
+        match fs::remove_file(&stale) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("remove {}: {e}", stale.display())),
+        }
+    }
+    Ok(Some(target))
+}
+
 fn sync_guest_app_at(
     paths: &DesktopPaths,
     app: &GuestAppInfo,
     config_path: &Path,
     executable: &Path,
+    guest_icons_dir: &Path,
 ) -> Result<ShortcutOutcome, String> {
     validate_package_name(&app.package_name)?;
     let activity = app
@@ -620,7 +669,10 @@ fn sync_guest_app_at(
         signature_schemes: Vec::new(),
         extract_native_libs: None,
     };
-    let icon = existing_icon(paths, &app.package_name);
+    let icon = match sync_guest_icon(paths, &app.package_name, guest_icons_dir)? {
+        Some(path) => Some(path),
+        None => existing_icon(paths, &app.package_name),
+    };
     let content = render_entry(&info, config_path, executable, icon.as_deref())?;
     match fs::read_to_string(&path) {
         Ok(existing) if existing == content => Ok(ShortcutOutcome::Unchanged(path)),
@@ -643,6 +695,7 @@ pub fn sync_guest_apps(
     apps: &[GuestAppInfo],
     config_path: &Path,
     executable: &Path,
+    guest_icons_dir: &Path,
 ) -> Result<Vec<ShortcutOutcome>, String> {
     let paths = DesktopPaths::from_env()?;
     ensure_category_definition(&paths)?;
@@ -652,7 +705,13 @@ pub fn sync_guest_apps(
         if !seen.insert(app.package_name.clone()) {
             continue;
         }
-        outcomes.push(sync_guest_app_at(&paths, app, config_path, executable)?);
+        outcomes.push(sync_guest_app_at(
+            &paths,
+            app,
+            config_path,
+            executable,
+            guest_icons_dir,
+        )?);
     }
     let dir = paths.applications_dir();
     if let Ok(entries) = fs::read_dir(&dir) {
@@ -907,7 +966,14 @@ mod tests {
             env::set_var("XDG_DATA_HOME", &paths.data_home);
             env::remove_var("XDG_CONFIG_HOME");
         }
-        let outcomes = sync_guest_apps(&apps, config, exe).unwrap();
+        let icons = paths.data_home.join("guest-icons");
+        fs::create_dir_all(&icons).unwrap();
+        fs::write(
+            icons.join("com.example.app.png"),
+            b"\x89PNG\r\n\x1a\nicon-bytes",
+        )
+        .unwrap();
+        let outcomes = sync_guest_apps(&apps, config, exe, &icons).unwrap();
         assert!(
             outcomes
                 .iter()
