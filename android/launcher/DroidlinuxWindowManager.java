@@ -453,13 +453,19 @@ public final class DroidlinuxWindowManager {
                         try { cs = ai.loadLabel(pm); } catch (Throwable ignored) {}
                     }
                     String label = sanitize(cs == null ? pkg : cs.toString());
-                    apps.put(pkg, new String[] { component, label });
+                    int appFlags = ai.applicationInfo == null ? 0 : ai.applicationInfo.flags;
+                    boolean uninstallable = (appFlags & (ApplicationInfo.FLAG_SYSTEM
+                            | ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) == 0
+                            && !"com.android.vending".equals(pkg)
+                            && !"com.android.settings".equals(pkg);
+                    apps.put(pkg, new String[] { component, label, uninstallable ? "1" : "0" });
                     exportAppIcon(pm, pkg);
                 }
                 emit("APPS_BEGIN\t" + apps.size());
                 for (Map.Entry<String, String[]> e : apps.entrySet()) {
                     emit("APP\t" + sanitize(e.getKey()) + "\t"
-                            + sanitize(e.getValue()[0]) + "\t" + sanitize(e.getValue()[1]));
+                            + sanitize(e.getValue()[0]) + "\t" + sanitize(e.getValue()[1])
+                            + "\t" + e.getValue()[2]);
                 }
                 emit("APPS_END\t" + apps.size());
                 sLastAppSync = System.currentTimeMillis();

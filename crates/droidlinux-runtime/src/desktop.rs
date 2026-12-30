@@ -242,6 +242,7 @@ pub fn render_entry(
     config_path: &Path,
     executable: &Path,
     icon: Option<&Path>,
+    uninstallable: bool,
 ) -> Result<String, String> {
     validate_package_name(&info.package_name)?;
     let name = info
@@ -282,19 +283,22 @@ pub fn render_entry(
             escape_desktop_value(activity)
         ));
     }
-    let uninstall_exec = build_command(executable, config_path, &["uninstall", &info.package_name]);
-    let uninstall_keep_exec = build_command(
-        executable,
-        config_path,
-        &["uninstall", "--keep-data", &info.package_name],
-    );
-    entry.push_str("Actions=Uninstall;UninstallKeepData;\n");
-    entry.push_str("\n[Desktop Action Uninstall]\n");
-    entry.push_str("Name=Uninstall\n");
-    entry.push_str(&format!("Exec={uninstall_exec}\n"));
-    entry.push_str("\n[Desktop Action UninstallKeepData]\n");
-    entry.push_str("Name=Uninstall and keep data\n");
-    entry.push_str(&format!("Exec={uninstall_keep_exec}\n"));
+    if uninstallable {
+        let uninstall_exec =
+            build_command(executable, config_path, &["uninstall", &info.package_name]);
+        let uninstall_keep_exec = build_command(
+            executable,
+            config_path,
+            &["uninstall", "--keep-data", &info.package_name],
+        );
+        entry.push_str("Actions=Uninstall;UninstallKeepData;\n");
+        entry.push_str("\n[Desktop Action Uninstall]\n");
+        entry.push_str("Name=Uninstall\n");
+        entry.push_str(&format!("Exec={uninstall_exec}\n"));
+        entry.push_str("\n[Desktop Action UninstallKeepData]\n");
+        entry.push_str("Name=Uninstall and keep data\n");
+        entry.push_str(&format!("Exec={uninstall_keep_exec}\n"));
+    }
     Ok(entry)
 }
 
@@ -451,7 +455,7 @@ fn sync_installed_app_at(
         });
     }
     let icon = sync_icon_at(paths, info)?;
-    let content = render_entry(info, config_path, executable, icon.as_deref())?;
+    let content = render_entry(info, config_path, executable, icon.as_deref(), true)?;
     match fs::read_to_string(&path) {
         Ok(existing) if existing == content => return Ok(ShortcutOutcome::Unchanged(path)),
         Ok(_) => {
@@ -529,6 +533,7 @@ pub struct GuestAppInfo {
     pub package_name: String,
     pub application_label: Option<String>,
     pub launcher_activity: Option<String>,
+    pub uninstallable: bool,
 }
 
 impl DesktopPaths {
@@ -690,7 +695,13 @@ fn sync_guest_app_at(
         Some(path) => Some(path),
         None => existing_icon(paths, &app.package_name),
     };
-    let content = render_entry(&info, config_path, executable, icon.as_deref())?;
+    let content = render_entry(
+        &info,
+        config_path,
+        executable,
+        icon.as_deref(),
+        app.uninstallable,
+    )?;
     match fs::read_to_string(&path) {
         Ok(existing) if existing == content => Ok(ShortcutOutcome::Unchanged(path)),
         Ok(_) => {
@@ -838,6 +849,7 @@ mod tests {
             Path::new("/home/user/My Config/config.toml"),
             Path::new("/opt/droidlinux/bin/droidlinux"),
             None,
+            true,
         )
         .unwrap();
         assert!(entry.contains("Name=Example App\n"));
@@ -855,9 +867,21 @@ mod tests {
             Some(Path::new(
                 "/home/user/.local/share/icons/droidlinux-app.png",
             )),
+            true,
         )
         .unwrap();
         assert!(with_icon.contains("Icon=/home/user/.local/share/icons/droidlinux-app.png\n"));
+        let system_entry = render_entry(
+            &info,
+            Path::new("/tmp/config.toml"),
+            Path::new("/opt/droidlinux/bin/droidlinux"),
+            None,
+            false,
+        )
+        .unwrap();
+        assert!(!system_entry.contains("Actions="));
+        assert!(!system_entry.contains("[Desktop Action"));
+        assert!(!system_entry.contains("uninstall"));
 
         let default_config = crate::config::default_config_path();
         let default_entry = render_entry(
@@ -865,6 +889,7 @@ mod tests {
             &default_config,
             Path::new("/opt/droidlinux/bin/droidlinux"),
             None,
+            true,
         )
         .unwrap();
         assert!(default_entry.contains(
@@ -971,11 +996,13 @@ mod tests {
                 package_name: "com.android.settings".into(),
                 application_label: Some("Settings".into()),
                 launcher_activity: Some("com.android.settings/.Settings".into()),
+                uninstallable: false,
             },
             GuestAppInfo {
                 package_name: "com.example.app".into(),
                 application_label: Some("Example App".into()),
                 launcher_activity: Some("com.example.app/.Main".into()),
+                uninstallable: true,
             },
         ];
         // Use a temporary HOME so category menu files do not touch the user config.
@@ -1002,6 +1029,9 @@ mod tests {
         let settings = fs::read_to_string(paths.entry_path("com.android.settings")).unwrap();
         assert!(settings.contains("Name=Settings\n"));
         assert!(settings.contains("Categories=droidlinux;\n"));
+        assert!(!settings.contains("Actions="));
+        let example = fs::read_to_string(paths.entry_path("com.example.app")).unwrap();
+        assert!(example.contains("Actions=Uninstall;UninstallKeepData;\n"));
         assert!(paths.category_directory_path().is_file());
         assert!(paths.category_menu_path().is_file());
         assert!(!paths.entry_path("com.stale.app").exists());

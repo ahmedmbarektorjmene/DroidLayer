@@ -1784,10 +1784,12 @@ fi
                     .map(|s| s.trim())
                     .filter(|s| !s.is_empty())
                     .map(ToOwned::to_owned);
+                let uninstallable = parts.get(4).map(|s| s.trim() == "1").unwrap_or(false);
                 self.pending_guest_apps.push(desktop::GuestAppInfo {
                     package_name: package.to_string(),
                     application_label: label,
                     launcher_activity: activity,
+                    uninstallable,
                 });
             }
             "APPS_END" => {
