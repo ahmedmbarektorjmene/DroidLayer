@@ -27,6 +27,8 @@ pub enum ControlRequest {
     /// shortcut.
     Uninstall {
         package: String,
+        #[serde(default)]
+        keep_data: bool,
     },
     /// List installed packages in the running Android session.
     ListApps,
@@ -227,10 +229,11 @@ mod tests {
         );
         assert_eq!(
             serde_json::to_string(&ControlRequest::Uninstall {
-                package: "com.example.app".into()
+                package: "com.example.app".into(),
+                keep_data: false,
             })
             .unwrap(),
-            r#"{"cmd":"uninstall","package":"com.example.app"}"#
+            r#"{"cmd":"uninstall","package":"com.example.app","keep_data":false}"#
         );
         let launch: ControlRequest = serde_json::from_str(
             r#"{"cmd":"launch","package":"com.example.app","activity":".MainActivity"}"#,

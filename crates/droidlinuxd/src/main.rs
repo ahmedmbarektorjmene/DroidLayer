@@ -1491,7 +1491,7 @@ exit 0
         }
     }
 
-    fn handle_uninstall(&mut self, package: &str) -> ControlResponse {
+    fn handle_uninstall(&mut self, package: &str, keep_data: bool) -> ControlResponse {
         if let Err(e) = Self::validate_package_name(package) {
             return ControlResponse::error(format!("uninstall: {e}"));
         }
@@ -1514,13 +1514,18 @@ while [ "$(/system/bin/getprop sys.boot_completed 2>/dev/null)" != "1" ]; do
   sleep 0.05
 done
 echo "Uninstalling $pkg"
-exec /system/bin/cmd package uninstall --user 0 "$pkg"
+if [ "$3" = "keep" ]; then
+  exec /system/bin/cmd package uninstall --user 0 -k "$pkg"
+else
+  exec /system/bin/cmd package uninstall --user 0 "$pkg"
+fi
 "#;
+        let keep_arg = if keep_data { "keep" } else { "" }.to_string();
         if let Err(e) = self.spawn_op_task(
             &id,
             "uninstall",
             script,
-            vec![guest_output, package.to_string()],
+            vec![guest_output, package.to_string(), keep_arg],
         ) {
             self.cleanup_staging_dir(&stage_dir);
             return ControlResponse::error(format!("uninstall: {e}"));
@@ -2467,7 +2472,9 @@ exec /system/bin/cmd package uninstall --user 0 "$pkg"
             Ok(ControlRequest::Launch { package, activity }) => {
                 self.handle_launch(&package, activity.as_deref())
             }
-            Ok(ControlRequest::Uninstall { package }) => self.handle_uninstall(&package),
+            Ok(ControlRequest::Uninstall { package, keep_data }) => {
+                self.handle_uninstall(&package, keep_data)
+            }
             Ok(ControlRequest::ListApps) => self.handle_list_apps(),
             Err(e) => ControlResponse::error(format!("invalid request: {e}")),
         };

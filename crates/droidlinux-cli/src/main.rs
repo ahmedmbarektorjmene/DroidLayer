@@ -30,7 +30,7 @@ fn usage() -> ! {
         "  install <FILE.apk> [--config PATH]             install APK and synchronize its desktop shortcut"
     );
     eprintln!(
-        "  uninstall <PACKAGE> [--config PATH]            uninstall APK and remove its desktop shortcut"
+        "  uninstall <PACKAGE> [--keep-data] [--config PATH] uninstall APK and remove its desktop shortcut"
     );
     eprintln!(
         "  launch <PACKAGE> [ACTIVITY] [--config PATH]    launch installed app via ActivityManager/Zygote"
@@ -290,6 +290,7 @@ fn main() {
     let mut gapps_archive: Option<PathBuf> = None;
     let mut apksigner: Option<PathBuf> = None;
     let mut json = false;
+    let mut keep_data = false;
     let mut positional: Vec<String> = Vec::new();
     let mut i = 0usize;
     while i < args.len() {
@@ -326,6 +327,7 @@ fn main() {
                 apksigner = Some(PathBuf::from(&args[i]));
             }
             "--json" => json = true,
+            "--keep-data" | "-k" => keep_data = true,
             other if other.starts_with('-') => {
                 eprintln!("droidlinux: unknown option {other}");
                 usage();
@@ -550,6 +552,7 @@ fn main() {
             let layout = RuntimeLayout::from_config(&cfg);
             let request = ControlRequest::Uninstall {
                 package: package.clone(),
+                keep_data,
             };
             match send_request(&layout, &request) {
                 Ok(resp) => {

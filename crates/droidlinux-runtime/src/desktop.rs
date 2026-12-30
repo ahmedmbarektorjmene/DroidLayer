@@ -184,26 +184,30 @@ fn is_default_config_path(config_path: &Path) -> bool {
     }
 }
 
+fn build_command(executable: &Path, config_path: &Path, command_args: &[&str]) -> String {
+    let mut args: Vec<String> = vec![executable.display().to_string()];
+    if !is_default_config_path(config_path) {
+        args.push("--config".to_string());
+        args.push(config_path.display().to_string());
+    }
+    args.extend(command_args.iter().map(|arg| (*arg).to_string()));
+    args.iter()
+        .map(|a| quote_exec_arg(a))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 fn build_exec(
     executable: &Path,
     config_path: &Path,
     package: &str,
     activity: Option<&str>,
 ) -> String {
-    let mut args: Vec<String> = vec![executable.display().to_string()];
-    if !is_default_config_path(config_path) {
-        args.push("--config".to_string());
-        args.push(config_path.display().to_string());
-    }
-    args.push("launch".to_string());
-    args.push(package.to_string());
+    let mut args = vec!["launch", package];
     if let Some(activity) = activity {
-        args.push(activity.to_string());
+        args.push(activity);
     }
-    args.iter()
-        .map(|a| quote_exec_arg(a))
-        .collect::<Vec<_>>()
-        .join(" ")
+    build_command(executable, config_path, &args)
 }
 
 /// Resolve the `droidlinux` CLI executable installed next to `andlinkd`, falling
@@ -278,6 +282,19 @@ pub fn render_entry(
             escape_desktop_value(activity)
         ));
     }
+    let uninstall_exec = build_command(executable, config_path, &["uninstall", &info.package_name]);
+    let uninstall_keep_exec = build_command(
+        executable,
+        config_path,
+        &["uninstall", "--keep-data", &info.package_name],
+    );
+    entry.push_str("Actions=Uninstall;UninstallKeepData;\n");
+    entry.push_str("\n[Desktop Action Uninstall]\n");
+    entry.push_str("Name=Uninstall\n");
+    entry.push_str(&format!("Exec={uninstall_exec}\n"));
+    entry.push_str("\n[Desktop Action UninstallKeepData]\n");
+    entry.push_str("Name=Uninstall and keep data\n");
+    entry.push_str(&format!("Exec={uninstall_keep_exec}\n"));
     Ok(entry)
 }
 
@@ -828,6 +845,9 @@ mod tests {
         assert!(entry.contains("X-Andlink-Package=com.example.app\n"));
         assert!(entry.contains("Icon=application-x-executable\n"));
         assert!(entry.contains("X-Andlink-Activity=com.example.app.MainActivity\n"));
+        assert!(entry.contains("Actions=Uninstall;UninstallKeepData;\n"));
+        assert!(entry.contains("[Desktop Action Uninstall]\nName=Uninstall\nExec=/opt/droidlinux/bin/droidlinux --config \"/home/user/My Config/config.toml\" uninstall com.example.app\n"));
+        assert!(entry.contains("[Desktop Action UninstallKeepData]\nName=Uninstall and keep data\nExec=/opt/droidlinux/bin/droidlinux --config \"/home/user/My Config/config.toml\" uninstall --keep-data com.example.app\n"));
         let with_icon = render_entry(
             &info,
             Path::new("/tmp/config.toml"),
