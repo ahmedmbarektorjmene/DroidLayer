@@ -163,6 +163,7 @@ struct Daemon {
     controller: Option<ControllerConnection>,
     controller_retry_at: Option<Instant>,
     launch_results: HashMap<String, ControllerLaunchResult>,
+    pending_guest_apps: Vec<desktop::GuestAppInfo>,
     gpu_daemon: Option<Child>,
     allocator_daemon: Option<Child>,
     gpu_retry_at: Option<Instant>,
@@ -1757,6 +1758,69 @@ exec /system/bin/cmd package uninstall --user 0 "$pkg"
                     },
                 );
             }
+            "APPS_BEGIN" => {
+                self.pending_guest_apps.clear();
+            }
+            "APP" => {
+                if parts.len() < 2 {
+                    return;
+                }
+                let package = parts[1].trim();
+                if desktop::validate_package_name(package).is_err() {
+                    return;
+                }
+                let activity = parts
+                    .get(2)
+                    .map(|s| s.trim())
+                    .filter(|s| !s.is_empty() && *s != "-")
+                    .map(ToOwned::to_owned);
+                let label = parts
+                    .get(3)
+                    .map(|s| s.trim())
+                    .filter(|s| !s.is_empty())
+                    .map(ToOwned::to_owned);
+                self.pending_guest_apps.push(desktop::GuestAppInfo {
+                    package_name: package.to_string(),
+                    application_label: label,
+                    launcher_activity: activity,
+                });
+            }
+            "APPS_END" => {
+                let apps = std::mem::take(&mut self.pending_guest_apps);
+                let executable = match std::env::current_exe()
+                    .map_err(|e| format!("current_exe: {e}"))
+                    .and_then(|exe| desktop::resolve_cli_executable(&exe))
+                {
+                    Ok(exe) => exe,
+                    Err(e) => {
+                        self.log("WARN", &format!("desktop sync: {e}"));
+                        return;
+                    }
+                };
+                match desktop::sync_guest_apps(&apps, &self.cfg.config_path, &executable) {
+                    Ok(outcomes) => {
+                        let changed: Vec<String> = outcomes
+                            .into_iter()
+                            .filter(|o| {
+                                matches!(
+                                    o,
+                                    desktop::ShortcutOutcome::Added(_)
+                                        | desktop::ShortcutOutcome::Updated(_)
+                                        | desktop::ShortcutOutcome::Removed(_)
+                                )
+                            })
+                            .map(|o| o.describe())
+                            .collect();
+                        if !changed.is_empty() {
+                            self.log(
+                                "INFO",
+                                &format!("desktop shortcuts synchronized: {}", changed.join("; ")),
+                            );
+                        }
+                    }
+                    Err(e) => self.log("WARN", &format!("desktop sync failed: {e}")),
+                }
+            }
             _ => {}
         }
     }
@@ -2677,6 +2741,7 @@ fn main() {
         controller: None,
         controller_retry_at: None,
         launch_results: HashMap::new(),
+        pending_guest_apps: Vec::new(),
         gpu_daemon: None,
         allocator_daemon: None,
         gpu_retry_at: None,

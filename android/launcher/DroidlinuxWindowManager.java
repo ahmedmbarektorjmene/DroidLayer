@@ -6,6 +6,7 @@ import android.content.Intent;
 import android.content.pm.ActivityInfo;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
 import android.graphics.PixelFormat;
 import android.hardware.HardwareBuffer;
 import android.hardware.display.DisplayManager;
@@ -79,6 +80,7 @@ public final class DroidlinuxWindowManager {
     private static final Map<Integer, WindowState> WINDOWS = new HashMap<Integer, WindowState>();
     private static final List<WindowState> SPARES = new ArrayList<WindowState>();
     private static long sNextSeq = 1;
+    private static long sLastAppSync;
 
     private DroidlinuxWindowManager() {}
 
@@ -387,6 +389,44 @@ public final class DroidlinuxWindowManager {
         }
     }
 
+    private static void emitInstalledApps() {
+        if (sContext == null) return;
+        synchronized (OUT_LOCK) {
+            if (sClientOut == null) return;
+            try {
+                PackageManager pm = sContext.getPackageManager();
+                Intent intent = new Intent(Intent.ACTION_MAIN);
+                intent.addCategory(Intent.CATEGORY_LAUNCHER);
+                List<ResolveInfo> resolved = pm.queryIntentActivities(intent, 0);
+                Map<String, String[]> apps = new java.util.LinkedHashMap<String, String[]>();
+                for (ResolveInfo ri : resolved) {
+                    if (ri == null || ri.activityInfo == null) continue;
+                    ActivityInfo ai = ri.activityInfo;
+                    String pkg = ai.packageName;
+                    if (pkg == null || pkg.isEmpty() || pkg.equals("com.droidlinux.files")) continue;
+                    if (apps.containsKey(pkg)) continue;
+                    String component = new ComponentName(pkg, ai.name).flattenToString();
+                    CharSequence cs = null;
+                    try { cs = ri.loadLabel(pm); } catch (Throwable ignored) {}
+                    if (cs == null || cs.length() == 0) {
+                        try { cs = ai.loadLabel(pm); } catch (Throwable ignored) {}
+                    }
+                    String label = sanitize(cs == null ? pkg : cs.toString());
+                    apps.put(pkg, new String[] { component, label });
+                }
+                emit("APPS_BEGIN\t" + apps.size());
+                for (Map.Entry<String, String[]> e : apps.entrySet()) {
+                    emit("APP\t" + sanitize(e.getKey()) + "\t"
+                            + sanitize(e.getValue()[0]) + "\t" + sanitize(e.getValue()[1]));
+                }
+                emit("APPS_END\t" + apps.size());
+                sLastAppSync = System.currentTimeMillis();
+            } catch (Throwable t) {
+                Log.w(TAG, "emit installed apps: " + t);
+            }
+        }
+    }
+
     private static void emitWindow(String kind, WindowState st) {
         emit(kind + "\t" + st.displayId + "\t" + st.taskId + "\t" + sanitize(st.packageName)
                 + "\t" + sanitize(st.title) + "\t" + (st.back ? "1" : "0"));
@@ -419,6 +459,7 @@ public final class DroidlinuxWindowManager {
                     sClientOut = client.getOutputStream();
                 }
                 Log.i(TAG, "controller client connected");
+                emitInstalledApps();
                 handleClient(client);
                 synchronized (OUT_LOCK) {
                     if (sClient == client) {
@@ -888,6 +929,9 @@ public final class DroidlinuxWindowManager {
 
     private static void maintenance() {
         try {
+            if (System.currentTimeMillis() - sLastAppSync > 2000) {
+                emitInstalledApps();
+            }
             if (!sInterceptorInstalled && System.currentTimeMillis() - sLastInterceptorAttempt > 500) {
                 sLastInterceptorAttempt = System.currentTimeMillis();
                 try {

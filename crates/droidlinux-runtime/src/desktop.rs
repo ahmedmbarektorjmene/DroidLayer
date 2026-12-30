@@ -265,7 +265,7 @@ pub fn render_entry(
         None => entry.push_str(&format!("Icon={FALLBACK_ICON}\n")),
     }
     entry.push_str("Terminal=false\n");
-    entry.push_str("Categories=Utility;\n");
+    entry.push_str("Categories=droidlinux;\n");
     entry.push_str("StartupNotify=true\n");
     entry.push_str("X-Andlink-Managed=true\n");
     entry.push_str(&format!(
@@ -507,6 +507,161 @@ pub fn installed_app_title(package: &str) -> Result<Option<String>, String> {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GuestAppInfo {
+    pub package_name: String,
+    pub application_label: Option<String>,
+    pub launcher_activity: Option<String>,
+}
+
+impl DesktopPaths {
+    pub fn desktop_directories_dir(&self) -> PathBuf {
+        self.data_home.join("desktop-directories")
+    }
+
+    pub fn category_directory_path(&self) -> PathBuf {
+        self.desktop_directories_dir()
+            .join(format!("{ENTRY_PREFIX}category.directory"))
+    }
+
+    pub fn category_menu_path(&self) -> PathBuf {
+        let config_home = match env::var_os("XDG_CONFIG_HOME") {
+            Some(v) if !v.is_empty() => PathBuf::from(v),
+            _ => env::var_os("HOME")
+                .filter(|v| !v.is_empty())
+                .map(|h| PathBuf::from(h).join(".config"))
+                .unwrap_or_else(|| PathBuf::from(".config")),
+        };
+        config_home
+            .join("menus")
+            .join("applications-merged")
+            .join("droidlinux.menu")
+    }
+}
+
+fn ensure_category_definition(paths: &DesktopPaths) -> Result<(), String> {
+    let directory = paths.category_directory_path();
+    let directory_entry = "[Desktop Entry]\nType=Directory\nName=droidlinux\nIcon=application-x-executable\nComment=Android applications installed in Android-Linux\n";
+    if fs::read_to_string(&directory).ok().as_deref() != Some(directory_entry) {
+        write_entry_atomic(&directory, directory_entry)?;
+    }
+    let menu = paths.category_menu_path();
+    let menu_entry = "<!DOCTYPE Menu PUBLIC '-//freedesktop//DTD Menu 1.0//EN' 'http://www.freedesktop.org/standards/menu-spec/menu-1.0.dtd'>\n<Menu>\n <Name>droidlinux</Name>\n <Directory>droidlinux-category.directory</Directory>\n <Include>\n  <Category>droidlinux</Category>\n </Include>\n</Menu>\n";
+    if fs::read_to_string(&menu).ok().as_deref() != Some(menu_entry) {
+        write_entry_atomic(&menu, menu_entry)?;
+    }
+    Ok(())
+}
+
+fn existing_icon(paths: &DesktopPaths, package: &str) -> Option<PathBuf> {
+    ICON_EXTENSIONS.into_iter().find_map(|extension| {
+        let candidate = paths.icon_path(package, extension);
+        if candidate.is_file() {
+            Some(candidate)
+        } else {
+            None
+        }
+    })
+}
+
+fn sync_guest_app_at(
+    paths: &DesktopPaths,
+    app: &GuestAppInfo,
+    config_path: &Path,
+    executable: &Path,
+) -> Result<ShortcutOutcome, String> {
+    validate_package_name(&app.package_name)?;
+    let activity = app
+        .launcher_activity
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if activity.is_none() {
+        return remove_app_at(paths, &app.package_name);
+    }
+    let path = paths.entry_path(&app.package_name);
+    let info = ApkInfo {
+        path: String::new(),
+        size_bytes: 0,
+        sha256: String::new(),
+        package_name: app.package_name.clone(),
+        version_code: None,
+        version_name: None,
+        application_label: app
+            .application_label
+            .clone()
+            .filter(|s| !s.trim().is_empty()),
+        application_icon: None,
+        min_sdk: None,
+        target_sdk: None,
+        permissions: Vec::new(),
+        native_abis: Vec::new(),
+        native_libs: Vec::new(),
+        selected_abi: None,
+        activities: Vec::new(),
+        launcher_activity: activity.map(ToOwned::to_owned),
+        is_split: false,
+        split_name: None,
+        requires_splits: false,
+        signature_schemes: Vec::new(),
+        extract_native_libs: None,
+    };
+    let icon = existing_icon(paths, &app.package_name);
+    let content = render_entry(&info, config_path, executable, icon.as_deref())?;
+    match fs::read_to_string(&path) {
+        Ok(existing) if existing == content => Ok(ShortcutOutcome::Unchanged(path)),
+        Ok(_) => {
+            write_entry_atomic(&path, &content)?;
+            Ok(ShortcutOutcome::Updated(path))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            write_entry_atomic(&path, &content)?;
+            Ok(ShortcutOutcome::Added(path))
+        }
+        Err(e) => Err(format!("read {}: {e}", path.display())),
+    }
+}
+
+/// Synchronize managed desktop shortcuts with the complete set of launcher
+/// applications currently installed inside Android. This includes system and
+/// package-manager-installed apps that were not installed through the CLI.
+pub fn sync_guest_apps(
+    apps: &[GuestAppInfo],
+    config_path: &Path,
+    executable: &Path,
+) -> Result<Vec<ShortcutOutcome>, String> {
+    let paths = DesktopPaths::from_env()?;
+    ensure_category_definition(&paths)?;
+    let mut outcomes = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for app in apps {
+        if !seen.insert(app.package_name.clone()) {
+            continue;
+        }
+        outcomes.push(sync_guest_app_at(&paths, app, config_path, executable)?);
+    }
+    let dir = paths.applications_dir();
+    if let Ok(entries) = fs::read_dir(&dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            let Some(rest) = name.strip_prefix(ENTRY_PREFIX) else {
+                continue;
+            };
+            let Some(package) = rest.strip_suffix(".desktop") else {
+                continue;
+            };
+            if seen.contains(package) {
+                continue;
+            }
+            if validate_package_name(package).is_ok() {
+                outcomes.push(remove_app_at(&paths, package)?);
+            }
+        }
+    }
+    Ok(outcomes)
+}
+
 /// Add or update the managed desktop shortcut for an installed package. If the
 /// APK no longer declares a launcher activity, any stale shortcut is removed.
 pub fn sync_installed_app(
@@ -707,6 +862,49 @@ mod tests {
         let removed = remove_app_at(&paths, &info.package_name).unwrap();
         assert!(matches!(removed, ShortcutOutcome::Removed(_)));
         assert!(!icon.exists());
+        let _ = fs::remove_dir_all(&paths.data_home);
+    }
+
+    #[test]
+    fn syncs_guest_apps_including_system_apps_and_removes_stale() {
+        let paths = temp_paths();
+        let config = Path::new("/tmp/droidlinux/config.toml");
+        let exe = Path::new("/usr/local/bin/droidlinux");
+        let mut info = sample_info();
+        info.package_name = "com.stale.app".into();
+        sync_installed_app_at(&paths, &info, config, exe).unwrap();
+        let apps = vec![
+            GuestAppInfo {
+                package_name: "com.android.settings".into(),
+                application_label: Some("Settings".into()),
+                launcher_activity: Some("com.android.settings/.Settings".into()),
+            },
+            GuestAppInfo {
+                package_name: "com.example.app".into(),
+                application_label: Some("Example App".into()),
+                launcher_activity: Some("com.example.app/.Main".into()),
+            },
+        ];
+        // Use a temporary HOME so category menu files do not touch the user config.
+        let fake_home = paths.data_home.join("home");
+        fs::create_dir_all(&fake_home).unwrap();
+        unsafe {
+            env::set_var("HOME", &fake_home);
+            env::set_var("XDG_DATA_HOME", &paths.data_home);
+            env::remove_var("XDG_CONFIG_HOME");
+        }
+        let outcomes = sync_guest_apps(&apps, config, exe).unwrap();
+        assert!(
+            outcomes
+                .iter()
+                .any(|o| matches!(o, ShortcutOutcome::Added(_)))
+        );
+        let settings = fs::read_to_string(paths.entry_path("com.android.settings")).unwrap();
+        assert!(settings.contains("Name=Settings\n"));
+        assert!(settings.contains("Categories=droidlinux;\n"));
+        assert!(paths.category_directory_path().is_file());
+        assert!(paths.category_menu_path().is_file());
+        assert!(!paths.entry_path("com.stale.app").exists());
         let _ = fs::remove_dir_all(&paths.data_home);
     }
 
