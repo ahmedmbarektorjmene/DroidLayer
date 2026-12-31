@@ -219,8 +219,8 @@ bool testComposer() {
     std::vector<DisplayConfiguration> configs;
     check(client->getDisplayConfigurations(1, 100000000, &configs).isOk() &&
                   configs.size() == 1 && configs[0].width == 1280 &&
-                  configs[0].height == 720 && configs[0].vsyncPeriod == 16666667,
-          "composer getDisplayConfigurations 1280x720@60Hz");
+                  configs[0].height == 720 && configs[0].vsyncPeriod == 1000000,
+          "composer getDisplayConfigurations 1280x720@1000Hz open refresh");
     int32_t maxVirtual = 0;
     check(client->getMaxVirtualDisplayCount(&maxVirtual).isOk() && maxVirtual == 4,
           "composer getMaxVirtualDisplayCount=4");
@@ -261,7 +261,7 @@ bool testComposer() {
     {
         ClockMonotonicTimestamp ts;
         ts.timestampNanos = 123456;
-        check(client->notifyExpectedPresent(1, ts, 16666667).isOk(),
+        check(client->notifyExpectedPresent(1, ts, 1000000).isOk(),
               "composer notifyExpectedPresent");
     }
     DisplayCommand validate;

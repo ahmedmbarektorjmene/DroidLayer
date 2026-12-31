@@ -167,7 +167,13 @@ constexpr const char* kServiceName =
 constexpr int64_t kPrimaryDisplayId = 1;
 constexpr int32_t kPrimaryWidth = 1280;
 constexpr int32_t kPrimaryHeight = 720;
-constexpr int32_t kVsyncPeriodNs = 16666667;  // 60 Hz
+// Desktop presentation is not tied to a physical panel refresh. Drive the
+// Android scheduler at an effectively open rate so apps render as fast as the
+// GPU allows instead of being capped to 60 Hz (or to the host monitor). Keep
+// this in sync with OPEN_REFRESH_RATE in DroidLayerWindowManager.java.
+constexpr float kOpenRefreshRateHz = 1000.0f;
+constexpr int32_t kVsyncPeriodNs =
+        static_cast<int32_t>(1000000000.0f / kOpenRefreshRateHz);  // open refresh
 constexpr float kDefaultDpi = 160.0f;
 constexpr int32_t kMaxVirtualDisplayCount = 32;
 constexpr int64_t kFirstVirtualDisplayId = 2;
@@ -2026,10 +2032,11 @@ int main() {
         return 1;
     }
     fprintf(stderr,
-            "composer: registered %s (primary display=%lld default 1280x720@60Hz, "
-            "dynamic geometry from %s, max virtual displays=%d)\n",
+            "composer: registered %s (primary display=%lld default 1280x720@%.0fHz "
+            "open refresh, dynamic geometry from %s, max virtual displays=%d)\n",
             kServiceName, static_cast<long long>(kPrimaryDisplayId),
-            displayControlPath().c_str(), kMaxVirtualDisplayCount);
+            static_cast<double>(kOpenRefreshRateHz), displayControlPath().c_str(),
+            kMaxVirtualDisplayCount);
     ABinderProcess_joinThreadPool();
     return 0;
 }

@@ -59,6 +59,11 @@ public final class DroidLayerWindowManager {
     private static final int WIDTH = 1280;
     private static final int HEIGHT = 720;
     private static final int DPI = 160;
+    // Desktop presentation is GPU-bound rather than tied to a physical panel.
+    // Request an effectively open refresh rate so SurfaceFlinger schedules app
+    // frames as fast as the GPU allows instead of falling back to 60 Hz. Keep
+    // this in sync with kOpenRefreshRateHz in composer_service.cpp.
+    private static final float OPEN_REFRESH_RATE = 1000.0f;
     private static final int MAX_SPARE = 6;
     private static final int FLAG_PUBLIC = 1;
     private static final int FLAG_OWN_CONTENT_ONLY = 8;
@@ -265,6 +270,7 @@ public final class DroidLayerWindowManager {
             String name = (spare ? "droidlayer-spare-" : "droidlayer-task-") + serial;
             VirtualDisplayConfig config = new VirtualDisplayConfig.Builder(name, WIDTH, HEIGHT, DPI)
                     .setFlags(DISPLAY_FLAGS)
+                    .setRequestedRefreshRate(OPEN_REFRESH_RATE)
                     .build();
             ImageReader reader = ImageReader.newInstance(WIDTH, HEIGHT, PixelFormat.RGBA_8888, READER_MAX_IMAGES);
             VirtualDisplay vd = sDisplayManager.createVirtualDisplay(config, sHandler, null);
