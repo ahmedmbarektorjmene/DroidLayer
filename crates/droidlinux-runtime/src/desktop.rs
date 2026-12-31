@@ -14,6 +14,10 @@ use std::path::{Path, PathBuf};
 
 const FALLBACK_ICON: &str = "application-x-executable";
 const ENTRY_PREFIX: &str = "droidlinux-";
+const CATEGORY_ICON_DARK_SVG: &[u8] =
+    include_bytes!("../../../assets/DroidLayer-ApplicationsMenuCategory-dark.svg");
+const CATEGORY_ICON_LIGHT_SVG: &[u8] =
+    include_bytes!("../../../assets/DroidLayer-ApplicationsMenuCategory-light.svg");
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ShortcutOutcome {
@@ -546,26 +550,108 @@ impl DesktopPaths {
             .join(format!("{ENTRY_PREFIX}category.directory"))
     }
 
+    pub fn category_icon_path(&self, variant: &str) -> PathBuf {
+        self.data_home
+            .join("icons")
+            .join("hicolor")
+            .join("scalable")
+            .join("apps")
+            .join(format!("{ENTRY_PREFIX}category-{variant}.svg"))
+    }
+
     pub fn category_menu_path(&self) -> PathBuf {
-        let config_home = match env::var_os("XDG_CONFIG_HOME") {
-            Some(v) if !v.is_empty() => PathBuf::from(v),
-            _ => env::var_os("HOME")
-                .filter(|v| !v.is_empty())
-                .map(|h| PathBuf::from(h).join(".config"))
-                .unwrap_or_else(|| PathBuf::from(".config")),
-        };
-        config_home
+        config_home_dir()
             .join("menus")
             .join("applications-merged")
             .join("droidlinux.menu")
     }
 }
 
+fn config_home_dir() -> PathBuf {
+    match env::var_os("XDG_CONFIG_HOME") {
+        Some(v) if !v.is_empty() => PathBuf::from(v),
+        _ => env::var_os("HOME")
+            .filter(|v| !v.is_empty())
+            .map(|h| PathBuf::from(h).join(".config"))
+            .unwrap_or_else(|| PathBuf::from(".config")),
+    }
+}
+
+fn parse_kde_color(raw: &str) -> Option<(u8, u8, u8)> {
+    let value = raw.trim();
+    if let Some(hex) = value.strip_prefix('#') {
+        let parse_pair = |s: &str| u8::from_str_radix(s, 16).ok();
+        return match hex.len() {
+            6 => Some((
+                parse_pair(&hex[0..2])?,
+                parse_pair(&hex[2..4])?,
+                parse_pair(&hex[4..6])?,
+            )),
+            8 => Some((
+                parse_pair(&hex[2..4])?,
+                parse_pair(&hex[4..6])?,
+                parse_pair(&hex[6..8])?,
+            )),
+            _ => None,
+        };
+    }
+    let mut parts = value.split(',').map(str::trim);
+    let r = parts.next()?.parse::<u8>().ok()?;
+    let g = parts.next()?.parse::<u8>().ok()?;
+    let b = parts.next()?.parse::<u8>().ok()?;
+    Some((r, g, b))
+}
+
+fn category_glyph_variant_for_kdeglobals(path: &Path) -> &'static str {
+    let Ok(content) = fs::read_to_string(path) else {
+        return "dark";
+    };
+    let mut section = "";
+    let mut background = None;
+    for raw in content.lines() {
+        let line = raw.trim();
+        if line.starts_with('[') && line.ends_with(']') {
+            section = &line[1..line.len() - 1];
+            continue;
+        }
+        if section == "Colors:Window" {
+            if let Some(value) = line.strip_prefix("BackgroundNormal=") {
+                background = parse_kde_color(value);
+            }
+        }
+    }
+    match background {
+        Some((r, g, b)) => {
+            let luminance = 0.2126 * f64::from(r) + 0.7152 * f64::from(g) + 0.0722 * f64::from(b);
+            if luminance < 128.0 { "light" } else { "dark" }
+        }
+        None => "dark",
+    }
+}
+
+fn ensure_category_icons(paths: &DesktopPaths) -> Result<(), String> {
+    for (variant, bytes) in [
+        ("dark", CATEGORY_ICON_DARK_SVG),
+        ("light", CATEGORY_ICON_LIGHT_SVG),
+    ] {
+        let target = paths.category_icon_path(variant);
+        if fs::read(&target).ok().as_deref() != Some(bytes) {
+            write_bytes_atomic(&target, bytes)?;
+        }
+    }
+    Ok(())
+}
+
 fn ensure_category_definition(paths: &DesktopPaths) -> Result<(), String> {
+    ensure_category_icons(paths)?;
+    let variant = category_glyph_variant_for_kdeglobals(&config_home_dir().join("kdeglobals"));
+    let icon_name = format!("{ENTRY_PREFIX}category-{variant}");
     let directory = paths.category_directory_path();
-    let directory_entry = "[Desktop Entry]\nType=Directory\nName=droidlinux\nIcon=application-x-executable\nComment=Android applications installed in Android-Linux\n";
-    if fs::read_to_string(&directory).ok().as_deref() != Some(directory_entry) {
-        write_entry_atomic(&directory, directory_entry)?;
+    let directory_entry = format!(
+        "[Desktop Entry]\nType=Directory\nName=droidlinux\nIcon={icon_name}\nComment=Android applications installed in Android-Linux\n"
+    );
+    if fs::read_to_string(&directory).ok().as_deref() != Some(directory_entry.as_str()) {
+        write_entry_atomic(&directory, &directory_entry)?;
     }
     let menu = paths.category_menu_path();
     let menu_entry = "<!DOCTYPE Menu PUBLIC '-//freedesktop//DTD Menu 1.0//EN' 'http://www.freedesktop.org/standards/menu-spec/menu-1.0.dtd'>\n<Menu>\n <Name>droidlinux</Name>\n <Directory>droidlinux-category.directory</Directory>\n <Include>\n  <Category>droidlinux</Category>\n </Include>\n</Menu>\n";
@@ -1034,8 +1120,47 @@ mod tests {
         assert!(example.contains("Actions=Uninstall;UninstallKeepData;\n"));
         assert!(paths.category_directory_path().is_file());
         assert!(paths.category_menu_path().is_file());
+        let category = fs::read_to_string(paths.category_directory_path()).unwrap();
+        assert!(category.contains("Icon=droidlinux-category-dark\n"));
+        assert_eq!(
+            fs::read(paths.category_icon_path("dark")).unwrap(),
+            CATEGORY_ICON_DARK_SVG
+        );
+        assert_eq!(
+            fs::read(paths.category_icon_path("light")).unwrap(),
+            CATEGORY_ICON_LIGHT_SVG
+        );
         assert!(!paths.entry_path("com.stale.app").exists());
         let _ = fs::remove_dir_all(&paths.data_home);
+    }
+
+    #[test]
+    fn selects_category_icon_variant_from_kde_window_background() {
+        let n = SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir = env::temp_dir().join(format!(
+            "droidlinux-desktop-kde-test-{}-{n}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let dark = dir.join("dark-kdeglobals");
+        fs::write(
+            &dark,
+            "[Colors:Window]\nBackgroundNormal=32,35,38\nForegroundNormal=252,252,252\n",
+        )
+        .unwrap();
+        assert_eq!(category_glyph_variant_for_kdeglobals(&dark), "light");
+        let light = dir.join("light-kdeglobals");
+        fs::write(
+            &light,
+            "[Colors:Window]\nBackgroundNormal=#FCFCFC\nForegroundNormal=#232629\n",
+        )
+        .unwrap();
+        assert_eq!(category_glyph_variant_for_kdeglobals(&light), "dark");
+        assert_eq!(
+            category_glyph_variant_for_kdeglobals(&dir.join("missing")),
+            "dark"
+        );
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
