@@ -66,6 +66,78 @@ fn is_back_key_command(command: &str) -> bool {
     fields.next() == Some("4")
 }
 
+const RESIZE_MARGIN: f64 = 6.0;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct ResizeEdges {
+    top: bool,
+    bottom: bool,
+    left: bool,
+    right: bool,
+}
+
+impl ResizeEdges {
+    fn any(self) -> bool {
+        self.top || self.bottom || self.left || self.right
+    }
+
+    fn to_xdg(self) -> xdg_toplevel::ResizeEdge {
+        use xdg_toplevel::ResizeEdge::*;
+        match (self.top, self.bottom, self.left, self.right) {
+            (true, _, true, _) => TopLeft,
+            (true, _, _, true) => TopRight,
+            (_, true, true, _) => BottomLeft,
+            (_, true, _, true) => BottomRight,
+            (true, _, _, _) => Top,
+            (_, true, _, _) => Bottom,
+            (_, _, true, _) => Left,
+            (_, _, _, true) => Right,
+            _ => None,
+        }
+    }
+
+    fn cursor_shape(self) -> wp_cursor_shape_device_v1::Shape {
+        use wp_cursor_shape_device_v1::Shape;
+        match (self.top, self.bottom, self.left, self.right) {
+            (true, _, true, _) => Shape::NwResize,
+            (true, _, _, true) => Shape::NeResize,
+            (_, true, true, _) => Shape::SwResize,
+            (_, true, _, true) => Shape::SeResize,
+            (true, _, _, _) => Shape::NResize,
+            (_, true, _, _) => Shape::SResize,
+            (_, _, true, _) => Shape::WResize,
+            (_, _, _, true) => Shape::EResize,
+            _ => Shape::Default,
+        }
+    }
+}
+
+fn resize_edges_at(
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    is_titlebar: bool,
+) -> Option<ResizeEdges> {
+    if width <= 0.0 || height <= 0.0 || x < 0.0 || x >= width || y < 0.0 || y >= height {
+        return None;
+    }
+    let mut edges = ResizeEdges::default();
+    if x < RESIZE_MARGIN {
+        edges.left = true;
+    } else if x >= width - RESIZE_MARGIN {
+        edges.right = true;
+    }
+    if is_titlebar {
+        if y < RESIZE_MARGIN {
+            edges.top = true;
+        }
+    } else if y >= height - RESIZE_MARGIN {
+        edges.bottom = true;
+    }
+    if edges.any() { Some(edges) } else { None }
+}
+
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default)]
 struct DisplayAckMessage {
@@ -728,6 +800,7 @@ struct State {
     last_back_check: Instant,
     last_icon_check: Instant,
     last_button_serial: Option<u32>,
+    pointer_resizing: bool,
     titlebar_dirty: bool,
     pointer_on_titlebar: bool,
     maximized: bool,
@@ -820,6 +893,7 @@ impl State {
             last_back_check: Instant::now(),
             last_icon_check: Instant::now(),
             last_button_serial: None,
+            pointer_resizing: false,
             titlebar_dirty: false,
             pointer_on_titlebar: false,
             maximized: false,
@@ -985,20 +1059,48 @@ impl State {
         device.set_shape(serial, shape);
     }
 
-    fn update_titlebar_cursor(&mut self) {
-        let hit = titlebar::hit_test(
-            self.pointer_surface_x,
-            self.pointer_surface_y,
-            self.target_width as f64,
-            self.back_available,
-        );
-        let shape = match hit {
-            TitlebarHit::Back
-            | TitlebarHit::Minimize
-            | TitlebarHit::Maximize
-            | TitlebarHit::Close => wp_cursor_shape_device_v1::Shape::Pointer,
-            TitlebarHit::Drag => wp_cursor_shape_device_v1::Shape::Grab,
-            TitlebarHit::None => wp_cursor_shape_device_v1::Shape::Default,
+    fn resize_edges_at_pointer(&self) -> Option<ResizeEdges> {
+        if self.pointer_on_titlebar {
+            resize_edges_at(
+                self.pointer_surface_x,
+                self.pointer_surface_y,
+                self.target_width as f64,
+                TITLEBAR_HEIGHT as f64,
+                true,
+            )
+        } else {
+            resize_edges_at(
+                self.pointer_surface_x,
+                self.pointer_surface_y,
+                self.target_width as f64,
+                self.target_height as f64,
+                false,
+            )
+        }
+    }
+
+    fn update_pointer_cursor(&mut self) {
+        if let Some(edges) = self.resize_edges_at_pointer() {
+            self.apply_cursor(edges.cursor_shape());
+            return;
+        }
+        let shape = if self.pointer_on_titlebar {
+            let hit = titlebar::hit_test(
+                self.pointer_surface_x,
+                self.pointer_surface_y,
+                self.target_width as f64,
+                self.back_available,
+            );
+            match hit {
+                TitlebarHit::Back
+                | TitlebarHit::Minimize
+                | TitlebarHit::Maximize
+                | TitlebarHit::Close => wp_cursor_shape_device_v1::Shape::Pointer,
+                TitlebarHit::Drag => wp_cursor_shape_device_v1::Shape::Grab,
+                TitlebarHit::None => wp_cursor_shape_device_v1::Shape::Default,
+            }
+        } else {
+            wp_cursor_shape_device_v1::Shape::Default
         };
         self.apply_cursor(shape);
     }
@@ -1046,13 +1148,17 @@ impl State {
     fn pointer_motion(&mut self, x: f64, y: f64) {
         self.pointer_surface_x = x;
         self.pointer_surface_y = y;
+        if self.pointer_resizing {
+            return;
+        }
         if self.pointer_on_titlebar {
-            self.update_titlebar_cursor();
+            self.update_pointer_cursor();
             return;
         }
         if !self.pointer_entered {
             return;
         }
+        self.update_pointer_cursor();
         if self.pointer_buttons != 0 {
             self.push_motion(input::ACTION_MOVE, 0, 0.0, 0.0, None);
         } else {
@@ -1095,6 +1201,7 @@ impl State {
         }
         self.pointer_entered = false;
         self.pointer_on_titlebar = false;
+        self.pointer_resizing = false;
     }
 
     fn titlebar_click(&mut self, serial: u32) {
@@ -1140,6 +1247,21 @@ impl State {
 
     fn pointer_button(&mut self, button: u32, pressed: bool, serial: u32) {
         self.last_button_serial = Some(serial);
+        if self.pointer_resizing {
+            if !pressed {
+                self.pointer_resizing = false;
+            }
+            return;
+        }
+        if pressed && button == 0x110 {
+            if let Some(edges) = self.resize_edges_at_pointer() {
+                if let (Some(toplevel), Some(seat)) = (self.toplevel.as_ref(), self.seat.as_ref()) {
+                    toplevel.resize(seat, serial, edges.to_xdg());
+                    self.pointer_resizing = true;
+                    return;
+                }
+            }
+        }
         if self.pointer_on_titlebar {
             if pressed && button == 0x110 {
                 self.titlebar_click(serial);
@@ -1217,7 +1339,7 @@ impl State {
         if v == 0.0 && h == 0.0 {
             return;
         }
-        if self.pointer_on_titlebar || !self.pointer_entered {
+        if self.pointer_resizing || self.pointer_on_titlebar || !self.pointer_entered {
             return;
         }
         if self.pointer_buttons == 0 {
@@ -1936,11 +2058,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                     state.pointer_surface_x = surface_x;
                     state.pointer_surface_y = surface_y;
                 }
-                if on_titlebar {
-                    state.update_titlebar_cursor();
-                } else if let Some(device) = state.cursor_shape_device.as_ref() {
-                    device.set_shape(serial, wp_cursor_shape_device_v1::Shape::Default);
-                }
+                state.update_pointer_cursor();
             }
             wl_pointer::Event::Leave { .. } => state.pointer_leave(),
             wl_pointer::Event::Motion {
@@ -2569,6 +2687,59 @@ mod tests {
         assert!(!is_back_key_command("K 0 66 0 0\n"));
         assert!(!is_back_key_command("T QmFjaw==\n"));
         assert!(!is_back_key_command("B\n"));
+    }
+
+    #[test]
+    fn detects_window_resize_edges() {
+        let w = 800.0;
+        let h = 600.0;
+        assert_eq!(
+            resize_edges_at(2.0, 2.0, w, TITLEBAR_HEIGHT as f64, true),
+            Some(ResizeEdges {
+                top: true,
+                bottom: false,
+                left: true,
+                right: false
+            })
+        );
+        assert_eq!(
+            resize_edges_at(w - 2.0, 2.0, w, TITLEBAR_HEIGHT as f64, true),
+            Some(ResizeEdges {
+                top: true,
+                bottom: false,
+                left: false,
+                right: true
+            })
+        );
+        assert_eq!(
+            resize_edges_at(2.0, h - 2.0, w, h, false),
+            Some(ResizeEdges {
+                top: false,
+                bottom: true,
+                left: true,
+                right: false
+            })
+        );
+        assert_eq!(
+            resize_edges_at(w - 2.0, h - 2.0, w, h, false),
+            Some(ResizeEdges {
+                top: false,
+                bottom: true,
+                left: false,
+                right: true
+            })
+        );
+        assert_eq!(resize_edges_at(400.0, 300.0, w, h, false), None);
+        assert_eq!(
+            resize_edges_at(
+                400.0,
+                TITLEBAR_HEIGHT as f64 - 1.0,
+                w,
+                TITLEBAR_HEIGHT as f64,
+                true
+            ),
+            None
+        );
     }
 
     #[test]
