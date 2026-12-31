@@ -57,7 +57,7 @@ fn refresh_installed(ui: &AppWindow, config_path: &Path) {
         ui.set_installed_tag(SharedString::from(format!(
             "Android image {tag} ({build}){gapps}"
         )));
-        let apps = installer::list_apps(config_path).unwrap_or_default();
+        let apps = installer::list_user_apps(config_path).unwrap_or_default();
         ui.set_apps(to_model(&apps));
         let leftovers = installer::leftover_data_apps(config_path).unwrap_or_default();
         ui.set_leftovers(to_model(&leftovers));

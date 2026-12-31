@@ -1645,7 +1645,7 @@ fi
         }
     }
 
-    fn handle_list_apps(&mut self) -> ControlResponse {
+    fn handle_list_apps(&mut self, user_only: bool) -> ControlResponse {
         if let Err(e) = self.ensure_android_session(std::time::Duration::from_secs(60)) {
             return ControlResponse::error(format!("applications: {e}"));
         }
@@ -1656,9 +1656,15 @@ fi
         };
         let guest_output = format!("/data/.droidlayer-staging/{id}/output");
         let output_host = stage_dir.join("output");
-        let script = r#"out="$1"; exec >"$out" 2>&1
+        let script = if user_only {
+            r#"out="$1"; exec >"$out" 2>&1
+/system/bin/cmd package list packages -3
+"#
+        } else {
+            r#"out="$1"; exec >"$out" 2>&1
 /system/bin/cmd package list packages
-"#;
+"#
+        };
         if let Err(e) = self.spawn_op_task(&id, "list-apps", script, vec![guest_output]) {
             self.cleanup_staging_dir(&stage_dir);
             return ControlResponse::error(format!("applications: {e}"));
@@ -2550,7 +2556,8 @@ fi
             Ok(ControlRequest::Uninstall { package, keep_data }) => {
                 self.handle_uninstall(&package, keep_data)
             }
-            Ok(ControlRequest::ListApps) => self.handle_list_apps(),
+            Ok(ControlRequest::ListApps) => self.handle_list_apps(false),
+            Ok(ControlRequest::ListUserApps) => self.handle_list_apps(true),
             Err(e) => ControlResponse::error(format!("invalid request: {e}")),
         };
         if !shutdown_after {

@@ -32,6 +32,8 @@ pub enum ControlRequest {
     },
     /// List installed packages in the running Android session.
     ListApps,
+    /// List installed third-party (non-system) packages for the GUI.
+    ListUserApps,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -171,7 +173,7 @@ pub fn send_request(
         ControlRequest::Install { .. } => Duration::from_secs(150),
         ControlRequest::Launch { .. } => Duration::from_secs(90),
         ControlRequest::Uninstall { .. } => Duration::from_secs(90),
-        ControlRequest::ListApps => Duration::from_secs(60),
+        ControlRequest::ListApps | ControlRequest::ListUserApps => Duration::from_secs(60),
         _ => Duration::from_secs(5),
     };
     stream

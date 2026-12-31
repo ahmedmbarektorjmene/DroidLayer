@@ -863,8 +863,7 @@ pub fn control_request(
     send_request(&layout, request)
 }
 
-pub fn list_apps(config_path: &Path) -> Result<Vec<String>, String> {
-    let resp = control_request(config_path, &ControlRequest::ListApps)?;
+fn parse_package_list(resp: ControlResponse) -> Result<Vec<String>, String> {
     if !resp.ok {
         return Err(resp
             .error
@@ -878,6 +877,15 @@ pub fn list_apps(config_path: &Path) -> Result<Vec<String>, String> {
         .filter(|l| !l.is_empty())
         .map(str::to_string)
         .collect())
+}
+
+pub fn list_apps(config_path: &Path) -> Result<Vec<String>, String> {
+    parse_package_list(control_request(config_path, &ControlRequest::ListApps)?)
+}
+
+/// List only user-installed (third-party) apps for display in the GUI.
+pub fn list_user_apps(config_path: &Path) -> Result<Vec<String>, String> {
+    parse_package_list(control_request(config_path, &ControlRequest::ListUserApps)?)
 }
 
 pub fn launch_app(config_path: &Path, package: &str) -> Result<String, String> {
