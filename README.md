@@ -123,7 +123,7 @@ by it.
   default routes, DNS servers and search domains; the launcher-injected
   `android/launcher/HostNetworkAgent.java` registers a genuine ConnectivityService
   `NetworkAgent` with that host configuration (no shell/guest DNS override).
-  `scripts/patch-guest-network.sh` deterministically applies the host-netns
+  `android/patches/patch-guest-network.sh` deterministically applies the host-netns
   compatibility patches to netd, DnsResolver, libnetd_updatable, DNS helper and
   ConnectivityService (skip privileged netd/BPF/iptables/SO_MARK/SELinux setup
   while keeping the genuine services and DNS/Connectivity validation). Canonical
@@ -132,8 +132,8 @@ by it.
   ConnectivityService registers network 101 (ETHERNET), NetworkMonitor validates
   `connectivitycheck.gstatic.com` and `www.google.com`, and DNS queries use the
   host resolver through the host interface.
-- **Googlebook guest identity:** `scripts/install.sh` runs
-  `scripts/patch-guest-googlebook.sh` on the staged bundle so Android reports an
+- **Googlebook guest identity:** `install.sh` runs
+  `android/patches/patch-guest-googlebook.sh` on the staged bundle so Android reports an
   x86_64 Googlebook Acer 14 (`google/googlebook_acer_14/googlebook_acer_14`,
   `user/release-keys`, desktop characteristics) instead of the AOSP emulator
   image. The patch removes emulator-only build properties, `ro.kernel.qemu`,
@@ -151,11 +151,11 @@ by it.
   matching paths inside the session (`/root` is excluded), while app tasks remain
   confined by Landlock and Android URI permissions so only user-picked documents
   are readable. `DocumentsUI` and preinstalled Files apps are removed by
-  `scripts/patch-guest-desktop.sh`. Verified with the test picker app: the KDE
+  `android/patches/patch-guest-desktop.sh`. Verified with the test picker app: the KDE
   native file dialog listed host Downloads, returned `/home/torchi/Downloads`,
   and the app read the selected file through the provider.
-- **Desktop-only bundle pruning:** `scripts/install.sh` invokes
-  `scripts/patch-guest-desktop.sh` to remove handheld-only components from the
+- **Desktop-only bundle pruning:** `install.sh` invokes
+  `android/patches/patch-guest-desktop.sh` to remove handheld-only components from the
   staged bundle: Launcher3, QuickSearchBox, Calendar and provider, Contacts and
   providers, Dialer, Camera and webcam/extension helpers, Gallery and photo
   dream, Messaging and MMS, DeskClock, Music/PhotoTable/BasicDreams, the AOSP
@@ -190,16 +190,16 @@ recommended), and a network-free Cargo cache or network access.
 ## Install DroidLayer
 
 DroidLayer ships as one binary and one installable Android 17 x86_64 image on
-GitHub Releases. `scripts/install.sh` supports Arch, Fedora, Debian and their
+GitHub Releases. `install.sh` supports Arch, Fedora, Debian and their
 derivatives; it does not use a package manager or build a PKGBUILD.
 
     # Install the latest single-file binary (user prefix ~/.local by default,
     # or /usr/local when run as root; add --prefix PATH to override)
-    curl -fsSL https://raw.githubusercontent.com/ahmedmbarektorjmene/DroidLayer/main/scripts/install.sh | bash
+    curl -fsSL https://raw.githubusercontent.com/ahmedmbarektorjmene/DroidLayer/main/install.sh | bash
 
     # Or from a checkout:
-    scripts/install.sh
-    scripts/install.sh --version latest --prefix "$HOME/.local" --enable-service
+    install.sh
+    install.sh --version latest --prefix "$HOME/.local" --enable-service
 
 The installer verifies the release SHA-256, installs `droidlayer`, the
 systemd user unit and the desktop/APK/MIME handlers. Launch `droidlayer` (or

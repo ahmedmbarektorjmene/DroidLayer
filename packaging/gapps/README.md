@@ -74,11 +74,11 @@ from the archive; entries for absent packages are inert.
     droidlayer init --gapps \
       --gapps-archive /path/to/LiteGapps-x86_64-17.0-20261204-official.zip
 
-`droidlayer init` runs `scripts/install.sh`, which verifies the archive
+`droidlayer init` runs `install.sh`, which verifies the archive
 SHA-256, extracts only the 11 allowlisted files, re-verifies all three APK
 signers against the pinned certificate digests, checks the native library ABIs,
 and merges the files into the staged bundle's `product/` and `system_ext/`.
-The three pinned signer fingerprints are built into `scripts/install.sh`;
+The three pinned signer fingerprints are built into `install.sh`;
 `--apksigner PATH` (or the `APKSIGNER` environment variable) overrides the
 automatic lookup of `apksigner` in `PATH`, repo build-tools or Android SDK
 build-tools. The supplementary Android 17 allowlist file is installed from

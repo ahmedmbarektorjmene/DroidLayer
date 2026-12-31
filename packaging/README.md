@@ -4,7 +4,7 @@ DroidLayer is distributed as a single self-contained `droidlayer` binary and
 one installable Android 17 x86_64 image, both published on GitHub Releases.
 There is no Arch PKGBUILD and no distro-specific package build.
 
-- `scripts/install.sh` installs the latest release binary on Arch, Fedora,
+- `install.sh` installs the latest release binary on Arch, Fedora,
   Debian and derivatives, verifies its SHA-256, installs the systemd user unit
   and desktop/MIME handlers. It does not build packages or patch Android.
 - `scripts/install-system.sh` is the local source-checkout installer used by

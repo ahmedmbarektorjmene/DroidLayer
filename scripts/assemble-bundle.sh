@@ -66,9 +66,9 @@ Environment:
   DROIDLAYER_DATA_DIR      Directory containing the GApps supplementary overlay.
 
 The installer applies the deterministic Googlebook guest identity and
-host-network compatibility patches (scripts/patch-guest-googlebook.sh,
-scripts/patch-guest-desktop.sh, scripts/patch-guest-storage.sh and
-scripts/patch-guest-network.sh) to the staged
+host-network compatibility patches (android/patches/patch-guest-googlebook.sh,
+android/patches/patch-guest-desktop.sh, android/patches/patch-guest-storage.sh and
+android/patches/patch-guest-network.sh) to the staged
 bundle after merging any compiled development overlay. It does not prepare Android payloads, compile AOSP
 components, or run tests. Those are development/build tasks.
 EOF
@@ -347,16 +347,16 @@ PY
 
 # Present the guest as an x86_64 Googlebook laptop instead of the AOSP x86_64
 # emulator image. This rewrites only the staged copy and is idempotent.
-GOOGLEBOOK_PATCH="$REPO_ROOT/scripts/patch-guest-googlebook.sh"
-[[ -f "$GOOGLEBOOK_PATCH" ]] || die "missing scripts/patch-guest-googlebook.sh"
+GOOGLEBOOK_PATCH="$REPO_ROOT/android/patches/patch-guest-googlebook.sh"
+[[ -f "$GOOGLEBOOK_PATCH" ]] || die "missing android/patches/patch-guest-googlebook.sh"
 log "applying Googlebook guest identity"
 "$GOOGLEBOOK_PATCH" "$STAGE" ||
     die "failed to apply Googlebook guest identity in staged bundle"
 
 # Remove handheld-only launcher, phone/SIM, contacts, calendar, camera,
 # gallery, messaging, clock, search and media apps from the staged bundle.
-DESKTOP_PATCH="$REPO_ROOT/scripts/patch-guest-desktop.sh"
-[[ -f "$DESKTOP_PATCH" ]] || die "missing scripts/patch-guest-desktop.sh"
+DESKTOP_PATCH="$REPO_ROOT/android/patches/patch-guest-desktop.sh"
+[[ -f "$DESKTOP_PATCH" ]] || die "missing android/patches/patch-guest-desktop.sh"
 log "pruning handheld applications from guest bundle"
 "$DESKTOP_PATCH" "$STAGE" ||
     die "failed to prune handheld applications in staged bundle"
@@ -365,8 +365,8 @@ log "pruning handheld applications from guest bundle"
 # navigation bar, recents, volume, screenshot, keyguard and power UI) and skip
 # the absent-wallpaper boot wait in services.jar. Permission and confirmation
 # dialogs remain in PermissionController and the framework.
-SYSTEMUI_PATCH="$REPO_ROOT/scripts/patch-guest-systemui.sh"
-[[ -f "$SYSTEMUI_PATCH" ]] || die "missing scripts/patch-guest-systemui.sh"
+SYSTEMUI_PATCH="$REPO_ROOT/android/patches/patch-guest-systemui.sh"
+[[ -f "$SYSTEMUI_PATCH" ]] || die "missing android/patches/patch-guest-systemui.sh"
 log "removing mobile SystemUI and patching absent-wallpaper boot wait"
 "$SYSTEMUI_PATCH" "$STAGE" ||
     die "failed to remove mobile SystemUI in staged bundle"
@@ -374,8 +374,8 @@ log "removing mobile SystemUI and patching absent-wallpaper boot wait"
 # Skip missing app-op permission definitions in AppOpsService after optional
 # permission-declaring apps (such as Health Connect) are pruned from mobile
 # scope. This is idempotent and keeps shared services.jar alignment intact.
-PERMISSIONS_PATCH="$REPO_ROOT/scripts/patch-guest-permissions.sh"
-[[ -f "$PERMISSIONS_PATCH" ]] || die "missing scripts/patch-guest-permissions.sh"
+PERMISSIONS_PATCH="$REPO_ROOT/android/patches/patch-guest-permissions.sh"
+[[ -f "$PERMISSIONS_PATCH" ]] || die "missing android/patches/patch-guest-permissions.sh"
 log "patching app-op permission mapping for pruned optional apps"
 "$PERMISSIONS_PATCH" "$STAGE" ||
     die "failed to patch app-op permission mapping in staged bundle"
@@ -383,24 +383,24 @@ log "patching app-op permission mapping for pruned optional apps"
 # Apply deterministic boot-path compatibility patches (disabled-SELinux
 # installd restorecon semantics). This is idempotent just like the network
 # compatibility patches below.
-BOOT_PATCH="$REPO_ROOT/scripts/patch-guest-boot.sh"
-[[ -f "$BOOT_PATCH" ]] || die "missing scripts/patch-guest-boot.sh"
+BOOT_PATCH="$REPO_ROOT/android/patches/patch-guest-boot.sh"
+[[ -f "$BOOT_PATCH" ]] || die "missing android/patches/patch-guest-boot.sh"
 log "patching guest boot compatibility"
 "$BOOT_PATCH" "$STAGE" ||
     die "failed to patch guest boot compatibility in staged bundle"
 
 # Remove dynamic-partition flags from the guest fstab so vold can start
 # without device-mapper. This is deterministic and idempotent.
-STORAGE_PATCH="$REPO_ROOT/scripts/patch-guest-storage.sh"
-[[ -f "$STORAGE_PATCH" ]] || die "missing scripts/patch-guest-storage.sh"
+STORAGE_PATCH="$REPO_ROOT/android/patches/patch-guest-storage.sh"
+[[ -f "$STORAGE_PATCH" ]] || die "missing android/patches/patch-guest-storage.sh"
 log "patching guest storage fstab for the sandbox"
 "$STORAGE_PATCH" "$STAGE" ||
     die "failed to patch guest storage fstab in staged bundle"
 
 # Drop the Goldfish Codec2 VINTF manifest; the sandbox runs the genuine
 # software Codec2 service instead of the unsupported Goldfish hardware store.
-MEDIA_PATCH="$REPO_ROOT/scripts/patch-guest-media.sh"
-[[ -f "$MEDIA_PATCH" ]] || die "missing scripts/patch-guest-media.sh"
+MEDIA_PATCH="$REPO_ROOT/android/patches/patch-guest-media.sh"
+[[ -f "$MEDIA_PATCH" ]] || die "missing android/patches/patch-guest-media.sh"
 log "patching guest media codec service configuration"
 "$MEDIA_PATCH" "$STAGE" ||
     die "failed to patch guest media codec service configuration in staged bundle"
@@ -408,8 +408,8 @@ log "patching guest media codec service configuration"
 # Apply the deterministic host-network compatibility patches. This is
 # idempotent: bundles that already carry the patched bytes are accepted
 # unchanged, while unexpected bytes abort the installation before publication.
-NETWORK_PATCH="$REPO_ROOT/scripts/patch-guest-network.sh"
-[[ -f "$NETWORK_PATCH" ]] || die "missing scripts/patch-guest-network.sh"
+NETWORK_PATCH="$REPO_ROOT/android/patches/patch-guest-network.sh"
+[[ -f "$NETWORK_PATCH" ]] || die "missing android/patches/patch-guest-network.sh"
 log "patching guest network compatibility"
 "$NETWORK_PATCH" "$STAGE" ||
     die "failed to patch guest network compatibility in staged bundle"

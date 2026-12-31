@@ -3,7 +3,7 @@ set -Eeuo pipefail
 umask 022
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
-REPO_ROOT="$(cd -- "$SCRIPT_DIR/.." && pwd -P)"
+REPO_ROOT="$(cd -- "$SCRIPT_DIR/../.." && pwd -P)"
 
 APKSIGNER="${APKSIGNER:-}"
 if [[ -z "$APKSIGNER" ]]; then

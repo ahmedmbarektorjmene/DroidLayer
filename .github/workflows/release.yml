@@ -48,7 +48,7 @@ jobs:
             .phase2-work/build-*
             .phase2-work/gpu-forward-target
             .phase2-work/gpu-forward-build
-          key: droidlayer-image-${{ hashFiles('android/upstream.lock.toml', 'scripts/build-image.sh', 'scripts/assemble-bundle.sh', 'scripts/install-gapps.sh', 'scripts/patch-guest-*.sh', 'crates/droidlayer-runtime/**', 'android/**') }}
+          key: droidlayer-image-${{ hashFiles('android/upstream.lock.toml', 'scripts/build-image.sh', 'scripts/assemble-bundle.sh', 'android/install-gapps.sh', 'android/patches/patch-guest-*.sh', 'crates/droidlayer-runtime/**', 'android/**') }}
           restore-keys: |
             droidlayer-image-
 
@@ -63,7 +63,7 @@ jobs:
 
       - name: Build Android image
         run: |
-          chmod +x scripts/*.sh
+          chmod +x scripts/*.sh android/patches/*.sh android/install-gapps.sh
           scripts/build-image.sh --prepare-baseline --build-guest --output dist
 
       - name: Publish image only when changed

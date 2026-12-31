@@ -7,7 +7,7 @@ fn main() {
     slint_build::compile_with_config("ui/app.slint", config).expect("compile Slint UI");
     println!("cargo:rerun-if-changed=ui/app.slint");
     println!("cargo:rerun-if-changed=../../assets/DroidLayer.svg");
-    println!("cargo:rerun-if-changed=../../scripts/install-gapps.sh");
+    println!("cargo:rerun-if-changed=../../android/install-gapps.sh");
     println!(
         "cargo:rerun-if-changed=../../packaging/gapps/overlay/product/etc/permissions/privapp-permissions-droidlayer-gapps.xml"
     );

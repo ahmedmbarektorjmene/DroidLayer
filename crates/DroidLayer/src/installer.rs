@@ -23,7 +23,7 @@ pub const RELEASES_API: &str =
 
 include!(concat!(env!("OUT_DIR"), "/embedded.rs"));
 
-const GAPPS_SCRIPT: &str = include_str!("../../../scripts/install-gapps.sh");
+const GAPPS_SCRIPT: &str = include_str!("../../../android/install-gapps.sh");
 const GAPPS_OVERLAY_XML: &[u8] = include_bytes!(
     "../../../packaging/gapps/overlay/product/etc/permissions/privapp-permissions-droidlayer-gapps.xml"
 );
