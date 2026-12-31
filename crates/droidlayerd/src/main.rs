@@ -1658,11 +1658,23 @@ fi
         let output_host = stage_dir.join("output");
         let script = if user_only {
             r#"out="$1"; exec >"$out" 2>&1
-/system/bin/cmd package list packages -3
+i=0
+while [ "$i" -lt 45 ]; do
+  /system/bin/cmd package list packages -3 && exit 0
+  i=$((i + 1))
+  /system/bin/sleep 1 2>/dev/null || sleep 1
+done
+exit 20
 "#
         } else {
             r#"out="$1"; exec >"$out" 2>&1
-/system/bin/cmd package list packages
+i=0
+while [ "$i" -lt 45 ]; do
+  /system/bin/cmd package list packages && exit 0
+  i=$((i + 1))
+  /system/bin/sleep 1 2>/dev/null || sleep 1
+done
+exit 20
 "#
         };
         if let Err(e) = self.spawn_op_task(&id, "list-apps", script, vec![guest_output]) {
