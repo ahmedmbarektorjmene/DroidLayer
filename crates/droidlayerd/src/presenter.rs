@@ -9,6 +9,10 @@
 
 #[path = "presenter_input.rs"]
 mod input;
+#[path = "presenter_titlebar.rs"]
+mod titlebar;
+
+use titlebar::{TITLEBAR_HEIGHT, TitlebarHit};
 
 use std::fs::{self, File};
 use std::io::Write;
@@ -45,11 +49,6 @@ const REFERENCE_DPI: f64 = 160.0;
 const MIN_DPI: f64 = 120.0;
 const MAX_DPI: f64 = 640.0;
 const RESIZE_SETTLE_DELAY: Duration = Duration::from_millis(80);
-const TITLEBAR_HEIGHT: u32 = 36;
-const BACK_HIT_X0: f64 = 8.0;
-const BACK_HIT_X1: f64 = 44.0;
-const BACK_HIT_Y0: f64 = 4.0;
-const BACK_HIT_Y1: f64 = 32.0;
 
 const DISPLAY_FRAME_MAGIC: u32 = 0x4644_4c41; // "ALDF"
 const DISPLAY_FRAME_VERSION: u32 = 1;
@@ -57,6 +56,15 @@ const DISPLAY_FRAME_FLAG_HAS_FENCE: u32 = 1;
 const DISPLAY_FRAME_SIZE: usize = 80;
 const DISPLAY_ACK_MAGIC: u32 = 0x4b43_4144; // "DACK"
 const DISPLAY_ACK_VERSION: u32 = 1;
+
+fn is_back_key_command(command: &str) -> bool {
+    let Some(rest) = command.strip_prefix("K ") else {
+        return false;
+    };
+    let mut fields = rest.split_whitespace();
+    let _action = fields.next();
+    fields.next() == Some("4")
+}
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default)]
@@ -372,55 +380,6 @@ impl DisplayFrameSocket {
 /// roughly constant across window sizes makes UI elements scale with the
 /// desktop window instead of becoming tiny in large windows or oversized in
 /// small ones.
-fn paint_titlebar(pixels: &mut [u32], width: u32, height: u32, back_available: bool) {
-    if width == 0 || height == 0 {
-        return;
-    }
-    let w = width as usize;
-    let tb_h = TITLEBAR_HEIGHT.min(height) as usize;
-    let bar = 0xff333333u32;
-    for y in 0..tb_h {
-        for x in 0..w {
-            pixels[y * w + x] = bar;
-        }
-    }
-    let mut put = |x: i32, y: i32, color: u32| {
-        if x >= 0 && y >= 0 && (x as u32) < width && (y as u32) < tb_h as u32 {
-            pixels[(y as usize) * w + (x as usize)] = color;
-        }
-    };
-    let back_color = if back_available {
-        0xfff0f0f0
-    } else {
-        0xff777777
-    };
-    let cy = (tb_h / 2) as i32;
-    for i in 0..7 {
-        put(27 - i, cy - 7 + i, back_color);
-        put(27 - i, cy + 7 - i, back_color);
-    }
-    let right = width as i32;
-    let fg = 0xffd8d8d8;
-    // minimize
-    for x in (right - 98)..(right - 82) {
-        put(x, cy, fg);
-    }
-    // maximize
-    for x in (right - 66)..(right - 50) {
-        put(x, cy - 6, fg);
-        put(x, cy + 6, fg);
-    }
-    for y in (cy - 6)..=(cy + 6) {
-        put(right - 66, y, fg);
-        put(right - 51, y, fg);
-    }
-    // close
-    for i in 0..11 {
-        put(right - 32 + i, cy - 5 + i, fg);
-        put(right - 32 + i, cy + 5 - i, fg);
-    }
-}
-
 fn density_for_size(width: u32, height: u32) -> u32 {
     if width == 0 || height == 0 {
         return REFERENCE_DPI as u32;
@@ -763,8 +722,13 @@ struct State {
     control_path: PathBuf,
     input_path: PathBuf,
     back_file: Option<PathBuf>,
+    icon_path: Option<PathBuf>,
+    icon: Option<titlebar::IconImage>,
     back_available: bool,
     last_back_check: Instant,
+    last_icon_check: Instant,
+    last_button_serial: Option<u32>,
+    titlebar_dirty: bool,
     pointer_on_titlebar: bool,
     maximized: bool,
     input_client: Option<UnixStream>,
@@ -838,7 +802,11 @@ impl State {
         control_path: PathBuf,
         input_path: PathBuf,
         back_file: Option<PathBuf>,
+        icon_path: Option<PathBuf>,
     ) -> Self {
+        let icon = icon_path
+            .as_ref()
+            .and_then(|path| titlebar::load_icon(path));
         Self {
             display_id,
             title,
@@ -846,8 +814,13 @@ impl State {
             control_path,
             input_path,
             back_file,
+            icon_path,
+            icon,
             back_available: false,
             last_back_check: Instant::now(),
+            last_icon_check: Instant::now(),
+            last_button_serial: None,
+            titlebar_dirty: false,
             pointer_on_titlebar: false,
             maximized: false,
             input_client: None,
@@ -915,6 +888,9 @@ impl State {
     }
 
     fn send_input(&mut self, command: String) {
+        if !self.back_available && is_back_key_command(&command) {
+            return;
+        }
         if self.input_client.is_none() {
             self.try_connect_input();
         }
@@ -999,6 +975,34 @@ impl State {
         self.cursor_shape_device = Some(device);
     }
 
+    fn apply_cursor(&mut self, shape: wp_cursor_shape_device_v1::Shape) {
+        let Some(device) = self.cursor_shape_device.as_ref() else {
+            return;
+        };
+        let Some(serial) = self.pointer_enter_serial.or(self.last_button_serial) else {
+            return;
+        };
+        device.set_shape(serial, shape);
+    }
+
+    fn update_titlebar_cursor(&mut self) {
+        let hit = titlebar::hit_test(
+            self.pointer_surface_x,
+            self.pointer_surface_y,
+            self.target_width as f64,
+            self.back_available,
+        );
+        let shape = match hit {
+            TitlebarHit::Back
+            | TitlebarHit::Minimize
+            | TitlebarHit::Maximize
+            | TitlebarHit::Close => wp_cursor_shape_device_v1::Shape::Pointer,
+            TitlebarHit::Drag => wp_cursor_shape_device_v1::Shape::Grab,
+            TitlebarHit::None => wp_cursor_shape_device_v1::Shape::Default,
+        };
+        self.apply_cursor(shape);
+    }
+
     fn push_motion(
         &mut self,
         action: i32,
@@ -1042,7 +1046,11 @@ impl State {
     fn pointer_motion(&mut self, x: f64, y: f64) {
         self.pointer_surface_x = x;
         self.pointer_surface_y = y;
-        if self.pointer_on_titlebar || !self.pointer_entered {
+        if self.pointer_on_titlebar {
+            self.update_titlebar_cursor();
+            return;
+        }
+        if !self.pointer_entered {
             return;
         }
         if self.pointer_buttons != 0 {
@@ -1082,22 +1090,35 @@ impl State {
             );
             self.pointer_hovering = false;
         }
+        if self.pointer_on_titlebar {
+            self.apply_cursor(wp_cursor_shape_device_v1::Shape::Default);
+        }
         self.pointer_entered = false;
         self.pointer_on_titlebar = false;
     }
 
-    fn titlebar_click(&mut self) {
-        let x = self.pointer_surface_x;
-        let y = self.pointer_surface_y;
-        let w = self.target_width as f64;
-        if x >= BACK_HIT_X0 && x < BACK_HIT_X1 && y >= BACK_HIT_Y0 && y < BACK_HIT_Y1 {
-            self.send_input(String::from("B\n"));
-            return;
-        }
-        if y < TITLEBAR_HEIGHT as f64 {
-            if x > w - 38.0 {
+    fn titlebar_click(&mut self, serial: u32) {
+        let hit = titlebar::hit_test(
+            self.pointer_surface_x,
+            self.pointer_surface_y,
+            self.target_width as f64,
+            self.back_available,
+        );
+        match hit {
+            TitlebarHit::Back => {
+                if self.back_available {
+                    self.send_input(String::from("B\n"));
+                }
+            }
+            TitlebarHit::Close => {
                 self.running = false;
-            } else if x > w - 72.0 {
+            }
+            TitlebarHit::Minimize => {
+                if let Some(toplevel) = self.toplevel.as_ref() {
+                    toplevel.set_minimized();
+                }
+            }
+            TitlebarHit::Maximize => {
                 self.maximized = !self.maximized;
                 if let Some(toplevel) = self.toplevel.as_ref() {
                     if self.maximized {
@@ -1106,18 +1127,22 @@ impl State {
                         toplevel.unset_maximized();
                     }
                 }
-            } else if x > w - 106.0 {
-                if let Some(toplevel) = self.toplevel.as_ref() {
-                    toplevel.set_minimized();
+                self.titlebar_dirty = true;
+            }
+            TitlebarHit::Drag => {
+                if let (Some(toplevel), Some(seat)) = (self.toplevel.as_ref(), self.seat.as_ref()) {
+                    toplevel._move(seat, serial);
                 }
             }
+            TitlebarHit::None => {}
         }
     }
 
-    fn pointer_button(&mut self, button: u32, pressed: bool) {
+    fn pointer_button(&mut self, button: u32, pressed: bool, serial: u32) {
+        self.last_button_serial = Some(serial);
         if self.pointer_on_titlebar {
             if pressed && button == 0x110 {
-                self.titlebar_click();
+                self.titlebar_click(serial);
             }
             return;
         }
@@ -1273,6 +1298,27 @@ impl State {
             .unwrap_or(self.back_available);
         if next != self.back_available {
             self.back_available = next;
+            self.titlebar_dirty = true;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn poll_icon(&mut self) -> bool {
+        if self.icon.is_some() {
+            return false;
+        }
+        if self.last_icon_check.elapsed() < Duration::from_millis(200) {
+            return false;
+        }
+        self.last_icon_check = Instant::now();
+        let Some(path) = self.icon_path.as_ref() else {
+            return false;
+        };
+        if let Some(icon) = titlebar::load_icon(path) {
+            self.icon = Some(icon);
+            self.titlebar_dirty = true;
             true
         } else {
             false
@@ -1369,8 +1415,15 @@ impl State {
         unsafe {
             let pixels =
                 std::slice::from_raw_parts_mut(ptr.cast::<u32>(), width as usize * height as usize);
-            pixels.fill(0xff2c2820);
-            paint_titlebar(pixels, width, height, self.back_available);
+            titlebar::render_titlebar(
+                pixels,
+                width,
+                height,
+                &self.title,
+                self.back_available,
+                self.maximized,
+                self.icon.as_ref(),
+            );
             libc::munmap(ptr.cast::<libc::c_void>(), size as usize);
         }
         let owned = unsafe { OwnedFd::from_raw_fd(fd) };
@@ -1883,7 +1936,9 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                     state.pointer_surface_x = surface_x;
                     state.pointer_surface_y = surface_y;
                 }
-                if let Some(device) = state.cursor_shape_device.as_ref() {
+                if on_titlebar {
+                    state.update_titlebar_cursor();
+                } else if let Some(device) = state.cursor_shape_device.as_ref() {
                     device.set_shape(serial, wp_cursor_shape_device_v1::Shape::Default);
                 }
             }
@@ -1896,12 +1951,17 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                 state.pointer_motion(surface_x, surface_y);
             }
             wl_pointer::Event::Button {
+                serial,
                 button,
                 state: button_state,
                 ..
             } => {
                 if let WEnum::Value(button_state) = button_state {
-                    state.pointer_button(button, button_state == wl_pointer::ButtonState::Pressed);
+                    state.pointer_button(
+                        button,
+                        button_state == wl_pointer::ButtonState::Pressed,
+                        serial,
+                    );
                 }
             }
             wl_pointer::Event::Axis { axis, value, .. } => {
@@ -2154,13 +2214,24 @@ impl Dispatch<xdg_toplevel::XdgToplevel, ()> for State {
     ) {
         match event {
             xdg_toplevel::Event::Close => state.running = false,
-            xdg_toplevel::Event::Configure { width, height, .. } => {
+            xdg_toplevel::Event::Configure {
+                width,
+                height,
+                states,
+            } => {
                 if width > 0
                     && height > 0
                     && (width as u32) <= MAX_DIMENSION
                     && (height as u32) <= MAX_DIMENSION
                 {
                     state.pending_size = Some((width as u32, height as u32));
+                }
+                let maximized = states
+                    .iter()
+                    .any(|s| *s == xdg_toplevel::State::Maximized as u8);
+                if maximized != state.maximized {
+                    state.maximized = maximized;
+                    state.titlebar_dirty = true;
                 }
             }
             _ => {}
@@ -2177,6 +2248,7 @@ struct Args {
     control: PathBuf,
     input_socket: PathBuf,
     back_file: Option<PathBuf>,
+    icon_file: Option<PathBuf>,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -2188,6 +2260,7 @@ fn parse_args() -> Result<Args, String> {
     let mut control = None;
     let mut input_socket = None;
     let mut back_file = None;
+    let mut icon_file = None;
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
         let value = it
@@ -2204,6 +2277,7 @@ fn parse_args() -> Result<Args, String> {
             "--control" => control = Some(PathBuf::from(value)),
             "--input-socket" => input_socket = Some(PathBuf::from(value)),
             "--back-file" => back_file = Some(PathBuf::from(value)),
+            "--icon-file" => icon_file = Some(PathBuf::from(value)),
             other => return Err(format!("unknown argument: {other}")),
         }
     }
@@ -2221,6 +2295,7 @@ fn parse_args() -> Result<Args, String> {
         control,
         input_socket,
         back_file,
+        icon_file,
     })
 }
 
@@ -2238,6 +2313,7 @@ fn run() -> Result<(), String> {
         args.control,
         args.input_socket,
         args.back_file,
+        args.icon_file,
     );
     queue
         .roundtrip(&mut state)
@@ -2319,11 +2395,14 @@ fn run() -> Result<(), String> {
         if !state.running {
             break;
         }
-        if state.poll_back_file()
+        state.poll_back_file();
+        state.poll_icon();
+        if state.titlebar_dirty
             && state.configured
             && state.target_width > 0
             && state.target_height > 0
         {
+            state.titlebar_dirty = false;
             state.ensure_parent_buffer(
                 &qh,
                 state.target_width,
@@ -2432,7 +2511,7 @@ fn run() -> Result<(), String> {
 
 fn print_help() {
     println!(
-        "usage: droidlayer-presenter --frame PATH --title TITLE --app-id ID [--control PATH] [--display-socket PATH] [--display-id N] [--input-socket PATH] [--back-file PATH]\n\n\
+        "usage: droidlayer-presenter --frame PATH --title TITLE --app-id ID [--control PATH] [--display-socket PATH] [--display-id N] [--input-socket PATH] [--back-file PATH] [--icon-file PATH]\n\n\
          Presents the Android primary display frame published by the composer HAL\n\
          in a native Wayland xdg-shell window, requests the Android display size\n\
          to match the window, and adapts Android density to the window size.\n\
@@ -2484,12 +2563,12 @@ mod tests {
     }
 
     #[test]
-    fn back_button_hit_test() {
-        let in_btn = |x: f64, y: f64| -> bool { x >= 12.0 && x < 44.0 && y >= 8.0 && y < 40.0 };
-        assert!(in_btn(20.0, 20.0));
-        assert!(!in_btn(50.0, 20.0));
-        assert!(!in_btn(20.0, 50.0));
-        assert!(!in_btn(10.0, 20.0));
+    fn back_key_commands_are_recognized() {
+        assert!(is_back_key_command("K 0 4 0 0\n"));
+        assert!(is_back_key_command("K 1 4 0 0\n"));
+        assert!(!is_back_key_command("K 0 66 0 0\n"));
+        assert!(!is_back_key_command("T QmFjaw==\n"));
+        assert!(!is_back_key_command("B\n"));
     }
 
     #[test]

@@ -2309,6 +2309,7 @@ fi
         let display_socket = wm_dir.join(format!("frame-{display_id}.sock"));
         let control = wm_dir.join(format!("display-{display_id}.cfg"));
         let back_file = wm_dir.join(format!("back-{display_id}"));
+        let icon_file = wm_dir.join("icons").join(format!("{package}.rgba"));
         let input_socket = wm_dir.join("input.sock");
         let log_path = self.layout.logs_dir.join("presenter.log");
         let log = match OpenOptions::new()
@@ -2359,6 +2360,8 @@ fi
             .arg(&input_socket)
             .arg("--back-file")
             .arg(&back_file)
+            .arg("--icon-file")
+            .arg(&icon_file)
             .stdin(Stdio::null())
             .stdout(Stdio::from(stdout))
             .stderr(Stdio::from(stderr));

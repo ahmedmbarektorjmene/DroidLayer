@@ -37,6 +37,8 @@ import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -403,7 +405,9 @@ public final class DroidLayerWindowManager {
                 dir.setExecutable(true, false);
             }
             File target = new File(dir, pkg + ".png");
-            if (target.isFile() && target.length() > 0) return;
+            File raw = new File(dir, pkg + ".rgba");
+            if (target.isFile() && target.length() > 0
+                    && raw.isFile() && raw.length() > 0) return;
             Drawable drawable = pm.getApplicationIcon(pkg);
             if (drawable == null) return;
             final int size = 256;
@@ -418,12 +422,39 @@ public final class DroidLayerWindowManager {
                 out.flush();
             } finally {
                 out.close();
-                bitmap.recycle();
             }
             tmp.setReadable(true, false);
             if (!tmp.renameTo(target)) {
                 target.delete();
                 tmp.renameTo(target);
+            }
+            int[] pixels = new int[size * size];
+            bitmap.getPixels(pixels, 0, size, 0, 0, size, size);
+            bitmap.recycle();
+            ByteBuffer buffer = ByteBuffer.allocate(12 + size * size * 4)
+                    .order(ByteOrder.LITTLE_ENDIAN);
+            buffer.put((byte) 'D').put((byte) 'L').put((byte) 'I').put((byte) '1');
+            buffer.putInt(size);
+            buffer.putInt(size);
+            for (int argb : pixels) {
+                int a = (argb >>> 24) & 0xff;
+                int r = ((argb >>> 16) & 0xff) * a / 255;
+                int g = ((argb >>> 8) & 0xff) * a / 255;
+                int b = (argb & 0xff) * a / 255;
+                buffer.putInt((a << 24) | (r << 16) | (g << 8) | b);
+            }
+            File rawTmp = new File(dir, "." + pkg + ".rgba.tmp");
+            FileOutputStream rawOut = new FileOutputStream(rawTmp);
+            try {
+                rawOut.write(buffer.array());
+                rawOut.flush();
+            } finally {
+                rawOut.close();
+            }
+            rawTmp.setReadable(true, false);
+            if (!rawTmp.renameTo(raw)) {
+                raw.delete();
+                rawTmp.renameTo(raw);
             }
         } catch (Throwable t) {
             Log.w(TAG, "export icon " + pkg + ": " + t);
@@ -901,7 +932,11 @@ public final class DroidLayerWindowManager {
             if (taskId != 0 && taskId != st.taskId) { st.taskId = taskId; changed = true; }
             if (!st.seenTask) { st.seenTask = true; changed = true; }
             st.lastSeenAt = now;
-            boolean newBack = !dialog && numActivities > 1;
+            // A topmost dialog can always be dismissed with Back. For a regular
+            // app task, only enable Back when there is a real activity beneath
+            // the top one; otherwise Android would finish the root activity and
+            // drop the display into an empty launcher/no-app state.
+            boolean newBack = dialog || numActivities > 1;
             if (newBack != st.back) { st.back = newBack; changed = true; }
             if (changed || st.lastReportedTask != st.taskId
                     || st.lastReportedBack != (st.back ? 1 : 0)) {
