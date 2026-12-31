@@ -7,3 +7,4 @@ pub mod hostcheck;
 pub mod idmap;
 pub mod layout;
 pub mod network;
+pub mod package;

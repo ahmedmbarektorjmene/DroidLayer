@@ -1,6 +1,5 @@
 mod portal;
 
-use droidlinux_runtime::apk::preflight_apk;
 use droidlinux_runtime::bundle::Bundle;
 use droidlinux_runtime::config::{self, Profile, ResolvedConfig, RestartPolicy, TaskConfig};
 use droidlinux_runtime::control::{
@@ -11,6 +10,7 @@ use droidlinux_runtime::desktop;
 use droidlinux_runtime::idmap;
 use droidlinux_runtime::layout::{InstanceLock, RuntimeLayout};
 use droidlinux_runtime::network::{self, HostNetworkPublisher};
+use droidlinux_runtime::package::stage_package;
 use droidlinux_sandbox::{
     SandboxSpec, SessionCommand, SessionEvent, StdioMode, TaskProfile, TaskSpec,
 };
@@ -1194,16 +1194,13 @@ exit 0
     }
 
     fn handle_install(&mut self, apk_path: &str) -> ControlResponse {
-        if let Err(e) = self.ensure_android_session(Duration::from_secs(60)) {
-            return ControlResponse::error(format!("install: {e}"));
-        }
         let resolved = match fs::canonicalize(apk_path) {
             Ok(p) => p,
             Err(e) => return ControlResponse::error(format!("install: {apk_path}: {e}")),
         };
         let md = match fs::metadata(&resolved) {
             Ok(md) => md,
-            Err(e) => return ControlResponse::error(format!("install: stat APK: {e}")),
+            Err(e) => return ControlResponse::error(format!("install: stat package: {e}")),
         };
         if !md.is_file() {
             return ControlResponse::error(format!(
@@ -1211,29 +1208,31 @@ exit 0
                 resolved.display()
             ));
         }
-        let (info, pf) = match preflight_apk(&resolved) {
-            Ok(v) => v,
-            Err(e) => return ControlResponse::error(format!("install preflight failed: {e}")),
-        };
         let id = self.allocate_op_id("install");
         let stage_dir = match self.ensure_staging_dir(&id) {
             Ok(d) => d,
             Err(e) => return ControlResponse::error(format!("install: {e}")),
         };
-        let staged_apk = stage_dir.join("base.apk");
-        if let Err(e) = fs::copy(&resolved, &staged_apk) {
+        let staged = match stage_package(&resolved, &stage_dir) {
+            Ok(staged) => staged,
+            Err(e) => {
+                self.cleanup_staging_dir(&stage_dir);
+                return ControlResponse::error(format!("install preflight failed: {e}"));
+            }
+        };
+        let info = staged.base_info;
+        let pf = staged.base_preflight;
+        let split_count = staged.split_apks.len();
+        if let Err(e) = self.ensure_android_session(Duration::from_secs(60)) {
             self.cleanup_staging_dir(&stage_dir);
-            return ControlResponse::error(format!("install: stage APK: {e}"));
-        }
-        if let Err(e) = fs::set_permissions(&staged_apk, fs::Permissions::from_mode(0o644)) {
-            self.cleanup_staging_dir(&stage_dir);
-            return ControlResponse::error(format!("install: chmod staged APK: {e}"));
+            return ControlResponse::error(format!("install: {e}"));
         }
         let output_host = stage_dir.join("output");
         let guest_dir = format!("/data/.droidlinux-staging/{id}");
         let guest_apk = format!("{guest_dir}/base.apk");
         let guest_output = format!("{guest_dir}/output");
-        let script = r#"out="$1"; apk="$2"; exec >"$out" 2>&1
+        let script = if split_count == 0 {
+            r#"out="$1"; apk="$2"; exec >"$out" 2>&1
 i=0
 while [ "$(/system/bin/getprop sys.boot_completed 2>/dev/null)" != "1" ]; do
   i=$((i + 1))
@@ -1242,8 +1241,41 @@ while [ "$(/system/bin/getprop sys.boot_completed 2>/dev/null)" != "1" ]; do
 done
 echo "Installing $apk"
 exec /system/bin/cmd package install -r --user 0 "$apk"
-"#;
-        if let Err(e) = self.spawn_op_task(&id, "install", script, vec![guest_output, guest_apk]) {
+"#
+        } else {
+            r#"out="$1"; apkdir="$2"; exec >"$out" 2>&1
+i=0
+while [ "$(/system/bin/getprop sys.boot_completed 2>/dev/null)" != "1" ]; do
+  i=$((i + 1))
+  if [ "$i" -ge 2400 ]; then echo "timed out waiting for sys.boot_completed"; exit 1; fi
+  sleep 0.05
+done
+echo "Installing split bundle from $apkdir"
+create_out=$(/system/bin/cmd package install-create -r --user 0)
+echo "$create_out"
+session=${create_out##*[}
+session=${session%%]*}
+case "$session" in
+  ''|*[!0-9]*) echo "failed to create install session"; exit 1;;
+esac
+for apk in "$apkdir"/base.apk "$apkdir"/split-*.apk; do
+  [ -f "$apk" ] || continue
+  name=${apk##*/}
+  echo "Writing $name"
+  /system/bin/cmd package install-write "$session" "$name" "$apk" || {
+    /system/bin/cmd package install-abandon "$session" >/dev/null 2>&1
+    exit 1
+  }
+done
+exec /system/bin/cmd package install-commit "$session"
+"#
+        };
+        let task_args = if split_count == 0 {
+            vec![guest_output, guest_apk]
+        } else {
+            vec![guest_output, guest_dir]
+        };
+        if let Err(e) = self.spawn_op_task(&id, "install", script, task_args) {
             self.cleanup_staging_dir(&stage_dir);
             return ControlResponse::error(format!("install: {e}"));
         }
@@ -1298,7 +1330,14 @@ exec /system/bin/cmd package install -r --user 0 "$apk"
                 pf.package_name,
                 shortcut.describe()
             );
-            self.log("INFO", &format!("{msg} from {}", resolved.display()));
+            self.log(
+                "INFO",
+                &format!(
+                    "{msg} from {} ({} format, {split_count} split(s))",
+                    resolved.display(),
+                    staged.format.label()
+                ),
+            );
             ControlResponse {
                 ok: true,
                 error: None,

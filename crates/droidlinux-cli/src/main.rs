@@ -5,9 +5,13 @@ use droidlinux_runtime::config::{
 use droidlinux_runtime::control::{ControlRequest, ControlResponse, StatusReport, send_request};
 use droidlinux_runtime::hostcheck;
 use droidlinux_runtime::layout::RuntimeLayout;
+use droidlinux_runtime::package::{PackageFormat, preflight_package};
 use std::fs;
-use std::path::PathBuf;
-use std::process::exit;
+use std::io::IsTerminal;
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio, exit};
+use std::time::{Duration, Instant};
 
 fn usage() -> ! {
     eprintln!("usage: droidlinux [--config PATH] <command>");
@@ -27,7 +31,7 @@ fn usage() -> ! {
     );
     eprintln!("  shutdown [--config PATH]                       request graceful daemon shutdown");
     eprintln!(
-        "  install <FILE.apk> [--config PATH]             install APK and synchronize its desktop shortcut"
+        "  install <FILE.apk|apks|xapk|apkm> [--config PATH] install app or bundle and synchronize its desktop shortcut"
     );
     eprintln!(
         "  uninstall <PACKAGE> [--keep-data] [--config PATH] uninstall APK and remove its desktop shortcut"
@@ -206,6 +210,93 @@ fn report_operation(label: &str, resp: ControlResponse) {
             resp.error.unwrap_or_else(|| "request failed".into())
         );
     }
+}
+
+fn find_daemon_bin() -> Option<PathBuf> {
+    if let Some(value) = std::env::var_os("DROIDLINUXD_BIN") {
+        let p = PathBuf::from(value);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        let exe = fs::canonicalize(&exe).unwrap_or(exe);
+        if let Some(dir) = exe.parent() {
+            let sibling = dir.join("droidlinuxd");
+            if sibling.is_file() {
+                return Some(sibling);
+            }
+        }
+    }
+    if let Some(path) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path) {
+            let candidate = dir.join("droidlinuxd");
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+fn ensure_daemon_running(layout: &RuntimeLayout, config_path: &Path) -> Result<(), String> {
+    if UnixStream::connect(layout.socket_path()).is_ok() {
+        return Ok(());
+    }
+    let daemon = find_daemon_bin().ok_or_else(|| {
+        "droidlinuxd is not running and could not be found next to droidlinux or in PATH"
+            .to_string()
+    })?;
+    let mut cmd = Command::new(&daemon);
+    cmd.arg("--config")
+        .arg(config_path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("start {}: {e}", daemon.display()))?;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if UnixStream::connect(layout.socket_path()).is_ok() {
+            return Ok(());
+        }
+        if let Ok(Some(status)) = child.try_wait() {
+            return Err(format!(
+                "droidlinuxd exited during startup ({status}); see its log for details"
+            ));
+        }
+        if Instant::now() >= deadline {
+            return Err(format!(
+                "timed out waiting for droidlinuxd ({}) to create {}",
+                daemon.display(),
+                layout.socket_path().display()
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn notify_desktop(summary: &str, body: &str, is_error: bool) {
+    if std::io::stdin().is_terminal() || std::io::stdout().is_terminal() {
+        return;
+    }
+    let mut cmd = Command::new("notify-send");
+    cmd.arg("--app-name=Android-Linux");
+    if is_error {
+        cmd.arg("--urgency=critical");
+    }
+    cmd.arg(summary)
+        .arg(body)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let _ = cmd.spawn();
 }
 
 const GAPPS_ARCHIVE_NAME: &str = "LiteGapps-x86_64-17.0-20261204-official.zip";
@@ -504,7 +595,12 @@ fn main() {
                     exit(1);
                 }
             };
-            if let Err(e) = preflight_apk(&apk_path) {
+            let preflight = if PackageFormat::from_path(&apk_path) == PackageFormat::Apk {
+                preflight_apk(&apk_path).map(|_| ())
+            } else {
+                preflight_package(&apk_path).map(|_| ())
+            };
+            if let Err(e) = preflight {
                 eprintln!("droidlinux install: preflight failed: {e}");
                 exit(1);
             }
@@ -516,18 +612,42 @@ fn main() {
                 }
             };
             let layout = RuntimeLayout::from_config(&cfg);
+            if let Err(e) = ensure_daemon_running(&layout, &config_path) {
+                notify_desktop("Android app install failed", &e, true);
+                eprintln!("droidlinux install: {e}");
+                exit(1);
+            }
             let request = ControlRequest::Install {
                 apk_path: apk_path.display().to_string(),
             };
             match send_request(&layout, &request) {
                 Ok(resp) => {
                     let ok = resp.ok;
+                    let message = if ok {
+                        resp.message
+                            .clone()
+                            .unwrap_or_else(|| "Installation complete".into())
+                    } else {
+                        resp.error
+                            .clone()
+                            .unwrap_or_else(|| "Installation failed".into())
+                    };
                     report_operation("install", resp);
+                    notify_desktop(
+                        if ok {
+                            "Android app installed"
+                        } else {
+                            "Android app install failed"
+                        },
+                        &message,
+                        !ok,
+                    );
                     if !ok {
                         exit(1);
                     }
                 }
                 Err(e) => {
+                    notify_desktop("Android app install failed", &e, true);
                     eprintln!("droidlinux install: {e}");
                     exit(1);
                 }
@@ -550,6 +670,11 @@ fn main() {
                 }
             };
             let layout = RuntimeLayout::from_config(&cfg);
+            if let Err(e) = ensure_daemon_running(&layout, &config_path) {
+                notify_desktop("Android app uninstall failed", &e, true);
+                eprintln!("droidlinux uninstall: {e}");
+                exit(1);
+            }
             let request = ControlRequest::Uninstall {
                 package: package.clone(),
                 keep_data,
@@ -557,12 +682,31 @@ fn main() {
             match send_request(&layout, &request) {
                 Ok(resp) => {
                     let ok = resp.ok;
+                    let message = if ok {
+                        resp.message
+                            .clone()
+                            .unwrap_or_else(|| "Uninstallation complete".into())
+                    } else {
+                        resp.error
+                            .clone()
+                            .unwrap_or_else(|| "Uninstallation failed".into())
+                    };
                     report_operation("uninstall", resp);
+                    notify_desktop(
+                        if ok {
+                            "Android app uninstalled"
+                        } else {
+                            "Android app uninstall failed"
+                        },
+                        &message,
+                        !ok,
+                    );
                     if !ok {
                         exit(1);
                     }
                 }
                 Err(e) => {
+                    notify_desktop("Android app uninstall failed", &e, true);
                     eprintln!("droidlinux uninstall: {e}");
                     exit(1);
                 }
@@ -577,6 +721,10 @@ fn main() {
                 }
             };
             let layout = RuntimeLayout::from_config(&cfg);
+            if let Err(e) = ensure_daemon_running(&layout, &config_path) {
+                eprintln!("droidlinux applications: {e}");
+                exit(1);
+            }
             let request = ControlRequest::ListApps;
             match send_request(&layout, &request) {
                 Ok(resp) => {
@@ -611,6 +759,10 @@ fn main() {
                 }
             };
             let layout = RuntimeLayout::from_config(&cfg);
+            if let Err(e) = ensure_daemon_running(&layout, &config_path) {
+                eprintln!("droidlinux launch: {e}");
+                exit(1);
+            }
             let request = ControlRequest::Launch {
                 package: package.clone(),
                 activity,

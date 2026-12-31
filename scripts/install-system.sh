@@ -10,6 +10,8 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 SERVICE_TEMPLATE="$ROOT/packaging/droidlinuxd.service.in"
+INSTALLER_TEMPLATE="$ROOT/packaging/droidlinux-installer.desktop.in"
+MIME_TEMPLATE="$ROOT/packaging/droidlinux-mime.xml"
 
 PREFIX=""
 DESTDIR="${DESTDIR:-}"
@@ -111,6 +113,10 @@ join_path() {
 DEST="${DESTDIR%/}"
 BIN_REAL="$(join_path "$PREFIX" bin)"
 BIN_DIR="${DEST}${BIN_REAL}"
+APPS_REAL="$(join_path "$PREFIX" share/applications)"
+APPS_DIR="${DEST}${APPS_REAL}"
+MIME_REAL="$(join_path "$PREFIX" share/mime/packages)"
+MIME_DIR="${DEST}${MIME_REAL}"
 
 if [ "$DO_SYSTEMD" -eq 1 ]; then
   if [ -z "$UNIT_DIR" ]; then
@@ -147,6 +153,74 @@ reload_user_systemd() {
   systemctl --user daemon-reload >/dev/null 2>&1 || return 0
 }
 
+reload_desktop_integration() {
+  [ -z "$DEST" ] || return 0
+  if command -v update-mime-database >/dev/null 2>&1; then
+    update-mime-database "$(dirname "$MIME_REAL")" >/dev/null 2>&1 || true
+  fi
+  if command -v update-desktop-database >/dev/null 2>&1; then
+    update-desktop-database "$APPS_REAL" >/dev/null 2>&1 || true
+  fi
+}
+
+install_default_associations() {
+  [ -z "$DEST" ] || return 0
+  command -v python3 >/dev/null 2>&1 || return 0
+  local list="$APPS_DIR/mimeapps.list"
+  local tmp="$APPS_DIR/.mimeapps.list.new.$$"
+  python3 - "$list" "$tmp" <<'PY' || return 0
+import os
+import sys
+
+source, target = sys.argv[1], sys.argv[2]
+defaults = {
+    "application/vnd.android.package-archive": "droidlinux-installer.desktop;",
+    "application/vnd.android.bundle": "droidlinux-installer.desktop;",
+    "application/x-xapk": "droidlinux-installer.desktop;",
+    "application/vnd.apkm": "droidlinux-installer.desktop;",
+}
+sections = []
+if os.path.exists(source):
+    with open(source, encoding="utf-8", errors="surrogateescape") as fh:
+        for raw in fh:
+            line = raw.rstrip("\n")
+            if line.startswith("[") and line.endswith("]"):
+                sections.append((line[1:-1].strip(), []))
+            elif sections:
+                sections[-1][1].append(line)
+            else:
+                sections.append((None, [line]))
+found = False
+for index, (name, body) in enumerate(sections):
+    if name != "Default Applications":
+        continue
+    found = True
+    out = []
+    for line in body:
+        key = line.split("=", 1)[0].strip() if "=" in line else None
+        if key in defaults:
+            continue
+        out.append(line)
+    while out and not out[-1].strip():
+        out.pop()
+    for key, value in defaults.items():
+        out.append(f"{key}={value}")
+    sections[index] = (name, out)
+if not found:
+    sections.append(("Default Applications", [f"{k}={v}" for k, v in defaults.items()]))
+with open(target, "w", encoding="utf-8", errors="surrogateescape") as fh:
+    for index, (name, body) in enumerate(sections):
+        if name is not None:
+            if index:
+                fh.write("\n")
+            fh.write(f"[{name}]\n")
+        for line in body:
+            fh.write(line + "\n")
+PY
+  chmod 0644 "$tmp"
+  mv -f "$tmp" "$list"
+}
+
 if [ "$UNINSTALL" -eq 1 ]; then
   if [ -z "$DEST" ] && [ -n "${XDG_RUNTIME_DIR:-}" ] && command -v systemctl >/dev/null 2>&1; then
     systemctl --user disable --now droidlinuxd.service >/dev/null 2>&1 || true
@@ -154,10 +228,13 @@ if [ "$UNINSTALL" -eq 1 ]; then
   for bin in droidlinux droidlinuxd droidlinux-presenter droidlinux-sandbox; do
     rm -f "$BIN_DIR/$bin"
   done
+  rm -f "$APPS_DIR/droidlinux-installer.desktop"
+  rm -f "$MIME_DIR/droidlinux-installer.xml"
   if [ "$DO_SYSTEMD" -eq 1 ]; then
     rm -f "$UNIT_DIR_STAGED/droidlinuxd.service"
   fi
   reload_user_systemd
+  reload_desktop_integration
   echo "install-system: removed Android-Linux binaries from $BIN_REAL"
   if [ "$DO_SYSTEMD" -eq 1 ]; then
     echo "install-system: removed systemd user unit from $UNIT_REAL"
@@ -188,15 +265,39 @@ done
 "$BIN_DIR/droidlinuxd" --version >/dev/null || die "installed droidlinuxd binary failed to start"
 "$BIN_DIR/droidlinux-presenter" --help >/dev/null || die "installed droidlinux-presenter binary failed to start"
 
+escaped_bin="$(printf '%s' "$BIN_REAL" | sed 's/[\\&|]/\\&/g')"
 if [ "$DO_SYSTEMD" -eq 1 ]; then
   [ -f "$SERVICE_TEMPLATE" ] || die "missing unit template $SERVICE_TEMPLATE"
   mkdir -p "$UNIT_DIR_STAGED"
-  escaped_bin="$(printf '%s' "$BIN_REAL" | sed 's/[\\&|]/\\&/g')"
   tmp="$UNIT_DIR_STAGED/.droidlinuxd.service.new.$$"
   sed "s|@BINDIR@|${escaped_bin}|g" "$SERVICE_TEMPLATE" >"$tmp"
   chmod 0644 "$tmp"
   mv -f "$tmp" "$UNIT_DIR_STAGED/droidlinuxd.service"
   reload_user_systemd
+fi
+
+[ -f "$INSTALLER_TEMPLATE" ] || die "missing installer desktop template $INSTALLER_TEMPLATE"
+[ -f "$MIME_TEMPLATE" ] || die "missing MIME template $MIME_TEMPLATE"
+mkdir -p "$APPS_DIR" "$MIME_DIR"
+tmp="$APPS_DIR/.droidlinux-installer.desktop.new.$$"
+sed "s|@BINDIR@|${escaped_bin}|g" "$INSTALLER_TEMPLATE" >"$tmp"
+chmod 0644 "$tmp"
+mv -f "$tmp" "$APPS_DIR/droidlinux-installer.desktop"
+install_atomic "$MIME_TEMPLATE" "$MIME_DIR/droidlinux-installer.xml" 0644
+install_default_associations
+reload_desktop_integration
+if [ -z "$DEST" ] && [ "$(id -u)" -ne 0 ] && command -v xdg-mime >/dev/null 2>&1; then
+  for mime_type in \
+    application/vnd.android.package-archive \
+    application/vnd.android.bundle \
+    application/x-xapk \
+    application/vnd.apkm
+  do
+    xdg-mime default droidlinux-installer.desktop "$mime_type" >/dev/null 2>&1 || true
+  done
+fi
+if [ -z "$DEST" ] && [ "$(id -u)" -ne 0 ] && command -v kbuildsycoca6 >/dev/null 2>&1; then
+  kbuildsycoca6 --noincremental >/dev/null 2>&1 || true
 fi
 
 if [ -n "$BUNDLE" ]; then
@@ -228,6 +329,7 @@ echo "install-system: installed binaries into $BIN_REAL"
 if [ "$DO_SYSTEMD" -eq 1 ]; then
   echo "install-system: installed systemd user unit into $UNIT_REAL"
 fi
+echo "install-system: installed APK/XAPK/APKS/APKM double-click handlers into $APPS_REAL and $MIME_REAL"
 case ":${PATH}:" in
   *":$BIN_REAL:"*) ;;
   *) echo "install-system: note: $BIN_REAL is not currently in PATH" ;;

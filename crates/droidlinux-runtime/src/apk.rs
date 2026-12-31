@@ -1204,18 +1204,7 @@ pub fn inspect_apk(path: &Path) -> Result<ApkInfo, ApkError> {
 }
 
 impl ApkInfo {
-    /// Validate whether this APK is eligible for the current runtime's install
-    /// preflight (x86_64, signed, single-APK, not a split/feature split).
-    pub fn preflight(&self) -> Result<InstallPreflight, ApkError> {
-        if self.is_split || self.requires_splits {
-            return Err(ApkError::new(
-                "UnsupportedSplitApk",
-                format!(
-                    "split/feature APK installs are not supported yet (split={:?}, requires_splits={})",
-                    self.split_name, self.requires_splits
-                ),
-            ));
-        }
+    fn validate_signature_and_abi(&self) -> Result<(), ApkError> {
         if self.signature_schemes.is_empty() {
             return Err(ApkError::new(
                 "UnsignedApk",
@@ -1231,7 +1220,11 @@ impl ApkInfo {
                 ),
             ));
         }
-        Ok(InstallPreflight {
+        Ok(())
+    }
+
+    fn install_preflight(&self) -> InstallPreflight {
+        InstallPreflight {
             package_name: self.package_name.clone(),
             version_code: self.version_code,
             version_name: self.version_name.clone(),
@@ -1243,7 +1236,46 @@ impl ApkInfo {
             signature_schemes: self.signature_schemes.clone(),
             apk_sha256: self.sha256.clone(),
             size_bytes: self.size_bytes,
-        })
+        }
+    }
+
+    /// Validate whether this APK is eligible for the current runtime's install
+    /// preflight (x86_64, signed, single-APK, not a split/feature split).
+    pub fn preflight(&self) -> Result<InstallPreflight, ApkError> {
+        if self.is_split || self.requires_splits {
+            return Err(ApkError::new(
+                "UnsupportedSplitApk",
+                format!(
+                    "split/feature APK installs are not supported by single-APK preflight (split={:?}, requires_splits={})",
+                    self.split_name, self.requires_splits
+                ),
+            ));
+        }
+        self.validate_signature_and_abi()?;
+        Ok(self.install_preflight())
+    }
+
+    /// Base APK preflight for an APK bundle that supplies its split APKs.
+    pub fn preflight_bundle_base(&self) -> Result<InstallPreflight, ApkError> {
+        if self.is_split || self.split_name.is_some() {
+            return Err(ApkError::new(
+                "UnsupportedSplitApk",
+                "bundle must contain a base APK, not a split APK",
+            ));
+        }
+        self.validate_signature_and_abi()?;
+        Ok(self.install_preflight())
+    }
+
+    /// Validate an individual split APK belonging to a bundle.
+    pub fn preflight_split(&self) -> Result<(), ApkError> {
+        if !self.is_split || self.split_name.as_deref().unwrap_or("").is_empty() {
+            return Err(ApkError::new(
+                "NotSplitApk",
+                "bundle entry was expected to be a split APK",
+            ));
+        }
+        self.validate_signature_and_abi()
     }
 }
 
@@ -1841,6 +1873,195 @@ mod tests {
         assert_eq!(info2.preflight().unwrap_err().code, "UnsupportedSplitApk");
     }
 
+    fn requires_splits_manifest(pkg: &str) -> Vec<u8> {
+        let mut x = Axml::new();
+        x.start(
+            "manifest",
+            &[
+                ("package", AttrVal::Str(pkg)),
+                ("versionCode", AttrVal::Int(43)),
+                ("versionName", AttrVal::Str("1.2.4")),
+            ],
+        );
+        x.start(
+            "uses-sdk",
+            &[
+                ("minSdkVersion", AttrVal::Int(28)),
+                ("targetSdkVersion", AttrVal::Int(37)),
+            ],
+        );
+        x.end("uses-sdk");
+        x.start("application", &[]);
+        x.start(
+            "meta-data",
+            &[
+                ("name", AttrVal::Str("com.android.vending.splits.required")),
+                ("value", AttrVal::Bool(true)),
+            ],
+        );
+        x.end("meta-data");
+        x.end("application");
+        x.end("manifest");
+        x.finish()
+    }
+
+    fn split_manifest(pkg: &str, split: &str) -> Vec<u8> {
+        let mut x = Axml::new();
+        x.start(
+            "manifest",
+            &[
+                ("package", AttrVal::Str(pkg)),
+                ("split", AttrVal::Str(split)),
+            ],
+        );
+        x.start("application", &[]);
+        x.end("application");
+        x.end("manifest");
+        x.finish()
+    }
+
+    fn apk_bytes(name: &str, manifest: Vec<u8>, extra: &[(&str, &[u8])]) -> Vec<u8> {
+        let path = tmp_path(name);
+        write_apk(&path, manifest, extra);
+        let bytes = std::fs::read(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        bytes
+    }
+
+    fn write_bundle(path: &Path, entries: &[(&str, &[u8])]) {
+        let f = File::create(path).unwrap();
+        let mut zw = zip::ZipWriter::new(f);
+        let opts =
+            SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+        for (name, data) in entries {
+            zw.start_file(*name, opts).unwrap();
+            zw.write_all(data).unwrap();
+        }
+        zw.finish().unwrap();
+    }
+
+    #[test]
+    fn stages_apks_bundle_and_selects_x86_64_splits() {
+        let base = apk_bytes(
+            "bundle-base",
+            sample_axml("com.example.bundle", true, None),
+            &[("META-INF/CERT.SF", b"s"), ("META-INF/CERT.RSA", b"c")],
+        );
+        let split_x86 = apk_bytes(
+            "bundle-x86",
+            split_manifest("com.example.bundle", "config.x86_64"),
+            &[
+                ("lib/x86_64/libfoo.so", b"ELF"),
+                ("META-INF/CERT.SF", b"s"),
+                ("META-INF/CERT.RSA", b"c"),
+            ],
+        );
+        let split_arm = apk_bytes(
+            "bundle-arm",
+            split_manifest("com.example.bundle", "config.arm64_v8a"),
+            &[
+                ("lib/arm64-v8a/libfoo.so", b"ELF"),
+                ("META-INF/CERT.SF", b"s"),
+                ("META-INF/CERT.RSA", b"c"),
+            ],
+        );
+        let split_density = apk_bytes(
+            "bundle-density",
+            split_manifest("com.example.bundle", "config.xxhdpi"),
+            &[("META-INF/CERT.SF", b"s"), ("META-INF/CERT.RSA", b"c")],
+        );
+        let archive = tmp_path("bundle").with_extension("apks");
+        write_bundle(
+            &archive,
+            &[
+                ("toc.pb", b"metadata"),
+                ("splits/base-master.apk", &base),
+                ("splits/base-x86_64.apk", &split_x86),
+                ("splits/base-arm64_v8a.apk", &split_arm),
+                ("splits/base-xxhdpi.apk", &split_density),
+                ("standalones/standalone-arm64_v8a.apk", &split_arm),
+            ],
+        );
+        let dest = tmp_path("apks-stage").with_extension("dir");
+        let _ = std::fs::remove_dir_all(&dest);
+        let staged = crate::package::stage_package(&archive, &dest).unwrap();
+        assert_eq!(staged.format, crate::package::PackageFormat::Apks);
+        assert_eq!(staged.base_preflight.package_name, "com.example.bundle");
+        assert_eq!(staged.split_apks.len(), 2);
+        let names: Vec<&str> = staged
+            .split_infos
+            .iter()
+            .filter_map(|i| i.split_name.as_deref())
+            .collect();
+        assert!(names.contains(&"config.x86_64"));
+        assert!(names.contains(&"config.xxhdpi"));
+        assert!(!names.contains(&"config.arm64_v8a"));
+        assert!(staged.base_apk.is_file());
+        assert!(staged.split_apks.iter().all(|p| p.is_file()));
+        let _ = std::fs::remove_dir_all(&dest);
+        let _ = std::fs::remove_file(&archive);
+    }
+
+    #[test]
+    fn stages_xapk_root_layout_and_rejects_missing_x86_64_abi_split() {
+        let base = apk_bytes(
+            "xapk-base",
+            sample_axml("com.example.xapk", false, None),
+            &[("META-INF/CERT.SF", b"s"), ("META-INF/CERT.RSA", b"c")],
+        );
+        let split_x86 = apk_bytes(
+            "xapk-x86",
+            split_manifest("com.example.xapk", "config.x86_64"),
+            &[
+                ("lib/x86_64/libfoo.so", b"ELF"),
+                ("META-INF/CERT.SF", b"s"),
+                ("META-INF/CERT.RSA", b"c"),
+            ],
+        );
+        let split_arm = apk_bytes(
+            "xapk-arm",
+            split_manifest("com.example.xapk", "config.arm64_v8a"),
+            &[
+                ("lib/arm64-v8a/libfoo.so", b"ELF"),
+                ("META-INF/CERT.SF", b"s"),
+                ("META-INF/CERT.RSA", b"c"),
+            ],
+        );
+        let archive = tmp_path("xapk").with_extension("xapk");
+        write_bundle(
+            &archive,
+            &[
+                ("manifest.json", b"{}"),
+                ("com.example.xapk.apk", &base),
+                ("config.x86_64.apk", &split_x86),
+                ("config.arm64_v8a.apk", &split_arm),
+            ],
+        );
+        let dest = tmp_path("xapk-stage").with_extension("dir");
+        let _ = std::fs::remove_dir_all(&dest);
+        let staged = crate::package::stage_package(&archive, &dest).unwrap();
+        assert_eq!(staged.format, crate::package::PackageFormat::Xapk);
+        assert_eq!(staged.split_apks.len(), 1);
+        assert_eq!(
+            staged.split_infos[0].split_name.as_deref(),
+            Some("config.x86_64")
+        );
+        let _ = std::fs::remove_dir_all(&dest);
+        let _ = std::fs::remove_file(&archive);
+
+        let arm_only = tmp_path("apkm-arm").with_extension("apkm");
+        write_bundle(
+            &arm_only,
+            &[("base.apk", &base), ("config.arm64_v8a.apk", &split_arm)],
+        );
+        let dest2 = tmp_path("apkm-stage").with_extension("dir");
+        let _ = std::fs::remove_dir_all(&dest2);
+        let err = crate::package::stage_package(&arm_only, &dest2).unwrap_err();
+        assert_eq!(err.code, "UnsupportedAbi");
+        let _ = std::fs::remove_dir_all(&dest2);
+        let _ = std::fs::remove_file(&arm_only);
+    }
+
     #[test]
     fn rejects_corrupt_and_missing_manifest() {
         let path = tmp_path("corrupt");
@@ -1859,5 +2080,135 @@ mod tests {
         let err2 = inspect_apk(&path2).unwrap_err();
         let _ = std::fs::remove_file(&path2);
         assert_eq!(err2.code, "MissingManifest");
+    }
+
+    #[test]
+    fn detects_package_formats_by_case_insensitive_extension() {
+        use crate::package::PackageFormat;
+        assert_eq!(
+            PackageFormat::from_path(Path::new("app.apk")),
+            PackageFormat::Apk
+        );
+        assert_eq!(
+            PackageFormat::from_path(Path::new("app.APKS")),
+            PackageFormat::Apks
+        );
+        assert_eq!(
+            PackageFormat::from_path(Path::new("app.XapK")),
+            PackageFormat::Xapk
+        );
+        assert_eq!(
+            PackageFormat::from_path(Path::new("app.apkm")),
+            PackageFormat::Apkm
+        );
+        assert_eq!(PackageFormat::Apkm.label(), "APKM");
+    }
+
+    #[test]
+    fn stages_apkm_and_rejects_invalid_archives_safely() {
+        let base = apk_bytes(
+            "apkm-base",
+            sample_axml("com.example.apkm", true, None),
+            &[("META-INF/CERT.SF", b"s"), ("META-INF/CERT.RSA", b"c")],
+        );
+        let split_x86 = apk_bytes(
+            "apkm-x86",
+            split_manifest("com.example.apkm", "config.x86_64"),
+            &[
+                ("lib/x86_64/libfoo.so", b"ELF"),
+                ("META-INF/CERT.SF", b"s"),
+                ("META-INF/CERT.RSA", b"c"),
+            ],
+        );
+        let split_density = apk_bytes(
+            "apkm-density",
+            split_manifest("com.example.apkm", "config.xxhdpi"),
+            &[("META-INF/CERT.SF", b"s"), ("META-INF/CERT.RSA", b"c")],
+        );
+        let archive = tmp_path("apkm").with_extension("apkm");
+        write_bundle(
+            &archive,
+            &[
+                ("base.apk", &base),
+                ("config.x86_64.apk", &split_x86),
+                ("config.xxhdpi.apk", &split_density),
+            ],
+        );
+        let dest = tmp_path("apkm-stage").with_extension("dir");
+        let _ = std::fs::remove_dir_all(&dest);
+        let staged = crate::package::stage_package(&archive, &dest).unwrap();
+        assert_eq!(staged.format, crate::package::PackageFormat::Apkm);
+        assert_eq!(staged.split_apks.len(), 2);
+        assert!(staged.base_apk.is_file());
+        let _ = std::fs::remove_dir_all(&dest);
+        let _ = std::fs::remove_file(&archive);
+
+        // Every APK entry is written to a generated path inside the staging
+        // tree, so a traversal-looking archive name cannot escape it.
+        let traversal = tmp_path("traversal").with_extension("apks");
+        write_bundle(
+            &traversal,
+            &[
+                ("../escaped.apk", &base),
+                ("split/../config.x86_64.apk", &split_x86),
+            ],
+        );
+        let dest2 = tmp_path("traversal-stage").with_extension("dir");
+        let _ = std::fs::remove_dir_all(&dest2);
+        let staged2 = crate::package::stage_package(&traversal, &dest2).unwrap();
+        assert_eq!(staged2.split_apks.len(), 1);
+        assert!(!dest2.join("escaped.apk").exists());
+        let _ = std::fs::remove_dir_all(&dest2);
+        let _ = std::fs::remove_file(&traversal);
+
+        let not_zip = tmp_path("not-zip").with_extension("xapk");
+        std::fs::write(&not_zip, b"not a zip").unwrap();
+        let dest3 = tmp_path("not-zip-stage").with_extension("dir");
+        let err = crate::package::stage_package(&not_zip, &dest3).unwrap_err();
+        assert_eq!(err.code, "InvalidArchive");
+        let _ = std::fs::remove_dir_all(&dest3);
+        let _ = std::fs::remove_file(&not_zip);
+
+        let missing_base = tmp_path("missing-base").with_extension("xapk");
+        write_bundle(&missing_base, &[("config.x86_64.apk", &split_x86)]);
+        let dest4 = tmp_path("missing-base-stage").with_extension("dir");
+        let err = crate::package::stage_package(&missing_base, &dest4).unwrap_err();
+        assert_eq!(err.code, "MissingBaseApk");
+        let _ = std::fs::remove_dir_all(&dest4);
+        let _ = std::fs::remove_file(&missing_base);
+
+        let wrong_pkg_split = apk_bytes(
+            "wrong-pkg-x86",
+            split_manifest("com.example.other", "config.x86_64"),
+            &[
+                ("lib/x86_64/libfoo.so", b"ELF"),
+                ("META-INF/CERT.SF", b"s"),
+                ("META-INF/CERT.RSA", b"c"),
+            ],
+        );
+        let mismatch = tmp_path("mismatch").with_extension("apkm");
+        write_bundle(
+            &mismatch,
+            &[("base.apk", &base), ("config.x86_64.apk", &wrong_pkg_split)],
+        );
+        let dest5 = tmp_path("mismatch-stage").with_extension("dir");
+        let err = crate::package::stage_package(&mismatch, &dest5).unwrap_err();
+        assert_eq!(err.code, "PackageMismatch");
+        let _ = std::fs::remove_dir_all(&dest5);
+        let _ = std::fs::remove_file(&mismatch);
+
+        // Base requiring splits cannot be installed without any split APK.
+        let split_required_base = apk_bytes(
+            "split-required-base",
+            requires_splits_manifest("com.example.apkm"),
+            &[("META-INF/CERT.SF", b"s"), ("META-INF/CERT.RSA", b"c")],
+        );
+        let missing_split = tmp_path("missing-split").with_extension("xapk");
+        write_bundle(&missing_split, &[("base.apk", &split_required_base)]);
+        let dest6 = tmp_path("missing-split-stage").with_extension("dir");
+        let err = crate::package::stage_package(&missing_split, &dest6).unwrap_err();
+        assert_eq!(err.code, "MissingSplitApk");
+        let _ = std::fs::remove_dir_all(&dest6);
+        let _ = std::fs::remove_file(&missing_split);
     }
 }

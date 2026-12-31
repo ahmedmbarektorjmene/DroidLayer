@@ -83,4 +83,22 @@ package_droidlinux() {
     > "$pkgdir/usr/lib/systemd/user/droidlinuxd.service"
 
   chmod 0644 "$pkgdir/usr/lib/systemd/user/droidlinuxd.service"
+
+  install -Dm644 "$root/packaging/droidlinux-mime.xml" \
+    "$pkgdir/usr/share/mime/packages/droidlinux-installer.xml"
+
+  install -d "$pkgdir/usr/share/applications"
+  sed 's|@BINDIR@|/usr/bin|g' \
+    "$root/packaging/droidlinux-installer.desktop.in" \
+    > "$pkgdir/usr/share/applications/droidlinux-installer.desktop"
+  chmod 0644 "$pkgdir/usr/share/applications/droidlinux-installer.desktop"
+
+  cat > "$pkgdir/usr/share/applications/mimeapps.list" <<'EOF'
+[Default Applications]
+application/vnd.android.package-archive=droidlinux-installer.desktop;
+application/vnd.android.bundle=droidlinux-installer.desktop;
+application/x-xapk=droidlinux-installer.desktop;
+application/vnd.apkm=droidlinux-installer.desktop;
+EOF
+  chmod 0644 "$pkgdir/usr/share/applications/mimeapps.list"
 }
