@@ -1,7 +1,7 @@
-//! Android-Linux's forwarding Vulkan driver.
+//! DroidLayer's forwarding Vulkan driver.
 //!
 //! Applications load it like any Vulkan driver. Every call becomes a record
-//! in memory shared with `droidlinux-gpu-server`, which replays it on the host
+//! in memory shared with `droidlayer-gpu-server`, which replays it on the host
 //! GPU's own driver. See `docs/gpu-forwarding.md`.
 
 // Lints live here, not in Cargo.toml, so the image's Soong build applies
@@ -19,7 +19,7 @@ mod wsi;
 
 use core::ffi::c_char;
 
-use droidlinux_gpu_protocol::generated::vk::{
+use droidlayer_gpu_protocol::generated::vk::{
     PFN_vkVoidFunction, VK_SUCCESS, VkInstance, VkResult,
 };
 

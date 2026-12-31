@@ -4,20 +4,20 @@ This report records the clean Phase 1 baseline gathered before changing any
 startup or service behavior. The benchmark helper is
 [`scripts/perf-baseline.py`](../scripts/perf-baseline.py); it reads
 `/proc/<pid>/smaps_rollup` for PSS/USS/shared/swap accounting, walks the
-`droidlinuxd` process tree, and recognizes the guest boot milestone through
+`droidlayerd` process tree, and recognizes the guest boot milestone through
 `nsenter ... /system/bin/getprop sys.boot_completed`.
 
 ## Method and environment
 
 - Host: Linux desktop, KWin Wayland (`WAYLAND_DISPLAY=wayland-1`,
   `XDG_RUNTIME_DIR=/run/user/1000`), NVIDIA GTX 1650, debug build of the
-  workspace, installed bundle at `/opt/droidlinux` with Googlebook identity,
+  workspace, installed bundle at `/opt/droidlayer` with Googlebook identity,
   GApps overlay, host-networking patches and desktop shortcuts.
 - Android session: genuine Android 17 x86_64 bundle, 33 configured service tasks
-  started directly by `droidlinuxd` (no Android init), 3 sandbox helper
+  started directly by `droidlayerd` (no Android init), 3 sandbox helper
   processes, plus all Zygote children started by `system_server`.
-- Measurements were taken after a graceful `droidlinux shutdown` verified zero
-  remaining `droidlinux`/guest processes, followed by a single cold start with
+- Measurements were taken after a graceful `droidlayer shutdown` verified zero
+  remaining `droidlayer`/guest processes, followed by a single cold start with
   no manually launched apps. F-Droid and the GApps packages are already
   installed and their own boot receivers start processes during boot, so this is
   "no app window open", not an empty Android image.
@@ -26,8 +26,8 @@ Commands used:
 
 ```sh
 scripts/perf-baseline.py snapshot --json /tmp/snapshot.json
-scripts/perf-baseline.py shutdown --cli target/debug/droidlinux --timeout 25
-scripts/perf-baseline.py cold-start --daemon ./target/debug/droidlinuxd \
+scripts/perf-baseline.py shutdown --cli target/debug/droidlayer --timeout 25
+scripts/perf-baseline.py cold-start --daemon ./target/debug/droidlayerd \
   --json /tmp/cold.json --log /tmp/cold.log --timeout 120 --settle 5
 scripts/perf-baseline.py launch org.fdroid.fdroid --json /tmp/launch.json
 ```
@@ -94,7 +94,7 @@ Key observations:
   (782.1 MB RSS overcounted), while the
   parent listener is only 0.1 MB
   PSS and the allocator 18.5 MB PSS.
-- `droidlinuxd` itself is 4.1 MB PSS
+- `droidlayerd` itself is 4.1 MB PSS
   (6.2 MB RSS).
 - The input bridge JVM is 49.2 MB
   PSS; the three sandbox helper processes are 3.2 MB PSS total.
@@ -193,7 +193,7 @@ and `com.android.bluetooth` restarts were collapsed in the analysis below.
 
 ### Key findings
 
-1. **Eager lifecycle:** `crates/droidlinuxd/src/main.rs::run()` calls
+1. **Eager lifecycle:** `crates/droidlayerd/src/main.rs::run()` calls
    `ensure_gpu_daemon()` and `start_session()` unconditionally at daemon
    start. There is no demand-driven start and no idle-session timeout.
 2. **No auto-stop after last app:** `reap_presenter()` runs an
@@ -256,27 +256,27 @@ Snapshot from `scripts/perf-baseline.py snapshot`; values are MiB from
 | 1610052 | 805 | zygote-child | 332.9 | 102.3 | 56.6 | 0.0 | `com.google.android.gms.persistent` |
 | 1609699 | 502 | zygote-child | 275.1 | 99.6 | 89.0 | 0.0 | `com.android.systemui` |
 | 1610422 | 1159 | zygote-child | 310.6 | 82.5 | 52.2 | 0.0 | `com.android.vending` |
-| 1609942 |  | gpu-child | 164.2 | 73.4 | 57.4 | 0.0 | `/usr/local/bin/droidlinux-gpu-server --socket /tmp/droidlinux-gpu.sock --render-node /dev/dri/renderD128` |
-| 1609894 |  | gpu-child | 162.0 | 71.7 | 56.1 | 0.0 | `/usr/local/bin/droidlinux-gpu-server --socket /tmp/droidlinux-gpu.sock --render-node /dev/dri/renderD128` |
-| 1609834 |  | gpu-child | 156.8 | 70.1 | 54.4 | 0.0 | `/usr/local/bin/droidlinux-gpu-server --socket /tmp/droidlinux-gpu.sock --render-node /dev/dri/renderD128` |
+| 1609942 |  | gpu-child | 164.2 | 73.4 | 57.4 | 0.0 | `/usr/local/bin/droidlayer-gpu-server --socket /tmp/droidlayer-gpu.sock --render-node /dev/dri/renderD128` |
+| 1609894 |  | gpu-child | 162.0 | 71.7 | 56.1 | 0.0 | `/usr/local/bin/droidlayer-gpu-server --socket /tmp/droidlayer-gpu.sock --render-node /dev/dri/renderD128` |
+| 1609834 |  | gpu-child | 156.8 | 70.1 | 54.4 | 0.0 | `/usr/local/bin/droidlayer-gpu-server --socket /tmp/droidlayer-gpu.sock --render-node /dev/dri/renderD128` |
 | 1609890 | 676 | zygote-child | 252.7 | 64.7 | 51.8 | 0.0 | `com.android.launcher3` |
 | 1610782 | 1506 | zygote-child | 270.4 | 50.4 | 19.8 | 0.0 | `com.google.android.gms.unstable` |
-| 1609134 | 41 | input-bridge | 162.2 | 49.2 | 39.8 | 0.0 | `droidlinux-input` |
+| 1609134 | 41 | input-bridge | 162.2 | 49.2 | 39.8 | 0.0 | `droidlayer-input` |
 | 1609774 | 576 | zygote-child | 212.7 | 47.4 | 36.5 | 0.3 | `com.android.settings` |
 | 1610723 | 1447 | zygote-child | 236.1 | 47.0 | 23.8 | 0.0 | `com.android.vending:background` |
-| 1609494 |  | gpu-child | 122.2 | 42.4 | 32.4 | 25.6 | `/usr/local/bin/droidlinux-gpu-server --socket /tmp/droidlinux-gpu.sock --render-node /dev/dri/renderD128` |
-| 1610521 |  | gpu-child | 114.1 | 41.2 | 32.4 | 0.0 | `/usr/local/bin/droidlinux-gpu-server --socket /tmp/droidlinux-gpu.sock --render-node /dev/dri/renderD128` |
+| 1609494 |  | gpu-child | 122.2 | 42.4 | 32.4 | 25.6 | `/usr/local/bin/droidlayer-gpu-server --socket /tmp/droidlayer-gpu.sock --render-node /dev/dri/renderD128` |
+| 1610521 |  | gpu-child | 114.1 | 41.2 | 32.4 | 0.0 | `/usr/local/bin/droidlayer-gpu-server --socket /tmp/droidlayer-gpu.sock --render-node /dev/dri/renderD128` |
 | 1611279 | 1940 | zygote-child | 211.8 | 32.8 | 17.2 | 0.0 | `com.android.vending:quick_launch` |
 | 1609128 | 35 | android-core | 42.9 | 29.3 | 26.9 | 0.0 | `/system/bin/surfaceflinger` |
 | 1611037 | 1740 | zygote-child | 167.9 | 28.6 | 25.1 | 0.0 | `org.fdroid.fdroid` |
-| 1611247 |  | gpu-child | 32.4 | 27.8 | 27.3 | 0.0 | `/usr/local/bin/droidlinux-gpu-server --socket /tmp/droidlinux-gpu.sock --render-node /dev/dri/renderD128` |
+| 1611247 |  | gpu-child | 32.4 | 27.8 | 27.3 | 0.0 | `/usr/local/bin/droidlayer-gpu-server --socket /tmp/droidlayer-gpu.sock --render-node /dev/dri/renderD128` |
 | 1611430 | 2044 | zygote-child | 192.3 | 25.9 | 13.6 | 0.0 | `com.android.vending:instant_app_installer` |
 | 1609839 | 637 | zygote-child | 162.9 | 23.9 | 20.3 | 0.1 | `com.android.permissioncontroller` |
 | 1610431 | 1168 | zygote-child | 156.7 | 22.7 | 19.9 | 0.0 | `com.android.cellbroadcastreceiver.module` |
 | 1610836 | 1560 | zygote-child | 166.6 | 22.0 | 15.7 | 0.0 | `com.android.providers.media.module` |
 | 1609129 | 36 | android-core | 205.7 | 21.5 | 6.0 | 0.0 | `zygote64` |
 | 1610007 | 761 | zygote-child | 171.8 | 19.3 | 14.2 | 0.0 | `com.android.inputmethod.latin` |
-| 1609071 |  | gpu-allocator | 85.8 | 18.5 | 9.3 | 13.3 | `/usr/local/bin/droidlinux-gpu-allocator --socket /tmp/droidlinux-alloc.sock --render-node /dev/dri/renderD128` |
+| 1609071 |  | gpu-allocator | 85.8 | 18.5 | 9.3 | 13.3 | `/usr/local/bin/droidlayer-gpu-allocator --socket /tmp/droidlayer-alloc.sock --render-node /dev/dri/renderD128` |
 | 1612902 | 3125 | zygote-child | 162.7 | 18.1 | 13.0 | 0.0 | `com.android.phone` |
 | 1610689 | 1413 | zygote-child | 144.1 | 15.2 | 12.4 | 0.0 | `com.android.adservices.api` |
 | 1610949 | 1658 | zygote-child | 157.5 | 14.1 | 10.2 | 0.0 | `com.android.rkpdapp` |
@@ -285,7 +285,7 @@ Snapshot from `scripts/perf-baseline.py snapshot`; values are MiB from
 | 1609727 | 529 | zygote-child | 151.7 | 12.9 | 9.4 | 0.0 | `com.android.networkstack.process` |
 | 1610293 | 1030 | zygote-child | 141.2 | 12.0 | 9.3 | 0.0 | `com.android.contacts` |
 | 1611021 | 1724 | zygote-child | 146.7 | 11.8 | 8.9 | 0.0 | `com.android.statementservice` |
-| 1610864 |  | gpu-child | 16.5 | 11.7 | 11.1 | 0.0 | `/usr/local/bin/droidlinux-gpu-server --socket /tmp/droidlinux-gpu.sock --render-node /dev/dri/renderD128` |
+| 1610864 |  | gpu-child | 16.5 | 11.7 | 11.1 | 0.0 | `/usr/local/bin/droidlayer-gpu-server --socket /tmp/droidlayer-gpu.sock --render-node /dev/dri/renderD128` |
 | 1610677 | 1401 | zygote-child | 145.7 | 11.6 | 8.7 | 0.0 | `com.android.messaging` |
 | 1610560 | 1294 | zygote-child | 140.6 | 11.3 | 7.8 | 0.0 | `com.android.healthconnect.controller` |
 | 1610589 | 1314 | zygote-child | 139.4 | 11.0 | 8.4 | 0.0 | `com.android.imsserviceentitlement` |
@@ -294,7 +294,7 @@ Snapshot from `scripts/perf-baseline.py snapshot`; values are MiB from
 | 1610469 | 1206 | zygote-child | 138.3 | 10.2 | 7.6 | 0.0 | `com.android.devicediagnostics` |
 | 1610633 | 1357 | zygote-child | 138.1 | 9.9 | 7.3 | 0.0 | `com.android.managedprovisioning` |
 | 1610402 | 1139 | zygote-child | 136.8 | 9.8 | 7.2 | 0.0 | `com.android.camera2` |
-| 1610221 |  | gpu-child | 13.8 | 9.4 | 9.1 | 0.0 | `/usr/local/bin/droidlinux-gpu-server --socket /tmp/droidlinux-gpu.sock --render-node /dev/dri/renderD128` |
+| 1610221 |  | gpu-child | 13.8 | 9.4 | 9.1 | 0.0 | `/usr/local/bin/droidlayer-gpu-server --socket /tmp/droidlayer-gpu.sock --render-node /dev/dri/renderD128` |
 | 1611088 | 1790 | zygote-child | 137.7 | 9.4 | 6.8 | 0.0 | `com.android.photopicker` |
 | 1610759 | 1483 | zygote-child | 137.3 | 9.2 | 6.6 | 0.0 | `com.android.packageinstaller` |
 | 1610367 | 1104 | zygote-child | 140.2 | 8.8 | 4.0 | 0.0 | `.adservices` |
@@ -316,7 +316,7 @@ Snapshot from `scripts/perf-baseline.py snapshot`; values are MiB from
 | 1609114 | 22 | android-core | 12.1 | 6.1 | 5.6 | 0.0 | `/system/bin/netd` |
 | 1610976 | 1679 | zygote-child | 134.4 | 6.1 | 3.5 | 0.0 | `com.android.shell` |
 | 1610982 | 1685 | zygote-child | 132.8 | 5.7 | 3.1 | 0.0 | `com.android.localtransport` |
-| 1609065 |  | daemon | 6.2 | 4.1 | 4.0 | 0.2 | `target/debug/droidlinuxd --config /home/torchi/.config/droidlinux/config.toml` |
+| 1609065 |  | daemon | 6.2 | 4.1 | 4.0 | 0.2 | `target/debug/droidlayerd --config /home/torchi/.config/droidlayer/config.toml` |
 | 1609104 | 13 | android-core | 9.1 | 3.7 | 3.4 | 0.0 | `/vendor/bin/hw/android.hardware.security.keymint-service` |
 | 1609122 | 30 | android-core | 9.8 | 3.2 | 2.9 | 0.0 | `/system/bin/vold --blkid_context=u:r:blkid:s0 --blkid_untrusted_context=u:r:blkid_untrusted:s0 --fsck_context=` |
 | 1609093 | 2 | android-core | 7.3 | 3.1 | 3.0 | 0.0 | `/system/bin/logd` |
@@ -325,7 +325,7 @@ Snapshot from `scripts/perf-baseline.py snapshot`; values are MiB from
 | 1609133 | 40 | android-core | 11.6 | 2.4 | 2.0 | 0.0 | `/apex/com.android.art/bin/artd` |
 | 1609097 | 6 | android-core | 7.8 | 2.2 | 1.9 | 0.0 | `/system/bin/installd` |
 | 1609130 | 37 | android-core | 10.0 | 2.1 | 1.4 | 0.0 | `/system/bin/idmap2d` |
-| 1609092 | 1 | sandbox | 4.2 | 2.0 | 1.3 | 0.1 | `/home/torchi/Projects/Android-Linux/target/debug/droidlinux-sandbox session --spec - --control-fd 7` |
+| 1609092 | 1 | sandbox | 4.2 | 2.0 | 1.3 | 0.1 | `/home/torchi/Projects/DroidLayer/target/debug/droidlayer-sandbox session --spec - --control-fd 7` |
 | 1609098 | 7 | android-core | 6.1 | 2.0 | 1.9 | 0.0 | `/vendor/bin/hw/android.hardware.lights-service.example` |
 | 1609094 | 3 | android-core | 6.4 | 1.7 | 1.4 | 0.0 | `/system/bin/servicemanager` |
 | 1609095 | 4 | android-core | 7.4 | 1.7 | 1.3 | 0.0 | `/system/system_ext/bin/hwservicemanager` |
@@ -336,14 +336,14 @@ Snapshot from `scripts/perf-baseline.py snapshot`; values are MiB from
 | 1609102 | 11 | android-core | 7.0 | 1.3 | 1.0 | 0.0 | `/apex/com.android.hardware.gatekeeper/bin/hw/android.hardware.gatekeeper-service.nonsecure` |
 | 1609103 | 12 | android-core | 7.2 | 1.3 | 1.0 | 0.0 | `/system/bin/gatekeeperd /data/misc` |
 | 1609109 | 18 | android-core | 6.4 | 1.3 | 1.2 | 0.0 | `/vendor/bin/hw/android.hardware.sensors-service.example` |
-| 1609127 | 34 | android-core | 6.1 | 1.3 | 1.1 | 0.0 | `/system/vendor/bin/hw/android.hardware.graphics.composer3-service.droidlinux` |
+| 1609127 | 34 | android-core | 6.1 | 1.3 | 1.1 | 0.0 | `/system/vendor/bin/hw/android.hardware.graphics.composer3-service.droidlayer` |
 | 1609096 | 5 | android-core | 5.5 | 1.1 | 1.0 | 0.0 | `/system/bin/hw/android.system.suspend-service` |
-| 1609125 | 33 | android-core | 6.0 | 1.0 | 0.9 | 0.0 | `/system/vendor/bin/hw/android.hardware.graphics.allocator-service.droidlinux` |
+| 1609125 | 33 | android-core | 6.0 | 1.0 | 0.9 | 0.0 | `/system/vendor/bin/hw/android.hardware.graphics.allocator-service.droidlayer` |
 | 1609110 | 19 | android-core | 5.2 | 0.8 | 0.7 | 0.0 | `/apex/com.android.hardware.power/bin/hw/android.hardware.power-service.example` |
 | 1609111 | 20 | android-core | 5.0 | 0.8 | 0.8 | 0.0 | `/apex/com.android.hardware.power/bin/hw/android.hardware.power.stats-service.example` |
-| 1609088 |  | sandbox | 3.7 | 0.7 | 0.2 | 0.1 | `/home/torchi/Projects/Android-Linux/target/debug/droidlinux-sandbox session --spec - --control-fd 7` |
-| 1609089 |  | sandbox | 2.2 | 0.6 | 0.1 | 0.1 | `/home/torchi/Projects/Android-Linux/target/debug/droidlinux-sandbox session --spec - --control-fd 7` |
-| 1609066 |  | gpu-listener | 3.0 | 0.1 | 0.0 | 0.2 | `/usr/local/bin/droidlinux-gpu-server --socket /tmp/droidlinux-gpu.sock --render-node /dev/dri/renderD128` |
+| 1609088 |  | sandbox | 3.7 | 0.7 | 0.2 | 0.1 | `/home/torchi/Projects/DroidLayer/target/debug/droidlayer-sandbox session --spec - --control-fd 7` |
+| 1609089 |  | sandbox | 2.2 | 0.6 | 0.1 | 0.1 | `/home/torchi/Projects/DroidLayer/target/debug/droidlayer-sandbox session --spec - --control-fd 7` |
+| 1609066 |  | gpu-listener | 3.0 | 0.1 | 0.0 | 0.2 | `/usr/local/bin/droidlayer-gpu-server --socket /tmp/droidlayer-gpu.sock --render-node /dev/dri/renderD128` |
 
 ## Baseline artifacts and next steps
 
@@ -354,7 +354,7 @@ Raw JSON captures used for this report are in
 be regenerated with `scripts/perf-baseline.py`.
 
 Phase 2 implementation will make the Android session demand-driven: keep
-`droidlinuxd` (and its control socket) running with no Android/GPU processes,
+`droidlayerd` (and its control socket) running with no Android/GPU processes,
 start GPU daemons + session on the first `launch`/`install`/app query, and
 gracefully stop the session + GPU daemons after the last presenter closes and
 an idle timeout expires. Persistent `/data`, package state, and the daemon
@@ -365,7 +365,7 @@ itself remain, and explicit `shutdown` still performs a full clean teardown.
 
 The baseline above is retained unchanged as the Phase 1 reference. Subsequent
 committed work replaced the Java/ART input helper with the native Bionic C
-`system/bin/droidlinux-input-bridge` built by `scripts/build-input-bridge.sh`.
+`system/bin/droidlayer-input-bridge` built by `scripts/build-input-bridge.sh`.
 It links only `libbinder_ndk.so`, `libdl.so`, and `libc.so`, serializes
 genuine Android `KeyEvent`/`MotionEvent` Parcels directly, and uses
 asynchronous `IInputManager.injectInputEventToTarget` mode 0 over Binder NDK.
@@ -375,7 +375,7 @@ measured about 4.5 MB versus the old Java helper's 49.2 MB PSS in the baseline.
 Latest development-payload measurements on the same host/bundle (scratch
 captures, not committed):
 
-- On-demand daemon idle: one `droidlinuxd` process at about 4.2 MB PSS;
+- On-demand daemon idle: one `droidlayerd` process at about 4.2 MB PSS;
   automatic idle stop leaves only the daemon; explicit shutdown leaves zero
   tracked processes in 0.1-0.8 s.
 - Boot after host-network, netd, SystemUI-removal and permissions fixes:

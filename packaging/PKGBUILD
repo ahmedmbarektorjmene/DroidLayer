@@ -1,13 +1,13 @@
 
-# Maintainer: Android-Linux contributors
+# Maintainer: DroidLayer contributors
 
-pkgbase=droidlinux
-pkgname=('droidlinux')
+pkgbase=droidlayer
+pkgname=('droidlayer')
 pkgver=0.1.0
 pkgrel=2
 pkgdesc="Android application runtime"
 arch=('x86_64')
-url="https://github.com/ahmedmbarektorjmene/droidlinux"
+url="https://github.com/ahmedmbarektorjmene/DroidLayer"
 license=('Apache-2.0')
 
 makedepends=(
@@ -35,7 +35,7 @@ prepare() {
 
   echo "==> Preparing local source: $repo_root"
 
-  mkdir -p "$srcdir/droidlinux"
+  mkdir -p "$srcdir/droidlayer"
 
   tar \
     --exclude='./.git' \
@@ -46,59 +46,59 @@ prepare() {
     --exclude='./packaging/pkg' \
     -C "$repo_root" \
     -cf - . |
-    tar -C "$srcdir/droidlinux" -xf -
+    tar -C "$srcdir/droidlayer" -xf -
 }
 
 build() {
-  cd "$srcdir/droidlinux"
+  cd "$srcdir/droidlayer"
 
   cargo build --release --workspace --locked
 }
 
-package_droidlinux() {
-  local root="$srcdir/droidlinux"
+package_droidlayer() {
+  local root="$srcdir/droidlayer"
 
-  install -Dm755 "$root/target/release/droidlinux" \
-    "$pkgdir/usr/bin/droidlinux"
+  install -Dm755 "$root/target/release/droidlayer" \
+    "$pkgdir/usr/bin/droidlayer"
 
-  install -Dm755 "$root/target/release/droidlinuxd" \
-    "$pkgdir/usr/bin/droidlinuxd"
+  install -Dm755 "$root/target/release/droidlayerd" \
+    "$pkgdir/usr/bin/droidlayerd"
 
-  install -Dm755 "$root/target/release/droidlinux-presenter" \
-    "$pkgdir/usr/bin/droidlinux-presenter"
+  install -Dm755 "$root/target/release/droidlayer-presenter" \
+    "$pkgdir/usr/bin/droidlayer-presenter"
 
-  install -Dm755 "$root/target/release/droidlinux-sandbox" \
-    "$pkgdir/usr/bin/droidlinux-sandbox"
+  install -Dm755 "$root/target/release/droidlayer-sandbox" \
+    "$pkgdir/usr/bin/droidlayer-sandbox"
 
   install -Dm755 "$root/scripts/install.sh" \
-    "$pkgdir/usr/share/droidlinux/install.sh"
+    "$pkgdir/usr/share/droidlayer/install.sh"
 
-  install -d "$pkgdir/usr/share/droidlinux/gapps"
-  cp -a "$root/packaging/gapps/." "$pkgdir/usr/share/droidlinux/gapps/"
+  install -d "$pkgdir/usr/share/droidlayer/gapps"
+  cp -a "$root/packaging/gapps/." "$pkgdir/usr/share/droidlayer/gapps/"
 
   install -d "$pkgdir/usr/lib/systemd/user"
 
   sed 's|@BINDIR@|/usr/bin|g' \
-    "$root/packaging/droidlinuxd.service.in" \
-    > "$pkgdir/usr/lib/systemd/user/droidlinuxd.service"
+    "$root/packaging/droidlayerd.service.in" \
+    > "$pkgdir/usr/lib/systemd/user/droidlayerd.service"
 
-  chmod 0644 "$pkgdir/usr/lib/systemd/user/droidlinuxd.service"
+  chmod 0644 "$pkgdir/usr/lib/systemd/user/droidlayerd.service"
 
-  install -Dm644 "$root/packaging/droidlinux-mime.xml" \
-    "$pkgdir/usr/share/mime/packages/droidlinux-installer.xml"
+  install -Dm644 "$root/packaging/droidlayer-mime.xml" \
+    "$pkgdir/usr/share/mime/packages/droidlayer-installer.xml"
 
   install -d "$pkgdir/usr/share/applications"
   sed 's|@BINDIR@|/usr/bin|g' \
-    "$root/packaging/droidlinux-installer.desktop.in" \
-    > "$pkgdir/usr/share/applications/droidlinux-installer.desktop"
-  chmod 0644 "$pkgdir/usr/share/applications/droidlinux-installer.desktop"
+    "$root/packaging/droidlayer-installer.desktop.in" \
+    > "$pkgdir/usr/share/applications/droidlayer-installer.desktop"
+  chmod 0644 "$pkgdir/usr/share/applications/droidlayer-installer.desktop"
 
   cat > "$pkgdir/usr/share/applications/mimeapps.list" <<'EOF'
 [Default Applications]
-application/vnd.android.package-archive=droidlinux-installer.desktop;
-application/vnd.android.bundle=droidlinux-installer.desktop;
-application/x-xapk=droidlinux-installer.desktop;
-application/vnd.apkm=droidlinux-installer.desktop;
+application/vnd.android.package-archive=droidlayer-installer.desktop;
+application/vnd.android.bundle=droidlayer-installer.desktop;
+application/x-xapk=droidlayer-installer.desktop;
+application/vnd.apkm=droidlayer-installer.desktop;
 EOF
   chmod 0644 "$pkgdir/usr/share/applications/mimeapps.list"
 }

@@ -44,12 +44,12 @@ Use this skill when working on files in:
 ## Connected Communities
 
 - **server/src +2 dirs** (4 cross-edges)
-- **droidlinux-runtime/src +5 dirs** (3 cross-edges)
-- **droidlinux-sandbox/src +2 dirs · close** (3 cross-edges)
+- **droidlayer-runtime/src +5 dirs** (3 cross-edges)
+- **droidlayer-sandbox/src +2 dirs · close** (3 cross-edges)
 - **protocol/src · ioctl** (2 cross-edges)
 - **protocol/src +3 dirs** (2 cross-edges)
 - **gpu/forward · missing** (1 cross-edges)
-- **droidlinux-runtime/src +1 dirs · handle_client** (1 cross-edges)
+- **droidlayer-runtime/src +1 dirs · handle_client** (1 cross-edges)
 - **gpu/forward · put** (1 cross-edges)
 - **gpu/forward · count** (1 cross-edges)
 

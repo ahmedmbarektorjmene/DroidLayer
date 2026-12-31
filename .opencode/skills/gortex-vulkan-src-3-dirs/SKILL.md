@@ -22,7 +22,7 @@ Use this skill when working on files in:
 - `android/gpu/forward/vulkan/src/manual.rs`
 - `android/gpu/forward/vulkan/src/rt.rs`
 - `android/gpu/forward/vulkan/src/wsi.rs`
-- `crates/droidlinux-sandbox/src/session.rs`
+- `crates/droidlayer-sandbox/src/session.rs`
 
 ## Key Files
 
@@ -40,7 +40,7 @@ Use this skill when working on files in:
 | `android/gpu/forward/vulkan/src/manual.rs` | _device, vkGetFenceStatus, _pCreateInfo, version, privateDataSlot, ... |
 | `android/gpu/forward/vulkan/src/rt.rs` | value, op, send_fd, put, put, ... |
 | `android/gpu/forward/vulkan/src/wsi.rs` | queue, pCreateInfo, device, Swapchain, semaphore, ... |
-| `crates/droidlinux-sandbox/src/session.rs` | _assert_io |
+| `crates/droidlayer-sandbox/src/session.rs` | _assert_io |
 
 ## Entry Points
 
@@ -50,12 +50,12 @@ Use this skill when working on files in:
 
 - **gpu/forward · put** (490 cross-edges)
 - **server/src +2 dirs** (64 cross-edges)
-- **droidlinux-runtime/src +5 dirs** (16 cross-edges)
+- **droidlayer-runtime/src +5 dirs** (16 cross-edges)
 - **gpu/forward · copy** (7 cross-edges)
 - **gpu/forward · missing** (7 cross-edges)
 - **protocol/src · ioctl** (4 cross-edges)
 - **vulkan/src · Connection** (3 cross-edges)
-- **droidlinux-sandbox/src +2 dirs · close** (3 cross-edges)
+- **droidlayer-sandbox/src +2 dirs · close** (3 cross-edges)
 - **vulkan/src · CbMetadataHeader** (3 cross-edges)
 - **gpu/forward · VkSamplerYcbcrConversionCreateI…** (2 cross-edges)
 - **gpu/forward · VkMappedMemoryRange** (2 cross-edges)

@@ -118,8 +118,8 @@ bool testAllocatorAndMapper() {
     bool hasData = !aidlHandle.fds.empty() && !aidlHandle.ints.empty();
     check(hasData, "allocator handle has fd+metadata ints");
 
-    void* lib = dlopen("/vendor/lib64/hw/mapper.droidlinux.so", RTLD_NOW | RTLD_LOCAL);
-    check(lib != nullptr, "mapper.droidlinux.so dlopen");
+    void* lib = dlopen("/vendor/lib64/hw/mapper.droidlayer.so", RTLD_NOW | RTLD_LOCAL);
+    check(lib != nullptr, "mapper.droidlayer.so dlopen");
     if (!lib) return false;
     auto load = reinterpret_cast<AIMapper_Error (*)(AIMapper**)>(
             dlsym(lib, "AIMapper_loadIMapper"));
@@ -130,7 +130,7 @@ bool testAllocatorAndMapper() {
           "mapper V5 loaded");
     if (!mapper) return false;
 
-    native_handle_t* raw = droidlinux::graphics::dupFromAidl(aidlHandle);
+    native_handle_t* raw = droidlayer::graphics::dupFromAidl(aidlHandle);
     check(raw != nullptr, "aidl handle converted to native_handle_t");
     if (!raw) return false;
     buffer_handle_t imported = nullptr;

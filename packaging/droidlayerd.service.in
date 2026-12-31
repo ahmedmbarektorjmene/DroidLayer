@@ -1,0 +1,16 @@
+[Unit]
+Description=DroidLayer runtime host daemon
+Documentation=https://github.com/ahmedmbarektorjmene/DroidLayer
+After=graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=@BINDIR@/droidlayerd
+Restart=on-failure
+RestartSec=2
+TimeoutStopSec=15
+KillMode=mixed
+
+[Install]
+WantedBy=default.target

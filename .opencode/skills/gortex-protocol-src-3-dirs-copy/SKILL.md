@@ -14,8 +14,8 @@ Use this skill when working on files in:
 - `android/gpu/forward/protocol/src/layout.rs`
 - `android/gpu/forward/server/src/shadow.rs`
 - `android/gpu/forward/vulkan/src/manual.rs`
-- `crates/droidlinux-sandbox/src/lib.rs`
-- `crates/droidlinux-sandbox/src/session.rs`
+- `crates/droidlayer-sandbox/src/lib.rs`
+- `crates/droidlayer-sandbox/src/session.rs`
 
 ## Key Files
 
@@ -25,8 +25,8 @@ Use this skill when working on files in:
 | `android/gpu/forward/protocol/src/layout.rs` | op, Header, size |
 | `android/gpu/forward/server/src/shadow.rs` | pool, commands, family, Copy |
 | `android/gpu/forward/vulkan/src/manual.rs` | _physicalDevice, count, _properties, vkEnumerateDeviceLayerProperties |
-| `crates/droidlinux-sandbox/src/lib.rs` | pid, id, running, TaskRuntimeStatus |
-| `crates/droidlinux-sandbox/src/session.rs` | apply_seccomp_app, effective, filter, code, jf, ... |
+| `crates/droidlayer-sandbox/src/lib.rs` | pid, id, running, TaskRuntimeStatus |
+| `crates/droidlayer-sandbox/src/session.rs` | apply_seccomp_app, effective, filter, code, jf, ... |
 
 ## How to Explore
 

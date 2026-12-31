@@ -1,0 +1,25 @@
+[package]
+name = "droidlayerd"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "droidlayerd"
+path = "src/main.rs"
+
+[[bin]]
+name = "droidlayer-presenter"
+path = "src/presenter.rs"
+
+[dependencies]
+droidlayer-runtime = { path = "../droidlayer-runtime" }
+droidlayer-sandbox = { path = "../droidlayer-sandbox" }
+libc = "0.2.192"
+serde_json = "1.0.157"
+wayland-client = "0.31.15"
+wayland-protocols = { version = "0.32.13", features = ["client", "unstable", "staging"] }
+xkbcommon = { version = "0.9.0", default-features = false }
+zbus = { version = "5.19.0", default-features = false, features = ["blocking-api", "async-io"] }

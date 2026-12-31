@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Install Android App
+Comment=Install an APK, APKS, XAPK, or APKM package into DroidLayer
+Exec="@BINDIR@/droidlayer" install %f
+Icon=package-x-generic
+Terminal=false
+NoDisplay=true
+Categories=Utility;
+MimeType=application/vnd.android.package-archive;application/vnd.android.bundle;application/x-xapk;application/vnd.apkm;

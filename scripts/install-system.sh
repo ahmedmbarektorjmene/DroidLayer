@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Install or remove the Android-Linux host runtime system integration.
+# Install or remove the DroidLayer host runtime system integration.
 #
-# Installs the host binaries (droidlinux, droidlinuxd, droidlinux-presenter, droidlinux-sandbox) into
+# Installs the host binaries (droidlayer, droidlayerd, droidlayer-presenter, droidlayer-sandbox) into
 # PREFIX/bin, installs a systemd user unit by default, and can initialize the
 # per-user config with --bundle. Installation is idempotent and replaces
 # binaries atomically. DESTDIR is supported for packaging and tests.
@@ -9,9 +9,9 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
-SERVICE_TEMPLATE="$ROOT/packaging/droidlinuxd.service.in"
-INSTALLER_TEMPLATE="$ROOT/packaging/droidlinux-installer.desktop.in"
-MIME_TEMPLATE="$ROOT/packaging/droidlinux-mime.xml"
+SERVICE_TEMPLATE="$ROOT/packaging/droidlayerd.service.in"
+INSTALLER_TEMPLATE="$ROOT/packaging/droidlayer-installer.desktop.in"
+MIME_TEMPLATE="$ROOT/packaging/droidlayer-mime.xml"
 
 PREFIX=""
 DESTDIR="${DESTDIR:-}"
@@ -40,7 +40,7 @@ Options:
   --bundle PATH        Initialize config for this runtime bundle if missing
   --config PATH        Config path for --bundle (default: user config path)
   --force-config       Overwrite an existing config when used with --bundle
-  --enable-service     Reload and enable/start droidlinuxd.service (user systemd)
+  --enable-service     Reload and enable/start droidlayerd.service (user systemd)
   --uninstall          Remove installed binaries and the systemd user unit
   -h, --help           Show this help
 
@@ -174,10 +174,10 @@ import sys
 
 source, target = sys.argv[1], sys.argv[2]
 defaults = {
-    "application/vnd.android.package-archive": "droidlinux-installer.desktop;",
-    "application/vnd.android.bundle": "droidlinux-installer.desktop;",
-    "application/x-xapk": "droidlinux-installer.desktop;",
-    "application/vnd.apkm": "droidlinux-installer.desktop;",
+    "application/vnd.android.package-archive": "droidlayer-installer.desktop;",
+    "application/vnd.android.bundle": "droidlayer-installer.desktop;",
+    "application/x-xapk": "droidlayer-installer.desktop;",
+    "application/vnd.apkm": "droidlayer-installer.desktop;",
 }
 sections = []
 if os.path.exists(source):
@@ -223,19 +223,19 @@ PY
 
 if [ "$UNINSTALL" -eq 1 ]; then
   if [ -z "$DEST" ] && [ -n "${XDG_RUNTIME_DIR:-}" ] && command -v systemctl >/dev/null 2>&1; then
-    systemctl --user disable --now droidlinuxd.service >/dev/null 2>&1 || true
+    systemctl --user disable --now droidlayerd.service >/dev/null 2>&1 || true
   fi
-  for bin in droidlinux droidlinuxd droidlinux-presenter droidlinux-sandbox; do
+  for bin in droidlayer droidlayerd droidlayer-presenter droidlayer-sandbox; do
     rm -f "$BIN_DIR/$bin"
   done
-  rm -f "$APPS_DIR/droidlinux-installer.desktop"
-  rm -f "$MIME_DIR/droidlinux-installer.xml"
+  rm -f "$APPS_DIR/droidlayer-installer.desktop"
+  rm -f "$MIME_DIR/droidlayer-installer.xml"
   if [ "$DO_SYSTEMD" -eq 1 ]; then
-    rm -f "$UNIT_DIR_STAGED/droidlinuxd.service"
+    rm -f "$UNIT_DIR_STAGED/droidlayerd.service"
   fi
   reload_user_systemd
   reload_desktop_integration
-  echo "install-system: removed Android-Linux binaries from $BIN_REAL"
+  echo "install-system: removed DroidLayer binaries from $BIN_REAL"
   if [ "$DO_SYSTEMD" -eq 1 ]; then
     echo "install-system: removed systemd user unit from $UNIT_REAL"
   fi
@@ -254,36 +254,36 @@ if [ "$DO_BUILD" -eq 1 ]; then
 fi
 
 RELEASE_DIR="${CARGO_TARGET_DIR:-$ROOT/target}/release"
-for bin in droidlinux droidlinuxd droidlinux-presenter droidlinux-sandbox; do
+for bin in droidlayer droidlayerd droidlayer-presenter droidlayer-sandbox; do
   [ -x "$RELEASE_DIR/$bin" ] || die "missing $RELEASE_DIR/$bin (run without --no-build or build the workspace first)"
 done
 
-for bin in droidlinux droidlinuxd droidlinux-presenter droidlinux-sandbox; do
+for bin in droidlayer droidlayerd droidlayer-presenter droidlayer-sandbox; do
   install_atomic "$RELEASE_DIR/$bin" "$BIN_DIR/$bin" 0755
 done
-"$BIN_DIR/droidlinux" version >/dev/null || die "installed droidlinux binary failed to start"
-"$BIN_DIR/droidlinuxd" --version >/dev/null || die "installed droidlinuxd binary failed to start"
-"$BIN_DIR/droidlinux-presenter" --help >/dev/null || die "installed droidlinux-presenter binary failed to start"
+"$BIN_DIR/droidlayer" version >/dev/null || die "installed droidlayer binary failed to start"
+"$BIN_DIR/droidlayerd" --version >/dev/null || die "installed droidlayerd binary failed to start"
+"$BIN_DIR/droidlayer-presenter" --help >/dev/null || die "installed droidlayer-presenter binary failed to start"
 
 escaped_bin="$(printf '%s' "$BIN_REAL" | sed 's/[\\&|]/\\&/g')"
 if [ "$DO_SYSTEMD" -eq 1 ]; then
   [ -f "$SERVICE_TEMPLATE" ] || die "missing unit template $SERVICE_TEMPLATE"
   mkdir -p "$UNIT_DIR_STAGED"
-  tmp="$UNIT_DIR_STAGED/.droidlinuxd.service.new.$$"
+  tmp="$UNIT_DIR_STAGED/.droidlayerd.service.new.$$"
   sed "s|@BINDIR@|${escaped_bin}|g" "$SERVICE_TEMPLATE" >"$tmp"
   chmod 0644 "$tmp"
-  mv -f "$tmp" "$UNIT_DIR_STAGED/droidlinuxd.service"
+  mv -f "$tmp" "$UNIT_DIR_STAGED/droidlayerd.service"
   reload_user_systemd
 fi
 
 [ -f "$INSTALLER_TEMPLATE" ] || die "missing installer desktop template $INSTALLER_TEMPLATE"
 [ -f "$MIME_TEMPLATE" ] || die "missing MIME template $MIME_TEMPLATE"
 mkdir -p "$APPS_DIR" "$MIME_DIR"
-tmp="$APPS_DIR/.droidlinux-installer.desktop.new.$$"
+tmp="$APPS_DIR/.droidlayer-installer.desktop.new.$$"
 sed "s|@BINDIR@|${escaped_bin}|g" "$INSTALLER_TEMPLATE" >"$tmp"
 chmod 0644 "$tmp"
-mv -f "$tmp" "$APPS_DIR/droidlinux-installer.desktop"
-install_atomic "$MIME_TEMPLATE" "$MIME_DIR/droidlinux-installer.xml" 0644
+mv -f "$tmp" "$APPS_DIR/droidlayer-installer.desktop"
+install_atomic "$MIME_TEMPLATE" "$MIME_DIR/droidlayer-installer.xml" 0644
 install_default_associations
 reload_desktop_integration
 if [ -z "$DEST" ] && [ "$(id -u)" -ne 0 ] && command -v xdg-mime >/dev/null 2>&1; then
@@ -293,7 +293,7 @@ if [ -z "$DEST" ] && [ "$(id -u)" -ne 0 ] && command -v xdg-mime >/dev/null 2>&1
     application/x-xapk \
     application/vnd.apkm
   do
-    xdg-mime default droidlinux-installer.desktop "$mime_type" >/dev/null 2>&1 || true
+    xdg-mime default droidlayer-installer.desktop "$mime_type" >/dev/null 2>&1 || true
   done
 fi
 if [ -z "$DEST" ] && [ "$(id -u)" -ne 0 ] && command -v kbuildsycoca6 >/dev/null 2>&1; then
@@ -310,16 +310,16 @@ if [ -n "$BUNDLE" ]; then
     if [ "$(id -u)" -eq 0 ] && [ -n "${SUDO_USER:-}" ]; then
       die "run --bundle as the desktop user, or pass --config explicitly"
     fi
-    CONFIG="${XDG_CONFIG_HOME:-${HOME}/.config}/droidlinux/config.toml"
+    CONFIG="${XDG_CONFIG_HOME:-${HOME}/.config}/droidlayer/config.toml"
   fi
   if [ -e "$CONFIG" ] && [ "$FORCE_CONFIG" -ne 1 ]; then
     echo "install-system: config already exists at $CONFIG (use --force-config to replace)"
   else
     mkdir -p "$(dirname "$CONFIG")"
     if [ "$FORCE_CONFIG" -eq 1 ]; then
-      "$BIN_DIR/droidlinux" --config "$CONFIG" init --bundle "$BUNDLE" --force >/dev/null
+      "$BIN_DIR/droidlayer" --config "$CONFIG" init --bundle "$BUNDLE" --force >/dev/null
     else
-      "$BIN_DIR/droidlinux" --config "$CONFIG" init --bundle "$BUNDLE" >/dev/null
+      "$BIN_DIR/droidlayer" --config "$CONFIG" init --bundle "$BUNDLE" >/dev/null
     fi
     echo "install-system: wrote config $CONFIG"
   fi
@@ -339,7 +339,7 @@ if [ "$ENABLE_SERVICE" -eq 1 ]; then
   [ -z "$DEST" ] || die "--enable-service cannot be combined with --destdir"
   command -v systemctl >/dev/null 2>&1 || die "systemctl not found"
   systemctl --user daemon-reload
-  systemctl --user enable droidlinuxd.service
-  systemctl --user restart droidlinuxd.service
-  echo "install-system: enabled and (re)started droidlinuxd.service"
+  systemctl --user enable droidlayerd.service
+  systemctl --user restart droidlayerd.service
+  echo "install-system: enabled and (re)started droidlayerd.service"
 fi

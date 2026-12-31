@@ -111,7 +111,7 @@ KEYSTORE="${WORK}/gfx-bench.keystore"
 if [ ! -f "${KEYSTORE}" ]; then
   "${KEYTOOL}" -genkeypair -keystore "${KEYSTORE}" -storepass android -keypass android \
     -alias gfxbench -keyalg RSA -keysize 2048 -validity 10000 \
-    -dname "CN=Gfx Bench, O=Andlink, C=US" >/dev/null
+    -dname "CN=Gfx Bench, O=DroidLayer, C=US" >/dev/null
 fi
 "${BT}/apksigner" sign --ks "${KEYSTORE}" --ks-pass pass:android --key-pass pass:android \
   --ks-key-alias gfxbench --min-sdk-version 28 \

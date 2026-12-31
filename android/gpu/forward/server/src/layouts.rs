@@ -6,7 +6,7 @@
 //! compositor imports: with the compositor on another GPU that is none, and
 //! buffers stay LINEAR in system memory.
 
-use droidlinux_gpu_protocol::generated::vk::*;
+use droidlayer_gpu_protocol::generated::vk::*;
 use wayland_client::protocol::wl_registry;
 use wayland_client::{Connection, Dispatch, QueueHandle};
 use wayland_protocols::wp::linux_dmabuf::zv1::client::zwp_linux_dmabuf_v1::{

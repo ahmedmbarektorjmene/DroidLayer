@@ -1,4 +1,4 @@
-//! Android-Linux GPU server: runs Android's Vulkan on the host driver.
+//! DroidLayer GPU server: runs Android's Vulkan on the host driver.
 //!
 //! The listener forks one server per connection, so each Android process
 //! gets its own driver instance and a crash stays inside that process.
@@ -19,10 +19,10 @@ use std::ffi::{CStr, CString};
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::net::UnixListener;
 
-use droidlinux_gpu_protocol::PROTOCOL;
-use droidlinux_gpu_protocol::generated::vk::PFN_vkGetInstanceProcAddr;
-use droidlinux_gpu_protocol::layout::{Hello, MAGIC, SHM_SIZE, Welcome};
-use droidlinux_gpu_protocol::sys::{self, Drm, Shm};
+use droidlayer_gpu_protocol::PROTOCOL;
+use droidlayer_gpu_protocol::generated::vk::PFN_vkGetInstanceProcAddr;
+use droidlayer_gpu_protocol::layout::{Hello, MAGIC, SHM_SIZE, Welcome};
+use droidlayer_gpu_protocol::sys::{self, Drm, Shm};
 
 struct Options {
     socket: String,
@@ -38,8 +38,8 @@ struct Options {
 fn options() -> Options {
     let mut options = Options {
         socket: std::env::var("XDG_RUNTIME_DIR").map_or_else(|_| "/tmp".into(), |dir| dir)
-            + "/droidlinux-gpu.sock",
-        gpu: std::env::var("DROIDLINUX_GPU")
+            + "/droidlayer-gpu.sock",
+        gpu: std::env::var("DROIDLAYER_GPU")
             .ok()
             .filter(|gpu| !gpu.is_empty()),
         render_node: None,
@@ -75,7 +75,7 @@ fn main() {
         .or_else(gpu::first_nvidia)
         .or_else(gpu::first_render_gpu)
         .unwrap_or_else(|| {
-            rt::fail("no GPU chosen (DROIDLINUX_GPU or --gpu) and no drm render node found")
+            rt::fail("no GPU chosen (DROIDLAYER_GPU or --gpu) and no drm render node found")
         });
     let render_node = options
         .render_node
@@ -117,7 +117,7 @@ fn main() {
         }
     };
     eprintln!(
-        "droidlinux-gpu-server: forwarding Android Vulkan to {name} at {gpu} ({source}) on {render_node}, shareable memory types {:x} in system memory and {:x} in VRAM, {buffers}, listening on {}",
+        "droidlayer-gpu-server: forwarding Android Vulkan to {name} at {gpu} ({source}) on {render_node}, shareable memory types {:x} in system memory and {:x} in VRAM, {buffers}, listening on {}",
         host_memory.memfd,
         host_memory.vram,
         listener
@@ -143,7 +143,7 @@ fn main() {
                 );
             }
             -1 => eprintln!(
-                "droidlinux-gpu-server: fork: {}",
+                "droidlayer-gpu-server: fork: {}",
                 std::io::Error::last_os_error()
             ),
             _ => {}
@@ -151,7 +151,7 @@ fn main() {
     }
 }
 
-/// The socket systemd passes (`droidlinux-gpu.socket`), whose inode the cell
+/// The socket systemd passes (`droidlayer-gpu.socket`), whose inode the cell
 /// keeps across server restarts (a socket unit restart restarts the cell),
 /// else a new one at `path`.
 fn listener(path: &str) -> UnixListener {
@@ -209,7 +209,7 @@ fn serve(
             "desktop"
         }
     );
-    eprintln!("droidlinux-gpu-server: serving {client}");
+    eprintln!("droidlayer-gpu-server: serving {client}");
     let node = CString::new(render_node).unwrap_or_else(|_| rt::fail("bad render node"));
     let drm =
         Drm::open(&node).unwrap_or_else(|error| rt::fail(&format!("open {render_node}: {error}")));
@@ -294,7 +294,7 @@ fn watch(socket: libc::c_int, client: String) {
             // SAFETY: one pollfd on a live descriptor.
             let ready = unsafe { libc::poll(&raw mut poll, 1, -1) };
             if ready > 0 && poll.revents & (libc::POLLRDHUP | libc::POLLHUP | libc::POLLERR) != 0 {
-                eprintln!("droidlinux-gpu-server: {client} disconnected");
+                eprintln!("droidlayer-gpu-server: {client} disconnected");
                 // No atexit handlers: the driver's destructors would run while
                 // the replay thread is still inside the driver.
                 // SAFETY: ends the process; the kernel releases everything.

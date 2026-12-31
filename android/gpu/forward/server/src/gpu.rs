@@ -1,7 +1,7 @@
-//! The GPU the server renders on, named by PCI address as Android-Linux's setup
-//! chooses it (`DROIDLINUX_GPU` in `/etc/droidlinux/runtime.env`).
+//! The GPU the server renders on, named by PCI address as DroidLayer's setup
+//! chooses it (`DROIDLAYER_GPU` in `/etc/droidlayer/runtime.env`).
 
-use droidlinux_gpu_protocol::generated::vk::*;
+use droidlayer_gpu_protocol::generated::vk::*;
 
 /// `physical`'s PCI address as sysfs writes it, e.g. `0000:04:00.0`.
 ///

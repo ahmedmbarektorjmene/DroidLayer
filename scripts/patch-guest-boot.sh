@@ -12,7 +12,7 @@ set -Eeuo pipefail
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 REPO_ROOT="$(cd -- "$SCRIPT_DIR/.." && pwd -P)"
-BUNDLE="${DROIDLINUX_OVERLAY_BUNDLE:-${PHASE2_OVERLAY_BUNDLE:-$REPO_ROOT/.phase2-work/overlay-bundle}}"
+BUNDLE="${DROIDLAYER_OVERLAY_BUNDLE:-${PHASE2_OVERLAY_BUNDLE:-$REPO_ROOT/.phase2-work/overlay-bundle}}"
 
 usage() {
   cat <<'USAGE'
@@ -26,7 +26,7 @@ Options:
   --bundle DIR       Bundle root to patch in place
   -h, --help         Show this help
 
-Environment overrides: DROIDLINUX_OVERLAY_BUNDLE, PHASE2_OVERLAY_BUNDLE.
+Environment overrides: DROIDLAYER_OVERLAY_BUNDLE, PHASE2_OVERLAY_BUNDLE.
 USAGE
 }
 

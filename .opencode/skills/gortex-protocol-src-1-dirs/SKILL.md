@@ -11,21 +11,21 @@ description: "Work in the protocol/src +1 dirs area — 157 symbols across 2 fil
 
 Use this skill when working on files in:
 - `android/gpu/forward/protocol/src/sys.rs`
-- `crates/droidlinuxd/src/presenter.rs`
+- `crates/droidlayerd/src/presenter.rs`
 
 ## Key Files
 
 | File | Symbols |
 |------|---------|
 | `android/gpu/forward/protocol/src/sys.rs` | handle, destroy |
-| `crates/droidlinuxd/src/presenter.rs` | pointer_surface_y, input_path, decoration_manager, presented_width, toplevel, ... |
+| `crates/droidlayerd/src/presenter.rs` | pointer_surface_y, input_path, decoration_manager, presented_width, toplevel, ... |
 
 ## Connected Communities
 
 - **protocol/src · ioctl** (4 cross-edges)
-- **droidlinux-sandbox/src +2 dirs · close** (4 cross-edges)
+- **droidlayer-sandbox/src +2 dirs · close** (4 cross-edges)
 - **server/src +2 dirs** (2 cross-edges)
-- **droidlinuxd/src · run** (1 cross-edges)
+- **droidlayerd/src · run** (1 cross-edges)
 
 ## How to Explore
 

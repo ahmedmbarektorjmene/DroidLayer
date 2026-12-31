@@ -17,8 +17,8 @@
 
 use core::ffi::c_void;
 
-use droidlinux_gpu_protocol::generated::frame;
-use droidlinux_gpu_protocol::generated::vk::*;
+use droidlayer_gpu_protocol::generated::frame;
+use droidlayer_gpu_protocol::generated::vk::*;
 
 use crate::generated::{
     link_chain, patch_VkCommandBufferAllocateInfo, patch_VkCommandBufferBeginInfo,

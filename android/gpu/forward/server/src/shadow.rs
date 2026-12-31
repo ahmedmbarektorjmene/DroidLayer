@@ -20,8 +20,8 @@
 
 use std::os::fd::RawFd;
 
-use droidlinux_gpu_protocol::generated::frame;
-use droidlinux_gpu_protocol::generated::vk::*;
+use droidlayer_gpu_protocol::generated::frame;
+use droidlayer_gpu_protocol::generated::vk::*;
 
 use crate::generated::{
     Fns, patch_VkBufferMemoryBarrier, patch_VkDependencyInfo, patch_VkImageMemoryBarrier,

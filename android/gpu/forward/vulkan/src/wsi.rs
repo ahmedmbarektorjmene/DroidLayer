@@ -8,7 +8,7 @@
 
 #![allow(non_snake_case)]
 
-use droidlinux_gpu_protocol::generated::vk::*;
+use droidlayer_gpu_protocol::generated::vk::*;
 
 use crate::generated::{
     vkBindImageMemory, vkGetImageMemoryRequirements, vkGetPhysicalDeviceMemoryProperties,

@@ -16,7 +16,7 @@
 use core::ffi::c_void;
 use core::mem::MaybeUninit;
 
-use droidlinux_gpu_protocol::generated::vk::*;
+use droidlayer_gpu_protocol::generated::vk::*;
 
 use crate::android::{self, DmaBufImage, Gralloc, NativeHandle};
 use crate::rt;

@@ -7,8 +7,8 @@
 *.pyc
 *.swp
 .DS_Store
-packaging/droidlinux-0.1.0-2-x86_64.pkg.tar.zst
-packaging/droidlinux-gapps-0.1.0-2-x86_64.pkg.tar.zst
+packaging/droidlayer-0.1.0-2-x86_64.pkg.tar.zst
+packaging/droidlayer-gapps-0.1.0-2-x86_64.pkg.tar.zst
 packaging/pkg/
 packaging/src/
 LiteGapps-x86_64-17.0-20261204-official.zip

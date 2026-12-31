@@ -14,9 +14,9 @@ Use this skill when working on files in:
 - `android/gpu/forward/server/src/layouts.rs`
 - `android/gpu/forward/server/src/shadow.rs`
 - `android/gpu/forward/vulkan/src/manual.rs`
-- `crates/droidlinux-runtime/src/control.rs`
-- `crates/droidlinux-sandbox/src/fuse.rs`
-- `crates/droidlinux-sandbox/src/session.rs`
+- `crates/droidlayer-runtime/src/control.rs`
+- `crates/droidlayer-sandbox/src/fuse.rs`
+- `crates/droidlayer-sandbox/src/session.rs`
 
 ## Key Files
 
@@ -26,9 +26,9 @@ Use this skill when working on files in:
 | `android/gpu/forward/server/src/layouts.rs` | Default |
 | `android/gpu/forward/server/src/shadow.rs` | commands, family, Copy, pool |
 | `android/gpu/forward/vulkan/src/manual.rs` | _properties, count, _physicalDevice, vkEnumerateDeviceLayerProperties |
-| `crates/droidlinux-runtime/src/control.rs` | code, ExitReport, signal |
-| `crates/droidlinux-sandbox/src/fuse.rs` | attr, unused4, attr, offset, fh, ... |
-| `crates/droidlinux-sandbox/src/session.rs` | SockFprog, effective, inheritable, permitted, apply_seccomp_app, ... |
+| `crates/droidlayer-runtime/src/control.rs` | code, ExitReport, signal |
+| `crates/droidlayer-sandbox/src/fuse.rs` | attr, unused4, attr, offset, fh, ... |
+| `crates/droidlayer-sandbox/src/session.rs` | SockFprog, effective, inheritable, permitted, apply_seccomp_app, ... |
 
 ## How to Explore
 

@@ -10,9 +10,9 @@ use std::collections::HashMap;
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, IntoRawFd, OwnedFd};
 use std::sync::Mutex;
 
-use droidlinux_gpu_protocol::generated::vk::*;
-use droidlinux_gpu_protocol::generated::{frame, op};
-use droidlinux_gpu_protocol::sys;
+use droidlayer_gpu_protocol::generated::vk::*;
+use droidlayer_gpu_protocol::generated::{frame, op};
+use droidlayer_gpu_protocol::sys;
 
 use crate::generated::*;
 use crate::rt::{self, CommandBuffer, Sink};
@@ -127,7 +127,7 @@ pub unsafe extern "system" fn vkCreateInstance(
     pInstance: *mut VkInstance,
 ) -> VkResult {
     if let Err(error) = rt::ensure_connected() {
-        eprintln!("droidlinux-vulkan: {error}");
+        eprintln!("droidlayer-vulkan: {error}");
         return VK_ERROR_INITIALIZATION_FAILED;
     }
     // The host never sees the client's own extensions.

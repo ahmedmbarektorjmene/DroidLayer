@@ -1,6 +1,6 @@
 [package]
-name = "droidlinux-gpu-protocol"
-description = "Shared memory layout, records and Vulkan types for Android-Linux GPU forwarding"
+name = "droidlayer-gpu-protocol"
+description = "Shared memory layout, records and Vulkan types for DroidLayer GPU forwarding"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

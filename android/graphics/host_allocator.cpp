@@ -1,4 +1,4 @@
-// Host-side dma-buf allocator for Android-Linux's droidlinux GPU forwarding.
+// Host-side dma-buf allocator for DroidLayer's droidlayer GPU forwarding.
 //
 // It speaks the small request/response protocol defined in common.h on a
 // SOCK_SEQPACKET socket. GPU-only buffers with a DRM modifier are real
@@ -6,7 +6,7 @@
 // buffers are memfd/udmabuf dma-bufs that the host Vulkan driver imports with
 // VK_EXT_external_memory_dma_buf.
 //
-// Usage: droidlinux-gpu-allocator --socket PATH [--render-node PATH]
+// Usage: droidlayer-gpu-allocator --socket PATH [--render-node PATH]
 
 #include <vulkan/vulkan.h>
 #include <linux/udmabuf.h>
@@ -32,7 +32,7 @@
 
 #include <vector>
 
-namespace droidlinux::graphics {
+namespace droidlayer::graphics {
 constexpr uint32_t kAllocOpCreate = 1;
 constexpr uint32_t kAllocOpExport = 2;
 constexpr uint32_t kAllocOpDestroy = 3;
@@ -66,8 +66,8 @@ static_assert(sizeof(AllocatorResponse) == 56);
 inline uint64_t alignUp(uint64_t value, uint64_t alignment) {
     return (value + alignment - 1) & ~(alignment - 1);
 }
-}  // namespace droidlinux::graphics
-using namespace droidlinux::graphics;
+}  // namespace droidlayer::graphics
+using namespace droidlayer::graphics;
 
 namespace {
 
@@ -90,7 +90,7 @@ uint32_t gNextHandle = 1;
 void logLine(const char* fmt, ...) {
     va_list args;
     va_start(args, fmt);
-    fprintf(stderr, "droidlinux-gpu-allocator: ");
+    fprintf(stderr, "droidlayer-gpu-allocator: ");
     vfprintf(stderr, fmt, args);
     fprintf(stderr, "\n");
     fflush(stderr);
@@ -162,7 +162,7 @@ std::string pciForRenderNode(const std::string& renderNode) {
 bool initVulkan(const std::string& renderNode, const std::string& requestedGpu) {
     VkApplicationInfo app{};
     app.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
-    app.pApplicationName = "droidlinux-gpu-allocator";
+    app.pApplicationName = "droidlayer-gpu-allocator";
     app.apiVersion = VK_API_VERSION_1_3;
 
     const bool pciBusInfo = hasInstanceExtension(VK_EXT_PCI_BUS_INFO_EXTENSION_NAME);
@@ -323,7 +323,7 @@ int createUdmabuf(uint64_t size, uint64_t* strideOut, uint64_t* offsetOut, uint6
     const uint64_t pageMask = static_cast<uint64_t>(pageSize) - 1;
     if (size > UINT64_MAX - pageMask) return -EOVERFLOW;
     const uint64_t mapSize = (size + pageMask) & ~pageMask;
-    int memfd = memfd_create("droidlinux-gpu-linear", MFD_CLOEXEC | MFD_ALLOW_SEALING);
+    int memfd = memfd_create("droidlayer-gpu-linear", MFD_CLOEXEC | MFD_ALLOW_SEALING);
     if (memfd < 0) return -errno;
     if (ftruncate(memfd, static_cast<off_t>(mapSize)) != 0) {
         int err = -errno;
@@ -591,10 +591,10 @@ void serveConnection(int sock) {
 }  // namespace
 
 int main(int argc, char** argv) {
-    std::string socketPath = "/tmp/droidlinux-alloc.sock";
+    std::string socketPath = "/tmp/droidlayer-alloc.sock";
     std::string renderNode;
     std::string gpu;
-    if (const char* env = std::getenv("DROIDLINUX_GPU"); env && env[0] != 0) {
+    if (const char* env = std::getenv("DROIDLAYER_GPU"); env && env[0] != 0) {
         gpu = env;
     }
     for (int i = 1; i < argc; i++) {
@@ -605,7 +605,7 @@ int main(int argc, char** argv) {
         } else if (std::strcmp(argv[i], "--gpu") == 0 && i + 1 < argc) {
             gpu = argv[++i];
         } else if (std::strcmp(argv[i], "--help") == 0) {
-            printf("usage: droidlinux-gpu-allocator --socket PATH [--render-node PATH] [--gpu PCI]\n");
+            printf("usage: droidlayer-gpu-allocator --socket PATH [--render-node PATH] [--gpu PCI]\n");
             return 0;
         } else {
             logLine("unknown argument %s", argv[i]);

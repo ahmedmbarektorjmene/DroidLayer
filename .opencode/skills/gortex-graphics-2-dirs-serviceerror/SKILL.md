@@ -15,7 +15,7 @@ Use this skill when working on files in:
 - `android/graphics/composer_service.cpp`
 - `android/graphics/graphics_hal_probe.cpp`
 - `android/graphics/native_handle_aidl.h`
-- `android/input/droidlinux_input_bridge.c`
+- `android/input/droidlayer_input_bridge.c`
 
 ## Key Files
 
@@ -26,7 +26,7 @@ Use this skill when working on files in:
 | `android/graphics/composer_service.cpp` | monotonicNowNs, clearBootDisplayConfig, CbInfo, createLayer, operator=, ... |
 | `android/graphics/graphics_hal_probe.cpp` | ProbeCallback, onVsync, connectAllocator, main, onVsyncPeriodTimingChanged, ... |
 | `android/graphics/native_handle_aidl.h` | makeToAidl, isAidlNativeHandleEmpty, toAidl, fromAidl, dupFromAidl, ... |
-| `android/input/droidlinux_input_bridge.c` | timespec |
+| `android/input/droidlayer_input_bridge.c` | timespec |
 
 ## Entry Points
 

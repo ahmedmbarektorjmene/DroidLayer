@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Build the DEX helper jar that droidlinuxd loads into the Android guest:
-#   system/framework/droidlinux-launcher.jar      (system_server entry point)
+# Build the DEX helper jar that droidlayerd loads into the Android guest:
+#   system/framework/droidlayer-launcher.jar      (system_server entry point)
 #
 # The jar is a standalone classes.dex archive. The Wayland input bridge is now
 # a native guest binary built by scripts/build-input-bridge.sh; this script
@@ -8,7 +8,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-OUTPUT_DIR="${DROIDLINUX_GUEST_HELPER_OUT:-$ROOT/.phase2-work/overlay-bundle/system/framework}"
+OUTPUT_DIR="${DROIDLAYER_GUEST_HELPER_OUT:-$ROOT/.phase2-work/overlay-bundle/system/framework}"
 ANDROID_JAR="${ANDROID_JAR:-}"
 D8_BIN="${D8_BIN:-}"
 
@@ -23,7 +23,7 @@ Options:
   --d8 PATH          Android build-tools d8 executable
   -h, --help         Show this help
 
-Environment overrides: DROIDLINUX_GUEST_HELPER_OUT, ANDROID_JAR, D8_BIN.
+Environment overrides: DROIDLAYER_GUEST_HELPER_OUT, ANDROID_JAR, D8_BIN.
 EOF
 }
 
@@ -106,7 +106,7 @@ command -v python3 >/dev/null 2>&1 || die "python3 not found in PATH"
 [ -f "$ANDROID_JAR" ] || die "android.jar not found: $ANDROID_JAR"
 [ -x "$D8_BIN" ] || die "d8 not executable: $D8_BIN"
 
-WORK="$(mktemp -d "${TMPDIR:-/tmp}/droidlinux-guest-helpers.XXXXXX")"
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/droidlayer-guest-helpers.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
 mkdir -p "$WORK"/{launcher-stub-classes,launcher-classes,launcher-dex}
 
@@ -118,8 +118,8 @@ javac -source 8 -target 8 -Xlint:-options \
   -d "$WORK/launcher-classes" \
   "$ROOT/android/launcher/SystemServerLauncher.java" \
   "$ROOT/android/launcher/HostNetworkAgent.java" \
-  "$ROOT/android/launcher/DroidlinuxSink.java" \
-  "$ROOT/android/launcher/DroidlinuxWindowManager.java"
+  "$ROOT/android/launcher/DroidLayerSink.java" \
+  "$ROOT/android/launcher/DroidLayerWindowManager.java"
 
 (cd "$WORK/launcher-classes" && jar cf "$WORK/launcher-classes.jar" .)
 
@@ -135,7 +135,7 @@ import zipfile
 work = pathlib.Path(sys.argv[1])
 out = pathlib.Path(sys.argv[2])
 for jar_name, dex_dir in (
-    ("droidlinux-launcher.jar", "launcher-dex"),
+    ("droidlayer-launcher.jar", "launcher-dex"),
 ):
     dex = (work / dex_dir / "classes.dex").read_bytes()
     target = out / jar_name
@@ -149,13 +149,11 @@ for jar_name, dex_dir in (
         archive.writestr(info, dex)
     tmp.replace(target)
 for stale in (
-    "andlink-launcher.jar",
-    "andlink-input-bridge.jar",
-    "droidlinux-input-bridge.jar",
+    "droidlayer-input-bridge.jar",
 ):
     old = out / stale
     if old.exists():
         old.unlink()
 PY
 
-echo "build-guest-helpers: wrote $OUTPUT_DIR/droidlinux-launcher.jar"
+echo "build-guest-helpers: wrote $OUTPUT_DIR/droidlayer-launcher.jar"

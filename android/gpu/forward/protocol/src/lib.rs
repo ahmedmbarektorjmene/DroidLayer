@@ -1,4 +1,4 @@
-//! Android-Linux GPU forwarding: what the Android-side Vulkan driver and the
+//! DroidLayer GPU forwarding: what the Android-side Vulkan driver and the
 //! host server share.
 //!
 //! The two ends share one memory region and one Unix socket. Requests are

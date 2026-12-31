@@ -6,17 +6,17 @@ SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 REPO_ROOT="$(cd -- "$SCRIPT_DIR/.." && pwd -P)"
 
 # Repo checkouts keep the GApps assets under packaging/gapps; installed
-# packages place the same directory under /usr/share/droidlinux/gapps.
+# packages place the same directory under /usr/share/droidlayer/gapps.
 if [[ -d "$REPO_ROOT/packaging/gapps" ]]; then
     DEFAULT_DATA_DIR="$REPO_ROOT/packaging/gapps"
 else
     DEFAULT_DATA_DIR="$REPO_ROOT/gapps"
 fi
-DATA_DIR="${DROIDLINUX_DATA_DIR:-${ANDLINK_DATA_DIR:-$DEFAULT_DATA_DIR}}"
+DATA_DIR="${DROIDLAYER_DATA_DIR:-${DROIDLAYER_DATA_DIR:-$DEFAULT_DATA_DIR}}"
 
-SOURCE_BUNDLE="${DROIDLINUX_SOURCE_BUNDLE:-${ANDLINK_SOURCE_BUNDLE:-$REPO_ROOT/.phase2-work/bundle}}"
-SOURCE_OVERLAY="${DROIDLINUX_OVERLAY_BUNDLE:-${PHASE2_OVERLAY_BUNDLE:-$REPO_ROOT/.phase2-work/overlay-bundle}}"
-DESTINATION="${PHASE2_BUNDLE:-${DROIDLINUX_INSTALL_DIR:-/opt/droidlinux}}"
+SOURCE_BUNDLE="${DROIDLAYER_SOURCE_BUNDLE:-${DROIDLAYER_SOURCE_BUNDLE:-$REPO_ROOT/.phase2-work/bundle}}"
+SOURCE_OVERLAY="${DROIDLAYER_OVERLAY_BUNDLE:-${PHASE2_OVERLAY_BUNDLE:-$REPO_ROOT/.phase2-work/overlay-bundle}}"
+DESTINATION="${PHASE2_BUNDLE:-${DROIDLAYER_INSTALL_DIR:-/opt/droidlayer}}"
 
 ARCHIVE="${LITEGAPPS_ARCHIVE:-}"
 APKSIGNER="${APKSIGNER:-}"
@@ -26,7 +26,7 @@ INSTALL_GAPPS=0
 EXPECTED_ARCHIVE_SHA256="664da494bde0ca2d11e68905137738da81b3c4b1da716784ac20e487e4823fc1"
 
 # Signer certificates of the three curated APKs in the pinned LiteGapps
-# archive. They are pinned here so droidlinux init can verify the archive
+# archive. They are pinned here so droidlayer init can verify the archive
 # without requiring the caller to supply trusted fingerprints manually.
 GAPPS_GMSCORE_CERT_SHA256="${GAPPS_GMSCORE_CERT_SHA256:-5f2391277b1dbd489000467e4c2fa6af802430080457dce2f618992e9dfb5402}"
 GAPPS_PLAYSTORE_CERT_SHA256="${GAPPS_PLAYSTORE_CERT_SHA256:-f0fd6c5b410f25cb25c3b53346c8972fae30f8ee7411df910480ad6b2d60db83}"
@@ -53,14 +53,14 @@ Options:
   --help               Show this help.
 
 Environment:
-  DROIDLINUX_SOURCE_BUNDLE Source Android bundle (ANDLINK_SOURCE_BUNDLE accepted).
-  DROIDLINUX_OVERLAY_BUNDLE Optional compiled development overlay
+  DROIDLAYER_SOURCE_BUNDLE Source Android bundle (DROIDLAYER_SOURCE_BUNDLE accepted).
+  DROIDLAYER_OVERLAY_BUNDLE Optional compiled development overlay
                            (PHASE2_OVERLAY_BUNDLE accepted).
-  PHASE2_BUNDLE            Destination bundle (default: /opt/droidlinux).
-  DROIDLINUX_INSTALL_DIR   Destination bundle when PHASE2_BUNDLE is unset.
+  PHASE2_BUNDLE            Destination bundle (default: /opt/droidlayer).
+  DROIDLAYER_INSTALL_DIR   Destination bundle when PHASE2_BUNDLE is unset.
   LITEGAPPS_ARCHIVE        LiteGapps archive.
   APKSIGNER                Android SDK apksigner executable.
-  DROIDLINUX_DATA_DIR      Directory containing the GApps supplementary overlay.
+  DROIDLAYER_DATA_DIR      Directory containing the GApps supplementary overlay.
 
 The installer applies the deterministic Googlebook guest identity and
 host-network compatibility patches (scripts/patch-guest-googlebook.sh,
@@ -171,7 +171,7 @@ cleanup() {
 trap cleanup EXIT
 
 # Stage on the destination filesystem so final renames are atomic.
-STAGE="$(mktemp -d "$DEST_PARENT/.droidlinux-install.XXXXXX")"
+STAGE="$(mktemp -d "$DEST_PARENT/.droidlayer-install.XXXXXX")"
 
 log "materializing Android bundle into staging directory"
 
@@ -301,17 +301,17 @@ fi
 # The input bridge moved from a Java helper jar to a native guest binary.
 # Drop any stale jar carried over from an older payload/overlay and require
 # the native helper staged by scripts/build-input-bridge.sh --stage.
-rm -f -- "$STAGE/system/framework/droidlinux-input-bridge.jar"
-if [[ ! -f "$STAGE/system/bin/droidlinux-input-bridge" ]]; then
-    die "staged bundle is missing system/bin/droidlinux-input-bridge; run scripts/build-input-bridge.sh --stage"
+rm -f -- "$STAGE/system/framework/droidlayer-input-bridge.jar"
+if [[ ! -f "$STAGE/system/bin/droidlayer-input-bridge" ]]; then
+    die "staged bundle is missing system/bin/droidlayer-input-bridge; run scripts/build-input-bridge.sh --stage"
 fi
-if [[ ! -f "$STAGE/system/lib64/libdroidlinux_sink.so" ]]; then
-    die "staged bundle is missing system/lib64/libdroidlinux_sink.so; run scripts/build-sink.sh --stage"
+if [[ ! -f "$STAGE/system/lib64/libdroidlayer_sink.so" ]]; then
+    die "staged bundle is missing system/lib64/libdroidlayer_sink.so; run scripts/build-sink.sh --stage"
 fi
-if [[ ! -f "$STAGE/system/priv-app/DroidlinuxFiles/DroidlinuxFiles.apk" ]]; then
-    die "staged bundle is missing system/priv-app/DroidlinuxFiles/DroidlinuxFiles.apk; run scripts/build-files-app.sh --stage"
+if [[ ! -f "$STAGE/system/priv-app/DroidLayerFiles/DroidLayerFiles.apk" ]]; then
+    die "staged bundle is missing system/priv-app/DroidLayerFiles/DroidLayerFiles.apk; run scripts/build-files-app.sh --stage"
 fi
-python3 - "$STAGE/system/priv-app/DroidlinuxFiles/DroidlinuxFiles.apk" <<'PY'
+python3 - "$STAGE/system/priv-app/DroidLayerFiles/DroidLayerFiles.apk" <<'PY'
 import sys, zipfile
 path = sys.argv[1]
 try:
@@ -319,24 +319,13 @@ try:
         names = set(apk.namelist())
         bad = apk.testzip()
 except Exception as exc:
-    raise SystemExit(f"install: ERROR: invalid DroidlinuxFiles.apk: {exc}")
+    raise SystemExit(f"install: ERROR: invalid DroidLayerFiles.apk: {exc}")
 if bad is not None:
-    raise SystemExit(f"install: ERROR: corrupt entry in DroidlinuxFiles.apk: {bad}")
+    raise SystemExit(f"install: ERROR: corrupt entry in DroidLayerFiles.apk: {bad}")
 for required in ("AndroidManifest.xml", "classes.dex"):
     if required not in names:
-        raise SystemExit(f"install: ERROR: DroidlinuxFiles.apk is missing {required}")
+        raise SystemExit(f"install: ERROR: DroidLayerFiles.apk is missing {required}")
 PY
-
-# The guest preload libraries were historically built as libandlink_*.
-# The runtime config now loads the canonical libdroidlinux_* names, so
-# materialize those names when only the legacy build artifacts are present.
-for preload in apex_mounts keystore_sid selinux; do
-    legacy="$STAGE/system/lib64/libandlink_${preload}_preload.so"
-    canonical="$STAGE/system/lib64/libdroidlinux_${preload}_preload.so"
-    if [[ ! -e "$canonical" && -f "$legacy" ]]; then
-        cp -a -- "$legacy" "$canonical"
-    fi
-done
 
 # Present the guest as an x86_64 Googlebook laptop instead of the AOSP x86_64
 # emulator image. This rewrites only the staged copy and is idempotent.
@@ -448,7 +437,7 @@ if [[ "$INSTALL_GAPPS" == 1 ]]; then
     ARCHIVE_SIZE="$(stat -Lc '%s' "$ARCHIVE")"
     (( ARCHIVE_SIZE > 0 )) || die "GApps archive is empty"
 
-    WORK="$(mktemp -d "${TMPDIR:-/tmp}/andlink-gapps.XXXXXX")"
+    WORK="$(mktemp -d "${TMPDIR:-/tmp}/droidlayer-gapps.XXXXXX")"
 
     log "verifying LiteGapps archive"
 
@@ -715,7 +704,7 @@ EOF
     log "GApps merged into staged product/ and system_ext/"
 fi
 
-# The installer may be run with sudo to populate /opt/droidlinux while the
+# The installer may be run with sudo to populate /opt/droidlayer while the
 # daemon runs as the desktop user. mktemp creates the staging directory as
 # 0700, and the payload may contain non-world-readable entries, so normalize
 # read/traverse permissions before publication.
@@ -776,7 +765,7 @@ PY
 # Publish only after all preparation and validation have succeeded.
 # Keep the previous installation until the new one is ready.
 if [[ -e "$DESTINATION" ]]; then
-    BACKUP="$DEST_PARENT/.droidlinux-backup.$(date +%s).$$"
+    BACKUP="$DEST_PARENT/.droidlayer-backup.$(date +%s).$$"
     mv -- "$DESTINATION" "$BACKUP"
 fi
 

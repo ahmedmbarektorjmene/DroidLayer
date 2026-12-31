@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Measure droidlinux daemon/session startup, memory, and process inventory.
+"""Measure droidlayer daemon/session startup, memory, and process inventory.
 
 The tool is read-only for snapshot/status commands. The cold-start and
-shutdown commands manage the configured droidlinuxd process and are intended
+shutdown commands manage the configured droidlayerd process and are intended
 for isolated benchmark runs.
 """
 from __future__ import annotations
@@ -130,7 +130,7 @@ def classify(procs: list[Proc], daemon_pid: int) -> None:
         (
             p.pid
             for p in procs
-            if p.ppid == daemon_pid and "droidlinux-gpu-server" in p.cmdline
+            if p.ppid == daemon_pid and "droidlayer-gpu-server" in p.cmdline
         ),
         None,
     )
@@ -138,18 +138,18 @@ def classify(procs: list[Proc], daemon_pid: int) -> None:
         if p.pid == daemon_pid:
             p.group = "daemon"
         elif p.pid == gpu_listener or (
-            gpu_listener is None and "droidlinux-gpu-server" in p.cmdline
+            gpu_listener is None and "droidlayer-gpu-server" in p.cmdline
         ):
             p.group = "gpu-listener"
-        elif "droidlinux-gpu-server" in p.cmdline and p.ppid == gpu_listener:
+        elif "droidlayer-gpu-server" in p.cmdline and p.ppid == gpu_listener:
             p.group = "gpu-child"
-        elif "droidlinux-gpu-allocator" in p.cmdline:
+        elif "droidlayer-gpu-allocator" in p.cmdline:
             p.group = "gpu-allocator"
-        elif "droidlinux-sandbox" in p.cmdline:
+        elif "droidlayer-sandbox" in p.cmdline:
             p.group = "sandbox"
-        elif "droidlinux-presenter" in p.cmdline:
+        elif "droidlayer-presenter" in p.cmdline:
             p.group = "presenter"
-        elif "droidlinux-input" in p.cmdline or "droidlinux-input" in p.comm:
+        elif "droidlayer-input" in p.cmdline or "droidlayer-input" in p.comm:
             p.group = "input-bridge"
         elif p.ppid in zygote_pids:
             p.group = "zygote-child"
@@ -168,10 +168,10 @@ def resolve_paths(config_path: Path, cfg: dict) -> dict[str, Path]:
     paths = cfg.get("paths", {})
     data_home = Path(
         os.environ.get("XDG_DATA_HOME", str(Path.home() / ".local/share"))
-    ) / "droidlinux"
+    ) / "droidlayer"
     runtime = Path(
-        os.environ.get("XDG_RUNTIME_DIR", f"/tmp/droidlinux-{os.getuid()}")
-    ) / "droidlinux"
+        os.environ.get("XDG_RUNTIME_DIR", f"/tmp/droidlayer-{os.getuid()}")
+    ) / "droidlayer"
     def p(key: str, default: Path) -> Path:
         value = paths.get(key)
         if value is None:
@@ -179,7 +179,7 @@ def resolve_paths(config_path: Path, cfg: dict) -> dict[str, Path]:
         path = Path(value)
         return path if path.is_absolute() else config_path.parent / path
     return {
-        "bundle": p("bundle", Path("/opt/droidlinux")),
+        "bundle": p("bundle", Path("/opt/droidlayer")),
         "data": p("data_dir", data_home / "data"),
         "logs": p("logs_dir", data_home / "logs"),
         "state": p("state_dir", data_home / "state"),
@@ -200,7 +200,7 @@ def daemon_pid_from_state(paths: dict[str, Path]) -> int | None:
     if isinstance(pid, int) and Path(f"/proc/{pid}").exists():
         return pid
     try:
-        pid = int((paths["run"] / "andlinkd.pid").read_text().strip())
+        pid = int((paths["run"] / "droidlayerd.pid").read_text().strip())
         if Path(f"/proc/{pid}").exists():
             return pid
     except (OSError, ValueError):
@@ -318,7 +318,7 @@ def daemon_processes(pid: int) -> list[Proc]:
 
 
 def control_socket_ready(paths: dict[str, Path]) -> bool:
-    sock_path = paths["run"] / "andlinkd.sock"
+    sock_path = paths["run"] / "droidlayerd.sock"
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
             s.settimeout(0.2)
@@ -382,7 +382,7 @@ def shutdown_daemon(
                 for p in all_procs().values()
                 if p.pid != os.getpid()
                 and (
-                    p.comm.startswith("droidlinux")
+                    p.comm.startswith("droidlayer")
                     or (p.nspid and len(p.nspid) > 1)
                 )
             )
@@ -419,9 +419,9 @@ def cmd_shutdown(args: argparse.Namespace) -> int:
 def find_presenter_pids(package: str | None = None) -> list[int]:
     pids: list[int] = []
     for p in all_procs().values():
-        if "droidlinux-presenter" not in p.cmdline:
+        if "droidlayer-presenter" not in p.cmdline:
             continue
-        if package is not None and f"droidlinux-{package}" not in p.cmdline:
+        if package is not None and f"droidlayer-{package}" not in p.cmdline:
             continue
         pids.append(p.pid)
     return sorted(pids)
@@ -637,7 +637,7 @@ def cmd_idle_stop(args: argparse.Namespace) -> int:
         return 2
     procs = descendants(all_procs(), pid)
     presenter_pids = [
-        p.pid for p in procs if "droidlinux-presenter" in p.cmdline
+        p.pid for p in procs if "droidlayer-presenter" in p.cmdline
     ]
     if not presenter_pids:
         print("no presenter window is open", file=sys.stderr)
@@ -678,7 +678,7 @@ def cmd_idle_stop(args: argparse.Namespace) -> int:
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description=__doc__)
-    p.set_defaults(config=str(Path.home() / ".config/droidlinux/config.toml"))
+    p.set_defaults(config=str(Path.home() / ".config/droidlayer/config.toml"))
     sub = p.add_subparsers(dest="command", required=True)
 
     ps = sub.add_parser("snapshot", help="capture live process and memory snapshot")
@@ -686,18 +686,18 @@ def build_parser() -> argparse.ArgumentParser:
     ps.add_argument("--json")
     ps.set_defaults(func=cmd_snapshot)
 
-    pd = sub.add_parser("shutdown", help="gracefully stop droidlinuxd and verify cleanup")
+    pd = sub.add_parser("shutdown", help="gracefully stop droidlayerd and verify cleanup")
     pd.add_argument("--config", default=argparse.SUPPRESS)
-    pd.add_argument("--cli", default="target/debug/droidlinux")
+    pd.add_argument("--cli", default="target/debug/droidlayer")
     pd.add_argument("--timeout", type=float, default=20.0)
     pd.set_defaults(func=cmd_shutdown)
 
     pc = sub.add_parser(
-        "cold-start", help="start droidlinuxd and time session/launch milestones"
+        "cold-start", help="start droidlayerd and time session/launch milestones"
     )
     pc.add_argument("--config", default=argparse.SUPPRESS)
-    pc.add_argument("--daemon", default="target/debug/droidlinuxd")
-    pc.add_argument("--cli", default="target/debug/droidlinux")
+    pc.add_argument("--daemon", default="target/debug/droidlayerd")
+    pc.add_argument("--cli", default="target/debug/droidlayer")
     pc.add_argument(
         "--launch",
         metavar="PACKAGE",
@@ -711,7 +711,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     pl = sub.add_parser("launch", help="time an app launch and presenter appearance")
     pl.add_argument("--config", default=argparse.SUPPRESS)
-    pl.add_argument("--cli", default="target/debug/droidlinux")
+    pl.add_argument("--cli", default="target/debug/droidlayer")
     pl.add_argument("package")
     pl.add_argument("--json")
     pl.add_argument("--timeout", type=float, default=60.0)

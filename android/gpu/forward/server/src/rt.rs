@@ -6,11 +6,11 @@ use core::sync::atomic::Ordering;
 use std::collections::HashMap;
 use std::os::fd::{AsFd, IntoRawFd, OwnedFd};
 
-use droidlinux_gpu_protocol::generated::vk::{
+use droidlayer_gpu_protocol::generated::vk::{
     PFN_vkGetInstanceProcAddr, VkDeviceMemory, VkFence, VkResult, VkSemaphore,
 };
-use droidlinux_gpu_protocol::layout::{Control, Header, RING_OFFSET, RING_SIZE};
-use droidlinux_gpu_protocol::sys::{self, Drm, Shm};
+use droidlayer_gpu_protocol::layout::{Control, Header, RING_OFFSET, RING_SIZE};
+use droidlayer_gpu_protocol::sys::{self, Drm, Shm};
 
 use crate::generated::{Fns, TABLE};
 use crate::probe::Shareable;
@@ -277,7 +277,7 @@ pub unsafe fn next(record: *mut u8) -> *mut u8 {
 }
 
 pub fn fail(message: &str) -> ! {
-    eprintln!("droidlinux-gpu-server: {message}");
+    eprintln!("droidlayer-gpu-server: {message}");
     std::process::abort()
 }
 

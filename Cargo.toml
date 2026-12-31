@@ -1,10 +1,10 @@
 [workspace]
 resolver = "2"
 members = [
-    "crates/droidlinux-sandbox",
-    "crates/droidlinux-runtime",
-    "crates/droidlinuxd",
-    "crates/droidlinux-cli",
+    "crates/droidlayer-sandbox",
+    "crates/droidlayer-runtime",
+    "crates/droidlayerd",
+    "crates/droidlayer-cli",
 ]
 
 [workspace.package]
@@ -12,7 +12,7 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.99"
 license = "Apache-2.0"
-repository = "https://github.com/ahmedmbarektorjmene/droidlinux"
+repository = "https://github.com/ahmedmbarektorjmene/DroidLayer"
 
 [profile.release]
 strip = true

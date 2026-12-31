@@ -1,0 +1,279 @@
+# DroidLayer default runtime configuration.
+# @BUNDLE@ is replaced with the runtime bundle path by droidlayer init / installer.
+version = 1
+[paths]
+bundle = @BUNDLE@
+
+[daemon]
+shutdown_grace_ms = 3000
+# Start Android only when a request needs it and release it when idle.
+android_on_demand = true
+# Time without an app window before the Android session is stopped.
+idle_shutdown_ms = 10000
+
+[session]
+binderfs = true
+boot_properties = { "ro.init.mnt_ns.count" = "1", "service.sf.cache_dir_available" = "1", "ro.hardware.vulkan" = "droidlayer", "ro.hardware.egl" = "angle", "debug.sf.nobootanimation" = "1", "debug.renderengine.graphite" = "false", "debug.renderengine.backend" = "skiavkthreaded", "sys.use_memfd" = "true", "bpf.progs_loaded" = "1", "persist.zygote.app_data_isolation" = "false", "ro.gsid.image_running" = "1", "ro.frp.pst" = "/data/gsi_persistent_data" }
+
+[graphics]
+enabled = true
+# Empty paths are auto-discovered next to droidlayerd (droidlayer-gpu-server
+# and droidlayer-gpu-allocator). The render node is auto-detected from
+# /dev/dri/renderD* when unset.
+# gpu_daemon = "/usr/bin/droidlayer-gpu-server"
+# allocator_daemon = "/usr/bin/droidlayer-gpu-allocator"
+# render_node = "/dev/dri/renderD128"
+# Optional DRM format modifier for GPU-only buffers (empty = linear).
+# drm_modifier = "0x0300000000606010"
+gpu_socket_path = "/tmp/droidlayer-gpu.sock"
+allocator_socket_path = "/tmp/droidlayer-alloc.sock"
+
+[[tasks]]
+id = "logd"
+program = "/system/bin/logd"
+profile = "system"
+sockets = [
+  { name = "logd", type = "stream", mode = 0o666 },
+  { name = "logdr", type = "seqpacket", mode = 0o666 },
+  { name = "logdw", type = "dgram+passcred", mode = 0o222 },
+]
+property_permissions = ["logd.ready", "ro.logd.*", "persist.logd.*"]
+
+[[tasks]]
+id = "servicemanager"
+program = "/system/bin/servicemanager"
+profile = "system"
+property_permissions = ["servicemanager.ready", "ctl.interface_start", "ctl.interface_stop", "ctl.interface_restart"]
+
+[[tasks]]
+id = "hwservicemanager"
+program = "/system/system_ext/bin/hwservicemanager"
+profile = "system"
+property_permissions = ["hwservicemanager.disabled", "hwservicemanager.ready"]
+
+[[tasks]]
+id = "system_suspend"
+program = "/system/bin/hw/android.system.suspend-service"
+profile = "system"
+uid = 1000
+gid = 1000
+
+[[tasks]]
+id = "installd"
+program = "/system/bin/installd"
+profile = "system"
+property_permissions = ["installd.*"]
+env = { ASEC_MOUNTPOINT = "/mnt/asec" }
+
+[[tasks]]
+id = "lights"
+program = "/vendor/bin/hw/android.hardware.lights-service.example"
+profile = "system"
+
+[[tasks]]
+id = "usb_hal"
+program = "/vendor/bin/hw/android.hardware.usb-service.example"
+profile = "system"
+uid = 1000
+gid = 1000
+
+[[tasks]]
+id = "lmkd"
+program = "/system/bin/lmkd"
+profile = "system"
+sockets = [
+  { name = "lmkd", type = "seqpacket+passcred", mode = 0o660, uid = 1000, gid = 1000 },
+]
+property_permissions = ["sys.lmk.reportkills", "lmkd.reinit", "lmkd.*", "sys.lmk.*"]
+
+[[tasks]]
+id = "health"
+program = "/vendor/bin/hw/android.hardware.health-service.example"
+profile = "system"
+
+[[tasks]]
+id = "gatekeeper_hal"
+program = "/apex/com.android.hardware.gatekeeper/bin/hw/android.hardware.gatekeeper-service.nonsecure"
+profile = "system"
+uid = 1000
+gid = 1000
+
+[[tasks]]
+id = "gatekeeperd"
+program = "/system/bin/gatekeeperd"
+args = ["/data/misc"]
+profile = "system"
+uid = 1000
+gid = 1000
+
+[[tasks]]
+id = "keymint_hal"
+program = "/vendor/bin/hw/android.hardware.security.keymint-service"
+profile = "system"
+
+[[tasks]]
+id = "keystore2"
+program = "/system/bin/keystore2"
+args = ["/data/misc/keystore"]
+profile = "system"
+env = { LD_PRELOAD = "/system/lib64/libdroidlayer_keystore_sid_preload.so" }
+property_permissions = ["keystore.*"]
+
+[[tasks]]
+id = "audio_hal"
+program = "/vendor/bin/hw/android.hardware.audio.service"
+profile = "system"
+capabilities = ["BLOCK_SUSPEND", "SYS_NICE"]
+
+[[tasks]]
+id = "audioserver"
+program = "/system/bin/audioserver"
+profile = "system"
+capabilities = ["BLOCK_SUSPEND", "SYS_NICE", "WAKE_ALARM"]
+
+[[tasks]]
+id = "sensors"
+program = "/vendor/bin/hw/android.hardware.sensors-service.example"
+profile = "system"
+uid = 1000
+gid = 1000
+
+[[tasks]]
+id = "power"
+program = "/apex/com.android.hardware.power/bin/hw/android.hardware.power-service.example"
+profile = "system"
+
+[[tasks]]
+id = "power_stats"
+program = "/apex/com.android.hardware.power/bin/hw/android.hardware.power.stats-service.example"
+profile = "system"
+
+[[tasks]]
+id = "apexd"
+program = "/system/bin/apexd"
+profile = "system"
+env = { LD_PRELOAD = "/system/lib64/libdroidlayer_apex_mounts_preload.so" }
+property_permissions = ["apexd.*", "ro.apex.*", "sys.apex.*"]
+
+[[tasks]]
+id = "netd"
+program = "/system/bin/netd"
+profile = "system"
+capabilities = ["CHOWN", "DAC_OVERRIDE", "DAC_READ_SEARCH", "FOWNER", "IPC_LOCK", "KILL", "NET_ADMIN", "NET_BIND_SERVICE", "NET_RAW", "SETUID", "SETGID"]
+env = { DROIDLAYER_HOST_NETWORK = "1" }
+sockets = [
+  { name = "dnsproxyd", type = "stream", mode = 0o660, uid = 0, gid = 3003 },
+  { name = "mdns", type = "stream", mode = 0o660, uid = 0, gid = 1000 },
+  { name = "fwmarkd", type = "stream", mode = 0o660, uid = 0, gid = 3003 },
+]
+
+[[tasks]]
+id = "vold"
+program = "/system/bin/vold"
+args = ["--blkid_context=u:r:blkid:s0", "--blkid_untrusted_context=u:r:blkid_untrusted:s0", "--fsck_context=u:r:fsck:s0", "--fsck_untrusted_context=u:r:fsck_untrusted:s0"]
+profile = "system"
+property_permissions = ["selinux.restorecon_recursive"]
+env = { LD_PRELOAD = "/system/lib64/libdroidlayer_selinux_preload.so" }
+
+[[tasks]]
+id = "storaged"
+program = "/system/bin/storaged"
+profile = "system"
+capabilities = ["DAC_READ_SEARCH"]
+
+[[tasks]]
+id = "tombstoned"
+program = "/system/bin/tombstoned"
+profile = "system"
+sockets = [
+  { name = "tombstoned_crash", type = "seqpacket", mode = 0o666 },
+  { name = "tombstoned_intercept", type = "seqpacket", mode = 0o666 },
+  { name = "tombstoned_java_trace", type = "seqpacket", mode = 0o666 },
+]
+
+[[tasks]]
+id = "allocator"
+program = "/system/vendor/bin/hw/android.hardware.graphics.allocator-service.droidlayer"
+profile = "system"
+
+[[tasks]]
+id = "composer"
+program = "/system/vendor/bin/hw/android.hardware.graphics.composer3-service.droidlayer"
+profile = "system"
+env = { DROIDLAYER_GRAPHICS_TRACE = "1" }
+
+[[tasks]]
+id = "media_swcodec"
+program = "/apex/com.android.media.swcodec/bin/mediaswcodec"
+profile = "system"
+uid = 1046
+gid = 1046
+restart = "on_failure"
+
+[[tasks]]
+id = "surfaceflinger"
+program = "/system/bin/surfaceflinger"
+profile = "system"
+property_permissions = ["service.sf.*", "service.surfaceflinger.*", "service.bootanim.*"]
+
+[[tasks]]
+id = "zygote"
+program = "/system/bin/app_process64"
+args = ["-Xzygote", "/system/bin", "--zygote", "--socket-name=zygote"]
+stdio = "null"
+profile = "system"
+child_property_permissions = { "com.android.systemui" = ["debug.tracing.desktop_mode_visible_tasks"] }
+env = { BOOTCLASSPATH = "/apex/com.android.art/javalib/core-oj.jar:/apex/com.android.art/javalib/core-libart.jar:/apex/com.android.art/javalib/okhttp.jar:/apex/com.android.art/javalib/bouncycastle.jar:/apex/com.android.art/javalib/apache-xml.jar:/system/framework/framework.jar:/system/framework/framework-graphics.jar:/system/framework/framework-location.jar:/system/framework/ext.jar:/system/framework/telephony-common.jar:/system/framework/voip-common.jar:/system/framework/ims-common.jar:/system/framework/framework-ondeviceintelligence-platform.jar:/apex/com.android.i18n/javalib/core-icu4j.jar:/apex/com.android.adservices/javalib/framework-adservices.jar:/apex/com.android.adservices/javalib/framework-sdksandbox.jar:/apex/com.android.appsearch/javalib/framework-appsearch.jar:/apex/com.android.bt/javalib/framework-bluetooth.jar:/apex/com.android.configinfrastructure/javalib/framework-configinfrastructure.jar:/apex/com.android.conscrypt/javalib/conscrypt.jar:/apex/com.android.conscrypt/javalib/framework-conscrypt-nsc.jar:/apex/com.android.crashrecovery/javalib/framework-crashrecovery.jar:/apex/com.android.devicelock/javalib/framework-devicelock.jar:/apex/com.android.healthfitness/javalib/framework-healthfitness.jar:/apex/com.android.ipsec/javalib/android.net.ipsec.ike.jar:/apex/com.android.media/javalib/updatable-media.jar:/apex/com.android.mediaprovider/javalib/framework-mediaprovider.jar:/apex/com.android.mediaprovider/javalib/framework-pdf.jar:/apex/com.android.mediaprovider/javalib/framework-pdf-v.jar:/apex/com.android.mediaprovider/javalib/framework-photopicker.jar:/apex/com.android.nfcservices/javalib/framework-nfc.jar:/apex/com.android.npumanager/javalib/framework-npumanager.jar:/apex/com.android.ondevicepersonalization/javalib/framework-ondevicepersonalization.jar:/apex/com.android.os.statsd/javalib/framework-statsd.jar:/apex/com.android.permission/javalib/framework-permission.jar:/apex/com.android.permission/javalib/framework-permission-s.jar:/apex/com.android.profiling/javalib/framework-anomaly-detector.jar:/apex/com.android.profiling/javalib/framework-profiling.jar:/apex/com.android.scheduling/javalib/framework-scheduling.jar:/apex/com.android.sdkext/javalib/framework-sdkextensions.jar:/apex/com.android.telephonycore/javalib/framework-telecom.jar:/apex/com.android.telephonycore/javalib/framework-telephony.jar:/apex/com.android.tethering/javalib/framework-connectivity.jar:/apex/com.android.tethering/javalib/framework-connectivity-b.jar:/apex/com.android.tethering/javalib/framework-connectivity-t.jar:/apex/com.android.tethering/javalib/framework-tethering.jar:/apex/com.android.uprobestats/javalib/framework-uprobestats.jar:/apex/com.android.uwb/javalib/framework-ranging.jar:/apex/com.android.uwb/javalib/framework-uwb.jar:/apex/com.android.virt/javalib/framework-virtualization.jar:/apex/com.android.webapp/javalib/framework-webapp.jar:/apex/com.android.wifi/javalib/framework-wifi.jar", DEX2OATBOOTCLASSPATH = "/apex/com.android.art/javalib/core-oj.jar:/apex/com.android.art/javalib/core-libart.jar:/apex/com.android.art/javalib/okhttp.jar:/apex/com.android.art/javalib/bouncycastle.jar:/apex/com.android.art/javalib/apache-xml.jar:/system/framework/framework.jar:/system/framework/framework-graphics.jar:/system/framework/framework-location.jar:/system/framework/ext.jar:/system/framework/telephony-common.jar:/system/framework/voip-common.jar:/system/framework/ims-common.jar:/system/framework/framework-ondeviceintelligence-platform.jar:/apex/com.android.i18n/javalib/core-icu4j.jar", SYSTEMSERVERCLASSPATH = "/system/framework/com.android.location.provider.jar:/system/framework/services.jar:/apex/com.android.adservices/javalib/service-adservices.jar:/apex/com.android.adservices/javalib/service-sdksandbox.jar:/apex/com.android.appsearch/javalib/service-appsearch.jar:/apex/com.android.art/javalib/service-art.jar:/apex/com.android.configinfrastructure/javalib/service-configinfrastructure.jar:/apex/com.android.crashrecovery/javalib/service-crashrecovery.jar:/apex/com.android.healthfitness/javalib/service-healthfitness.jar:/apex/com.android.media/javalib/service-media-s.jar:/apex/com.android.npumanager/javalib/service-npumanager.jar:/apex/com.android.ondevicepersonalization/javalib/service-ondevicepersonalization.jar:/apex/com.android.permission/javalib/service-permission.jar:/apex/com.android.profiling/javalib/service-anomaly-detector.jar:/apex/com.android.rkpd/javalib/service-rkp.jar:/apex/com.android.telephonycore/javalib/service-telecom.jar:/apex/com.android.virt/javalib/service-virtualization.jar", STANDALONE_SYSTEMSERVER_JARS = "/apex/com.android.bt/javalib/service-bluetooth.jar:/apex/com.android.devicelock/javalib/service-devicelock.jar:/apex/com.android.os.statsd/javalib/service-statsd.jar:/apex/com.android.profiling/javalib/service-profiling.jar:/apex/com.android.scheduling/javalib/service-scheduling.jar:/apex/com.android.tethering/javalib/service-connectivity.jar:/apex/com.android.uprobestats/javalib/service-uprobestats-bridge.jar:/apex/com.android.uwb/javalib/service-uwb.jar:/apex/com.android.uwb/javalib/service-ranging.jar:/apex/com.android.wifi/javalib/service-wifi.jar" }
+sockets = [
+  { name = "zygote", type = "stream", mode = 0o660, uid = 0, gid = 1000 },
+  { name = "usap_pool_primary", type = "stream", mode = 0o660, uid = 0, gid = 1000 },
+]
+
+[[tasks]]
+id = "idmap2d"
+program = "/system/bin/idmap2d"
+profile = "system"
+uid = 1000
+gid = 1000
+
+[[tasks]]
+id = "aconfig_early"
+program = "/system/bin/aconfigd-system"
+args = ["early-platform-init"]
+profile = "system"
+uid = 1000
+gid = 1000
+
+[[tasks]]
+id = "aconfig_platform"
+program = "/system/bin/aconfigd-system"
+args = ["platform-init"]
+profile = "system"
+uid = 1000
+gid = 1000
+
+[[tasks]]
+id = "artd"
+program = "/apex/com.android.art/bin/artd"
+profile = "system"
+interfaces = ["aidl/artd"]
+capabilities = ["DAC_OVERRIDE", "DAC_READ_SEARCH", "FOWNER", "CHOWN"]
+env = { BOOTCLASSPATH = "/apex/com.android.art/javalib/core-oj.jar:/apex/com.android.art/javalib/core-libart.jar:/apex/com.android.art/javalib/okhttp.jar:/apex/com.android.art/javalib/bouncycastle.jar:/apex/com.android.art/javalib/apache-xml.jar:/system/framework/framework.jar:/system/framework/framework-graphics.jar:/system/framework/framework-location.jar:/system/framework/ext.jar:/system/framework/telephony-common.jar:/system/framework/voip-common.jar:/system/framework/ims-common.jar:/system/framework/framework-ondeviceintelligence-platform.jar:/apex/com.android.i18n/javalib/core-icu4j.jar:/apex/com.android.adservices/javalib/framework-adservices.jar:/apex/com.android.adservices/javalib/framework-sdksandbox.jar:/apex/com.android.appsearch/javalib/framework-appsearch.jar:/apex/com.android.bt/javalib/framework-bluetooth.jar:/apex/com.android.configinfrastructure/javalib/framework-configinfrastructure.jar:/apex/com.android.conscrypt/javalib/conscrypt.jar:/apex/com.android.conscrypt/javalib/framework-conscrypt-nsc.jar:/apex/com.android.crashrecovery/javalib/framework-crashrecovery.jar:/apex/com.android.devicelock/javalib/framework-devicelock.jar:/apex/com.android.healthfitness/javalib/framework-healthfitness.jar:/apex/com.android.ipsec/javalib/android.net.ipsec.ike.jar:/apex/com.android.media/javalib/updatable-media.jar:/apex/com.android.mediaprovider/javalib/framework-mediaprovider.jar:/apex/com.android.mediaprovider/javalib/framework-pdf.jar:/apex/com.android.mediaprovider/javalib/framework-pdf-v.jar:/apex/com.android.mediaprovider/javalib/framework-photopicker.jar:/apex/com.android.nfcservices/javalib/framework-nfc.jar:/apex/com.android.npumanager/javalib/framework-npumanager.jar:/apex/com.android.ondevicepersonalization/javalib/framework-ondevicepersonalization.jar:/apex/com.android.os.statsd/javalib/framework-statsd.jar:/apex/com.android.permission/javalib/framework-permission.jar:/apex/com.android.permission/javalib/framework-permission-s.jar:/apex/com.android.profiling/javalib/framework-anomaly-detector.jar:/apex/com.android.profiling/javalib/framework-profiling.jar:/apex/com.android.scheduling/javalib/framework-scheduling.jar:/apex/com.android.sdkext/javalib/framework-sdkextensions.jar:/apex/com.android.telephonycore/javalib/framework-telecom.jar:/apex/com.android.telephonycore/javalib/framework-telephony.jar:/apex/com.android.tethering/javalib/framework-connectivity.jar:/apex/com.android.tethering/javalib/framework-connectivity-b.jar:/apex/com.android.tethering/javalib/framework-connectivity-t.jar:/apex/com.android.tethering/javalib/framework-tethering.jar:/apex/com.android.uprobestats/javalib/framework-uprobestats.jar:/apex/com.android.uwb/javalib/framework-ranging.jar:/apex/com.android.uwb/javalib/framework-uwb.jar:/apex/com.android.virt/javalib/framework-virtualization.jar:/apex/com.android.webapp/javalib/framework-webapp.jar:/apex/com.android.wifi/javalib/framework-wifi.jar", DEX2OATBOOTCLASSPATH = "/apex/com.android.art/javalib/core-oj.jar:/apex/com.android.art/javalib/core-libart.jar:/apex/com.android.art/javalib/okhttp.jar:/apex/com.android.art/javalib/bouncycastle.jar:/apex/com.android.art/javalib/apache-xml.jar:/system/framework/framework.jar:/system/framework/framework-graphics.jar:/system/framework/framework-location.jar:/system/framework/ext.jar:/system/framework/telephony-common.jar:/system/framework/voip-common.jar:/system/framework/ims-common.jar:/system/framework/framework-ondeviceintelligence-platform.jar:/apex/com.android.i18n/javalib/core-icu4j.jar" }
+
+[[tasks]]
+id = "input_bridge"
+program = "/system/bin/droidlayer-input-bridge"
+profile = "system"
+uid = 1000
+gid = 1000
+
+[[tasks]]
+id = "system_server"
+program = "/system/bin/app_process64"
+args = ["-cp", "/system/framework/droidlayer-launcher.jar", "/system/bin", "--nice-name=system_server", "droidlayer.dev.SystemServerLauncher"]
+profile = "system"
+uid = 1000
+gid = 1000
+property_permissions = ["sys.system_server.*", "sys.boot_completed", "sys.retaildemo.enabled", "crashrecovery.*", "sys.sysctl.*", "persist.sys.*", "ctl.start", "ctl.stop", "ctl.restart", "debug.*", "service.bootanim.*", "dev.bootcomplete", "sys.user.*"]
+capabilities = ["IPC_LOCK", "KILL", "NET_ADMIN", "NET_BIND_SERVICE", "NET_BROADCAST", "NET_RAW", "SYS_NICE", "SYS_PTRACE", "SYS_TIME", "SYS_TTY_CONFIG", "WAKE_ALARM", "BLOCK_SUSPEND", "MAC_ADMIN"]
+env = { BOOTCLASSPATH = "/apex/com.android.art/javalib/core-oj.jar:/apex/com.android.art/javalib/core-libart.jar:/apex/com.android.art/javalib/okhttp.jar:/apex/com.android.art/javalib/bouncycastle.jar:/apex/com.android.art/javalib/apache-xml.jar:/system/framework/framework.jar:/system/framework/framework-graphics.jar:/system/framework/framework-location.jar:/system/framework/ext.jar:/system/framework/telephony-common.jar:/system/framework/voip-common.jar:/system/framework/ims-common.jar:/system/framework/framework-ondeviceintelligence-platform.jar:/apex/com.android.i18n/javalib/core-icu4j.jar:/apex/com.android.adservices/javalib/framework-adservices.jar:/apex/com.android.adservices/javalib/framework-sdksandbox.jar:/apex/com.android.appsearch/javalib/framework-appsearch.jar:/apex/com.android.bt/javalib/framework-bluetooth.jar:/apex/com.android.configinfrastructure/javalib/framework-configinfrastructure.jar:/apex/com.android.conscrypt/javalib/conscrypt.jar:/apex/com.android.conscrypt/javalib/framework-conscrypt-nsc.jar:/apex/com.android.crashrecovery/javalib/framework-crashrecovery.jar:/apex/com.android.devicelock/javalib/framework-devicelock.jar:/apex/com.android.healthfitness/javalib/framework-healthfitness.jar:/apex/com.android.ipsec/javalib/android.net.ipsec.ike.jar:/apex/com.android.media/javalib/updatable-media.jar:/apex/com.android.mediaprovider/javalib/framework-mediaprovider.jar:/apex/com.android.mediaprovider/javalib/framework-pdf.jar:/apex/com.android.mediaprovider/javalib/framework-pdf-v.jar:/apex/com.android.mediaprovider/javalib/framework-photopicker.jar:/apex/com.android.nfcservices/javalib/framework-nfc.jar:/apex/com.android.npumanager/javalib/framework-npumanager.jar:/apex/com.android.ondevicepersonalization/javalib/framework-ondevicepersonalization.jar:/apex/com.android.os.statsd/javalib/framework-statsd.jar:/apex/com.android.permission/javalib/framework-permission.jar:/apex/com.android.permission/javalib/framework-permission-s.jar:/apex/com.android.profiling/javalib/framework-anomaly-detector.jar:/apex/com.android.profiling/javalib/framework-profiling.jar:/apex/com.android.scheduling/javalib/framework-scheduling.jar:/apex/com.android.sdkext/javalib/framework-sdkextensions.jar:/apex/com.android.telephonycore/javalib/framework-telecom.jar:/apex/com.android.telephonycore/javalib/framework-telephony.jar:/apex/com.android.tethering/javalib/framework-connectivity.jar:/apex/com.android.tethering/javalib/framework-connectivity-b.jar:/apex/com.android.tethering/javalib/framework-connectivity-t.jar:/apex/com.android.tethering/javalib/framework-tethering.jar:/apex/com.android.uprobestats/javalib/framework-uprobestats.jar:/apex/com.android.uwb/javalib/framework-ranging.jar:/apex/com.android.uwb/javalib/framework-uwb.jar:/apex/com.android.virt/javalib/framework-virtualization.jar:/apex/com.android.webapp/javalib/framework-webapp.jar:/apex/com.android.wifi/javalib/framework-wifi.jar", DEX2OATBOOTCLASSPATH = "/apex/com.android.art/javalib/core-oj.jar:/apex/com.android.art/javalib/core-libart.jar:/apex/com.android.art/javalib/okhttp.jar:/apex/com.android.art/javalib/bouncycastle.jar:/apex/com.android.art/javalib/apache-xml.jar:/system/framework/framework.jar:/system/framework/framework-graphics.jar:/system/framework/framework-location.jar:/system/framework/ext.jar:/system/framework/telephony-common.jar:/system/framework/voip-common.jar:/system/framework/ims-common.jar:/system/framework/framework-ondeviceintelligence-platform.jar:/apex/com.android.i18n/javalib/core-icu4j.jar", SYSTEMSERVERCLASSPATH = "/system/framework/com.android.location.provider.jar:/system/framework/services.jar:/apex/com.android.adservices/javalib/service-adservices.jar:/apex/com.android.adservices/javalib/service-sdksandbox.jar:/apex/com.android.appsearch/javalib/service-appsearch.jar:/apex/com.android.art/javalib/service-art.jar:/apex/com.android.configinfrastructure/javalib/service-configinfrastructure.jar:/apex/com.android.crashrecovery/javalib/service-crashrecovery.jar:/apex/com.android.healthfitness/javalib/service-healthfitness.jar:/apex/com.android.media/javalib/service-media-s.jar:/apex/com.android.npumanager/javalib/service-npumanager.jar:/apex/com.android.ondevicepersonalization/javalib/service-ondevicepersonalization.jar:/apex/com.android.permission/javalib/service-permission.jar:/apex/com.android.profiling/javalib/service-anomaly-detector.jar:/apex/com.android.rkpd/javalib/service-rkp.jar:/apex/com.android.telephonycore/javalib/service-telecom.jar:/apex/com.android.virt/javalib/service-virtualization.jar", STANDALONE_SYSTEMSERVER_JARS = "/apex/com.android.bt/javalib/service-bluetooth.jar:/apex/com.android.devicelock/javalib/service-devicelock.jar:/apex/com.android.os.statsd/javalib/service-statsd.jar:/apex/com.android.profiling/javalib/service-profiling.jar:/apex/com.android.scheduling/javalib/service-scheduling.jar:/apex/com.android.tethering/javalib/service-connectivity.jar:/apex/com.android.uprobestats/javalib/service-uprobestats-bridge.jar:/apex/com.android.uwb/javalib/service-uwb.jar:/apex/com.android.uwb/javalib/service-ranging.jar:/apex/com.android.wifi/javalib/service-wifi.jar" }

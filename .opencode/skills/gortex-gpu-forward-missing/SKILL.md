@@ -35,7 +35,7 @@ Use this skill when working on files in:
 - **gpu/forward · put** (34 cross-edges)
 - **vulkan/src +3 dirs** (22 cross-edges)
 - **gpu/forward · load_instance** (2 cross-edges)
-- **droidlinux-runtime/src +5 dirs** (1 cross-edges)
+- **droidlayer-runtime/src +5 dirs** (1 cross-edges)
 
 ## How to Explore
 

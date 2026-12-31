@@ -6,8 +6,8 @@ use core::ffi::{CStr, c_char, c_void};
 use std::io::{Read, Write};
 use std::os::fd::FromRawFd;
 
-use droidlinux_gpu_protocol::generated::vk::*;
-use droidlinux_gpu_protocol::sys::Shm;
+use droidlayer_gpu_protocol::generated::vk::*;
+use droidlayer_gpu_protocol::sys::Shm;
 
 use crate::rt;
 
@@ -108,7 +108,7 @@ unsafe fn probe(gpu: &str, imported: Option<&[(u32, u64)]>) -> (String, Shareabl
         let application = VkApplicationInfo {
             sType: VK_STRUCTURE_TYPE_APPLICATION_INFO,
             pNext: core::ptr::null(),
-            pApplicationName: c"droidlinux-gpu-probe".as_ptr(),
+            pApplicationName: c"droidlayer-gpu-probe".as_ptr(),
             applicationVersion: 0,
             pEngineName: core::ptr::null(),
             engineVersion: 0,

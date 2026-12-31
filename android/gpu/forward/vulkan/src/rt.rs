@@ -11,14 +11,14 @@ use std::cell::Cell;
 use std::os::fd::{AsFd, AsRawFd, OwnedFd};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
-use droidlinux_gpu_protocol::PROTOCOL;
-use droidlinux_gpu_protocol::layout::{
+use droidlayer_gpu_protocol::PROTOCOL;
+use droidlayer_gpu_protocol::layout::{
     self, CHUNK_COUNT, CHUNK_OFFSET, CHUNK_SIZE, Control, Header, Hello, MAGIC, RING_OFFSET,
     RING_SIZE, STOP_SIZE, Welcome, passed,
 };
-use droidlinux_gpu_protocol::sys::{self, Drm, Shm};
+use droidlayer_gpu_protocol::sys::{self, Drm, Shm};
 
-pub use droidlinux_gpu_protocol::layout::align;
+pub use droidlayer_gpu_protocol::layout::align;
 
 /// Which `vkGet*ProcAddr` may return a command.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -71,10 +71,10 @@ pub fn report(message: &str) {
         }
         let text = std::ffi::CString::new(message.replace('\0', " ")).unwrap_or_default();
         // SAFETY: both strings are NUL-terminated and outlive the call.
-        unsafe { __android_log_write(6, c"droidlinux-vulkan".as_ptr(), text.as_ptr()) };
+        unsafe { __android_log_write(6, c"droidlayer-vulkan".as_ptr(), text.as_ptr()) };
     }
     #[cfg(not(target_os = "android"))]
-    eprintln!("droidlinux-vulkan: {message}");
+    eprintln!("droidlayer-vulkan: {message}");
 }
 
 /// A pNext structure the forwarding does not know yet. Dropped from the
@@ -87,7 +87,7 @@ pub fn skipped(s_type: i32) {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if !seen.contains(&s_type) {
             seen.push(s_type);
-            eprintln!("droidlinux-vulkan: dropped unknown pNext structure {s_type}");
+            eprintln!("droidlayer-vulkan: dropped unknown pNext structure {s_type}");
         }
     }
 }
@@ -109,16 +109,16 @@ static CONNECTION: OnceLock<Connection> = OnceLock::new();
 /// Android finds the host's socket in the cell; desktop clients in the
 /// user's runtime directory.
 fn socket_path() -> String {
-    if let Ok(path) = std::env::var("DROIDLINUX_GPU_SOCKET") {
+    if let Ok(path) = std::env::var("DROIDLAYER_GPU_SOCKET") {
         if !path.is_empty() {
             return path;
         }
     }
     if cfg!(target_os = "android") {
-        return "/tmp/droidlinux-gpu.sock".into();
+        return "/tmp/droidlayer-gpu.sock".into();
     }
     let runtime = std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| "/tmp".into());
-    format!("{runtime}/droidlinux-gpu.sock")
+    format!("{runtime}/droidlayer-gpu.sock")
 }
 
 fn connect() -> Result<Connection, String> {
@@ -154,7 +154,7 @@ fn connect() -> Result<Connection, String> {
         .map_err(|error| error.to_string())?;
     // Syncobjs are not tied to a GPU: any render node carries the timelines.
     // The cell has exactly one, whichever GPU it belongs to.
-    let node = if let Ok(path) = std::env::var("DROIDLINUX_GPU_RENDER_NODE") {
+    let node = if let Ok(path) = std::env::var("DROIDLAYER_GPU_RENDER_NODE") {
         path.into_bytes()
     } else if cfg!(target_os = "android") {
         b"/dev/dri/renderD128".to_vec()

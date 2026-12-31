@@ -1,11 +1,11 @@
-// Shared layout contract between the host-backed droidlinux graphics allocator
+// Shared layout contract between the host-backed droidlayer graphics allocator
 // and mapper.
 //
-// Buffers are produced by the host droidlinux dma-buf allocator
-// (droidlinux-gpu-allocator) and exported as dma-buf file descriptors. The
+// Buffers are produced by the host droidlayer dma-buf allocator
+// (droidlayer-gpu-allocator) and exported as dma-buf file descriptors. The
 // guest side wraps each dma-buf in a gfxstream cb_handle_t-compatible
 // native_handle_t so that SurfaceFlinger, the mapper HAL, and the guest
-// vulkan.droidlinux ICD can import the host color buffer.
+// vulkan.droidlayer ICD can import the host color buffer.
 // A second file descriptor carries the shared metadata page used by the
 // AIMapperV5 metadata contract and the cross-process import refcount.
 #pragma once
@@ -22,10 +22,10 @@
 #include <cstring>
 #include <string>
 
-namespace droidlinux::graphics {
+namespace droidlayer::graphics {
 
-constexpr const char* kDefaultAllocatorSocketPath = "/tmp/droidlinux-alloc.sock";
-constexpr const char* kAllocatorSocketEnv = "ANDLINK_GFX_ALLOC_SOCKET";
+constexpr const char* kDefaultAllocatorSocketPath = "/tmp/droidlayer-alloc.sock";
+constexpr const char* kAllocatorSocketEnv = "DROIDLAYER_GFX_ALLOC_SOCKET";
 
 // gfxstream cb_handle_t contract (sysmem/gralloc_cb gralloc_cb_bp.h).
 constexpr uint32_t kCbHandleMagic = 0xABFABF05;
@@ -354,4 +354,4 @@ inline void fillCbHandleInts(int32_t* ints, uint32_t hostHandle, uint64_t usage,
     std::memcpy(ints, data + kCbNumFds * sizeof(int32_t), kCbNumInts * sizeof(int32_t));
 }
 
-}  // namespace droidlinux::graphics
+}  // namespace droidlayer::graphics

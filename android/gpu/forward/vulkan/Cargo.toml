@@ -1,6 +1,6 @@
 [package]
-name = "droidlinux-vulkan"
-description = "Vulkan driver that forwards to the host GPU through droidlinux-gpu-server"
+name = "droidlayer-vulkan"
+description = "Vulkan driver that forwards to the host GPU through droidlayer-gpu-server"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,11 +8,11 @@ license.workspace = true
 repository.workspace = true
 
 [lib]
-name = "droidlinux_vulkan"
+name = "droidlayer_vulkan"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-droidlinux-gpu-protocol = { path = "../protocol" }
+droidlayer-gpu-protocol = { path = "../protocol" }
 libc.workspace = true
 
 [lints.rust]

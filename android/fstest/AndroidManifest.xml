@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="com.droidlinux.fstest"
+    package="com.droidlayer.fstest"
     android:versionCode="999"
     android:versionName="999-test">
     <uses-sdk android:minSdkVersion="35" android:targetSdkVersion="37" />
@@ -9,7 +9,7 @@
         android:allowBackup="false"
         android:theme="@android:style/Theme.Translucent.NoTitleBar">
         <activity
-            android:name="com.droidlinux.files.PickerActivity"
+            android:name="com.droidlayer.files.PickerActivity"
             android:exported="true"
             android:excludeFromRecents="true"
             android:launchMode="singleTop"
@@ -39,7 +39,7 @@
             </intent-filter>
         </activity>
         <activity
-            android:name="com.droidlinux.files.FsTestActivity"
+            android:name="com.droidlayer.files.FsTestActivity"
             android:exported="true"
             android:excludeFromRecents="true"
             android:theme="@android:style/Theme.Translucent.NoTitleBar">
@@ -49,8 +49,8 @@
             </intent-filter>
         </activity>
         <provider
-            android:name="com.droidlinux.files.FilesProvider"
-            android:authorities="com.droidlinux.fstest.documents"
+            android:name="com.droidlayer.files.FilesProvider"
+            android:authorities="com.droidlayer.fstest.documents"
             android:exported="true"
             android:grantUriPermissions="true" />
     </application>

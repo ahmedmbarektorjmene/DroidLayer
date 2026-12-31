@@ -3,7 +3,7 @@
 // with eglCreateImageKHR(EGL_NATIVE_BUFFER_ANDROID), sampled through
 // samplerExternalOES into an RGBA target and read back. Each format runs in
 // its own child so an abort reports instead of ending the run. Opens no
-// window; tools/droidlinux-update/tests/gpu_yuv_sample.rs builds and runs it.
+// window; tools/droidlayer-update/tests/gpu_yuv_sample.rs builds and runs it.
 #include <dlfcn.h>
 #include <stdint.h>
 #include <stdio.h>

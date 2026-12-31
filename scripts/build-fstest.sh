@@ -7,7 +7,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 W="${PHASE2_WORK:-$ROOT/.phase2-work}"
-OUT="${DROIDLINUX_FSTEST_BUILD_DIR:-$W/build-fstest}"
+OUT="${DROIDLAYER_FSTEST_BUILD_DIR:-$W/build-fstest}"
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --output) [ -n "${2:-}" ] || { echo "build-fstest: --output needs value" >&2; exit 2; }; OUT="$2"; shift 2 ;;
@@ -38,10 +38,10 @@ fi
 [ -n "$ANDROID_JAR" ] && [ -f "$ANDROID_JAR" ] || { echo "build-fstest: android.jar not found" >&2; exit 1; }
 command -v javac >/dev/null 2>&1 || { echo "build-fstest: javac not found" >&2; exit 1; }
 command -v jar >/dev/null 2>&1 || { echo "build-fstest: jar not found" >&2; exit 1; }
-KEYSTORE="$ROOT/android/files/droidlinux-files.p12"
+KEYSTORE="$ROOT/android/files/droidlayer-files.p12"
 [ -f "$KEYSTORE" ] || { echo "build-fstest: missing $KEYSTORE" >&2; exit 1; }
 
-WORK="$(mktemp -d "${TMPDIR:-/tmp}/droidlinux-fs-test.XXXXXX")"
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/droidlayer-fs-test.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
 mkdir -p "$WORK"/{classes,gen,dex,out}
 
@@ -75,11 +75,11 @@ with zipfile.ZipFile(base, "r") as zin, zipfile.ZipFile(out, "w") as zout:
 PY
 
 "$ZIPALIGN" -f 4 "$WORK/unsigned.apk" "$WORK/aligned.apk" >/dev/null
-"$APKSIGNER" sign --ks "$KEYSTORE" --ks-key-alias droidlinux-files \
-  --ks-pass pass:droidlinux --key-pass pass:droidlinux \
+"$APKSIGNER" sign --ks "$KEYSTORE" --ks-key-alias droidlayer-files \
+  --ks-pass pass:droidlayer --key-pass pass:droidlayer \
   --out "$WORK/signed.apk" "$WORK/aligned.apk"
 "$APKSIGNER" verify --verbose "$WORK/signed.apk" >/dev/null
 
 mkdir -p "$OUT"
-cp -f "$WORK/signed.apk" "$OUT/DroidlinuxFsTest.apk"
-echo "build-fstest: wrote $OUT/DroidlinuxFsTest.apk"
+cp -f "$WORK/signed.apk" "$OUT/DroidLayerFsTest.apk"
+echo "build-fstest: wrote $OUT/DroidLayerFsTest.apk"

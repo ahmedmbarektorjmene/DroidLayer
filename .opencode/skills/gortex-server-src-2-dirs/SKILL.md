@@ -17,7 +17,7 @@ Use this skill when working on files in:
 - `android/gpu/forward/server/src/shadow.rs`
 - `android/gpu/forward/vulkan/src/generated.rs`
 - `android/gpu/forward/vulkan/src/manual.rs`
-- `crates/droidlinux-sandbox/src/property.rs`
+- `crates/droidlayer-sandbox/src/property.rs`
 
 ## Key Files
 
@@ -30,7 +30,7 @@ Use this skill when working on files in:
 | `android/gpu/forward/server/src/shadow.rs` | h_vkCmdPipelineBarrier, h_vkBindImageMemory2, s, record, s, ... |
 | `android/gpu/forward/vulkan/src/generated.rs` | physicalDevice, pFeatures, pCreateInfo, vkGetImageDrmFormatModifierPropertiesEXT, vkGetPhysicalDeviceFeatures2, ... |
 | `android/gpu/forward/vulkan/src/manual.rs` | submitCount, vkQueueSubmit, queue, fence, pSubmits |
-| `crates/droidlinux-sandbox/src/property.rs` | name, serial_area, value, add |
+| `crates/droidlayer-sandbox/src/property.rs` | name, serial_area, value, add |
 
 ## Entry Points
 
@@ -46,12 +46,12 @@ Use this skill when working on files in:
 - **gpu/forward · put** (12 cross-edges)
 - **gpu/forward · VkImageCreateInfo** (11 cross-edges)
 - **gpu/forward · image_to_image** (6 cross-edges)
-- **droidlinux-runtime/src +5 dirs** (4 cross-edges)
+- **droidlayer-runtime/src +5 dirs** (4 cross-edges)
 - **protocol/src · ioctl** (4 cross-edges)
 - **gpu/forward · Fns** (4 cross-edges)
 - **server/src +1 dirs** (2 cross-edges)
-- **droidlinux-sandbox/src · PropArea** (2 cross-edges)
-- **droidlinux-sandbox/src +2 dirs · close** (2 cross-edges)
+- **droidlayer-sandbox/src · PropArea** (2 cross-edges)
+- **droidlayer-sandbox/src +2 dirs · close** (2 cross-edges)
 - **server/src · select_partition** (1 cross-edges)
 - **server/src · luts** (1 cross-edges)
 

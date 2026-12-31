@@ -59,7 +59,7 @@ using ::aidl::android::hardware::graphics::common::PlaneLayout;
 using ::aidl::android::hardware::graphics::common::PlaneLayoutComponent;
 using ::aidl::android::hardware::graphics::common::PlaneLayoutComponentType;
 using ::aidl::android::hardware::graphics::common::StandardMetadataType;
-using namespace droidlinux::graphics;
+using namespace droidlayer::graphics;
 using namespace android::hardware::graphics::mapper;
 
 constexpr const char* kStandardMetadataName =
@@ -186,7 +186,7 @@ uint32_t bytesPerHostAhbFormat(uint32_t ahbFormat) {
 }
 
 uint64_t configuredDrmModifier() {
-    const char* env = std::getenv("ANDLINK_GFX_DRM_MODIFIER");
+    const char* env = std::getenv("DROIDLAYER_GFX_DRM_MODIFIER");
     if (!env || env[0] == '\0') return 0;
     char* end = nullptr;
     errno = 0;
@@ -380,7 +380,7 @@ public:
                                   uint64_t reservedOffset, uint64_t reservedSizeValue,
                                   uint64_t bufferId, uint32_t strideElements,
                                   uint64_t planeSize) -> int {
-            int metaFd = memfd_create("droidlinux-gfx-meta", MFD_CLOEXEC);
+            int metaFd = memfd_create("droidlayer-gfx-meta", MFD_CLOEXEC);
             if (metaFd < 0) return -1;
             if (ftruncate(metaFd, static_cast<off_t>(kMetadataPageSize)) != 0) {
                 close(metaFd);
@@ -522,7 +522,7 @@ public:
                 modifier = response.modifier;
                 drmModifierBacked = response.drmModifierBacked != 0;
             } else {
-                bufferFd = memfd_create("droidlinux-gfx-buf", MFD_CLOEXEC);
+                bufferFd = memfd_create("droidlayer-gfx-buf", MFD_CLOEXEC);
                 if (bufferFd < 0) return serviceError(AllocationError::NO_RESOURCES);
                 if (ftruncate(bufferFd, static_cast<off_t>(fallbackDataSize)) != 0) {
                     close(bufferFd);
@@ -582,7 +582,7 @@ public:
 
     ::ndk::ScopedAStatus getIMapperLibrarySuffix(std::string* _aidl_return) override {
         if (!_aidl_return) return badDescriptor();
-        *_aidl_return = "droidlinux";
+        *_aidl_return = "droidlayer";
         return ndk::ScopedAStatus::ok();
     }
 
@@ -654,7 +654,7 @@ int main() {
         fprintf(stderr, "allocator: failed to register %s: status=%d\n", name.c_str(), status);
         return 1;
     }
-    fprintf(stderr, "allocator: registered %s (memfd-backed) mapper suffix=droidlinux\n",
+    fprintf(stderr, "allocator: registered %s (memfd-backed) mapper suffix=droidlayer\n",
             name.c_str());
     ABinderProcess_joinThreadPool();
     return 0;

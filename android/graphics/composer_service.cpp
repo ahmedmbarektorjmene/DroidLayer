@@ -95,7 +95,7 @@
 namespace {
 
 static bool traceEnabled() {
-    static const bool enabled = std::getenv("ANDLINK_GRAPHICS_TRACE") != nullptr;
+    static const bool enabled = std::getenv("DROIDLAYER_GRAPHICS_TRACE") != nullptr;
     return enabled;
 }
 
@@ -108,8 +108,8 @@ static bool traceEnabled() {
         }                                                 \
     } while (0)
 
-using droidlinux::graphics::DisplayFrameMessage;
-using droidlinux::graphics::SharedMetadataPage;
+using droidlayer::graphics::DisplayFrameMessage;
+using droidlayer::graphics::SharedMetadataPage;
 namespace composer3 = aidl::android::hardware::graphics::composer3;
 namespace common = aidl::android::hardware::graphics::common;
 
@@ -175,12 +175,12 @@ constexpr int64_t kMaxLayersPerDisplay = 4096;
 constexpr int32_t kMaxDimension = 16384;
 
 std::string displayFramePath() {
-    const char* env = getenv("ANDLINK_DISPLAY_FRAME");
-    return (env && *env) ? std::string(env) : std::string("/data/.droidlinux-display/frame.bin");
+    const char* env = getenv("DROIDLAYER_DISPLAY_FRAME");
+    return (env && *env) ? std::string(env) : std::string("/data/.droidlayer-display/frame.bin");
 }
 
 std::string displayControlPath() {
-    const char* env = getenv("ANDLINK_DISPLAY_CONTROL");
+    const char* env = getenv("DROIDLAYER_DISPLAY_CONTROL");
     if (env && *env) return std::string(env);
     const std::string frame = displayFramePath();
     const size_t slash = frame.find_last_of('/');
@@ -189,7 +189,7 @@ std::string displayControlPath() {
 }
 
 std::string displaySocketPath() {
-    const char* env = getenv("ANDLINK_DISPLAY_SOCKET");
+    const char* env = getenv("DROIDLAYER_DISPLAY_SOCKET");
     if (env && *env) return std::string(env);
     const std::string frame = displayFramePath();
     const size_t slash = frame.find_last_of('/');
@@ -290,7 +290,7 @@ struct CbInfo {
 
 bool parseCbHandleAidl(const ::aidl::android::hardware::common::NativeHandle& handle,
                        CbInfo* out) {
-    using namespace droidlinux::graphics;
+    using namespace droidlayer::graphics;
     if (!out) return false;
     if (handle.fds.size() < static_cast<size_t>(kCbNumFds) ||
         handle.ints.size() < static_cast<size_t>(kCbNumInts)) {
@@ -311,7 +311,7 @@ bool parseCbHandleAidl(const ::aidl::android::hardware::common::NativeHandle& ha
 }
 
 bool readMetadataHeader(int fd, SharedMetadataPage* out) {
-    using namespace droidlinux::graphics;
+    using namespace droidlayer::graphics;
     if (fd < 0 || !out) return false;
     void* mapped = mmap(nullptr, kMetadataPageSize, PROT_READ, MAP_SHARED, fd, 0);
     if (mapped == MAP_FAILED) return false;
@@ -323,7 +323,7 @@ bool readMetadataHeader(int fd, SharedMetadataPage* out) {
 
 static LayerBufferInfo inspectBufferHandle(
         const ::aidl::android::hardware::common::NativeHandle& handle) {
-    using namespace droidlinux::graphics;
+    using namespace droidlayer::graphics;
     LayerBufferInfo info;
     CbInfo cb;
     if (!parseCbHandleAidl(handle, &cb)) return info;
@@ -381,7 +381,7 @@ struct BufferSnapshot {
         return *this;
     }
     bool valid() const {
-        using namespace droidlinux::graphics;
+        using namespace droidlayer::graphics;
         return fd >= 0 && metaFd >= 0 && meta.magic == kMetadataPageMagic &&
                meta.version == kMetadataPageVersion && meta.width > 0 && meta.height > 0 &&
                meta.stride > 0 && cb.bufferSize > 0;
@@ -454,7 +454,7 @@ public:
         }
         acceptClientsLocked();
 
-        using namespace droidlinux::graphics;
+        using namespace droidlayer::graphics;
         const uint32_t width = meta.width;
         const uint32_t height = meta.height;
         const uint32_t stride = meta.stride;
@@ -483,7 +483,7 @@ public:
         msg.size = meta.allocationSize;
         const uint64_t seq = msg.seq;
 
-        if (const char* trigger = std::getenv("ANDLINK_DUMP_TRIGGER")) {
+        if (const char* trigger = std::getenv("DROIDLAYER_DUMP_TRIGGER")) {
             std::string triggerPath(trigger);
             std::string donePath = triggerPath + ".done";
             if (::access(triggerPath.c_str(), F_OK) == 0) {
@@ -610,12 +610,12 @@ public:
         for (auto it = mClients.begin(); it != mClients.end();) {
             bool closed = false;
             for (;;) {
-                droidlinux::graphics::DisplayAckMessage ack{};
+                droidlayer::graphics::DisplayAckMessage ack{};
                 ssize_t n = ::recv(*it, &ack, sizeof(ack), MSG_DONTWAIT);
                 if (n > 0) {
                     if (n == static_cast<ssize_t>(sizeof(ack)) &&
-                        ack.magic == droidlinux::graphics::kDisplayAckMagic &&
-                        ack.version == droidlinux::graphics::kDisplayAckVersion) {
+                        ack.magic == droidlayer::graphics::kDisplayAckMagic &&
+                        ack.version == droidlayer::graphics::kDisplayAckVersion) {
                         signalPendingLocked(ack.seq);
                     }
                     continue;
@@ -747,7 +747,7 @@ private:
         int fds[2];
         size_t fdCount = 0;
         fds[fdCount++] = srcFd;
-        if ((msg.flags & droidlinux::graphics::kDisplayFrameFlagHasFence) != 0 && fenceFd >= 0) {
+        if ((msg.flags & droidlayer::graphics::kDisplayFrameFlagHasFence) != 0 && fenceFd >= 0) {
             fds[fdCount++] = fenceFd;
         }
         mh.msg_control = control;
@@ -1204,8 +1204,8 @@ public:
         std::lock_guard<std::mutex> lock(mMutex);
         DisplayState* display = findDisplayLocked(in_display);
         if (!display) return serviceError(IComposerClient::EX_BAD_DISPLAY);
-        *_aidl_return = display->primary ? "droidlinux-primary-display"
-                                         : "droidlinux-virtual-display-" +
+        *_aidl_return = display->primary ? "droidlayer-primary-display"
+                                         : "droidlayer-virtual-display-" +
                                                    std::to_string(display->id);
         return ::ndk::ScopedAStatus::ok();
     }

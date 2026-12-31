@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Build the Droidlinux native file-picker bridge APK.
+# Build the DroidLayer native file-picker bridge APK.
 # The APK contains only the invisible XDG portal bridge activity and the
 # host-backed ContentProvider; DocumentsUI/Files are not included.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 W="${PHASE2_WORK:-$ROOT/.phase2-work}"
-OUT="${DROIDLINUX_FILES_BUILD_DIR:-$W/build-files}"
+OUT="${DROIDLAYER_FILES_BUILD_DIR:-$W/build-files}"
 OVERLAY="${PHASE2_OVERLAY_BUNDLE:-$W/overlay-bundle}"
 STAGE=0
 while [ "$#" -gt 0 ]; do
@@ -40,10 +40,10 @@ fi
 [ -n "$ANDROID_JAR" ] && [ -f "$ANDROID_JAR" ] || { echo "build-files-app: android.jar not found" >&2; exit 1; }
 command -v javac >/dev/null 2>&1 || { echo "build-files-app: javac not found" >&2; exit 1; }
 command -v jar >/dev/null 2>&1 || { echo "build-files-app: jar not found" >&2; exit 1; }
-KEYSTORE="$ROOT/android/files/droidlinux-files.p12"
+KEYSTORE="$ROOT/android/files/droidlayer-files.p12"
 [ -f "$KEYSTORE" ] || { echo "build-files-app: missing $KEYSTORE" >&2; exit 1; }
 
-WORK="$(mktemp -d "${TMPDIR:-/tmp}/droidlinux-files-app.XXXXXX")"
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/droidlayer-files-app.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
 mkdir -p "$WORK"/{classes,gen,dex,out}
 
@@ -77,16 +77,16 @@ with zipfile.ZipFile(base, "r") as zin, zipfile.ZipFile(out, "w") as zout:
 PY
 
 "$ZIPALIGN" -f 4 "$WORK/unsigned.apk" "$WORK/aligned.apk" >/dev/null
-"$APKSIGNER" sign --ks "$KEYSTORE" --ks-key-alias droidlinux-files \
-  --ks-pass pass:droidlinux --key-pass pass:droidlinux \
+"$APKSIGNER" sign --ks "$KEYSTORE" --ks-key-alias droidlayer-files \
+  --ks-pass pass:droidlayer --key-pass pass:droidlayer \
   --out "$WORK/signed.apk" "$WORK/aligned.apk"
 "$APKSIGNER" verify --verbose "$WORK/signed.apk" >/dev/null
 
 mkdir -p "$OUT"
-cp -f "$WORK/signed.apk" "$OUT/DroidlinuxFiles.apk"
+cp -f "$WORK/signed.apk" "$OUT/DroidLayerFiles.apk"
 if [ "$STAGE" = 1 ]; then
-  mkdir -p "$OVERLAY/system/priv-app/DroidlinuxFiles"
-  cp -f "$WORK/signed.apk" "$OVERLAY/system/priv-app/DroidlinuxFiles/DroidlinuxFiles.apk"
-  chmod 0644 "$OVERLAY/system/priv-app/DroidlinuxFiles/DroidlinuxFiles.apk"
+  mkdir -p "$OVERLAY/system/priv-app/DroidLayerFiles"
+  cp -f "$WORK/signed.apk" "$OVERLAY/system/priv-app/DroidLayerFiles/DroidLayerFiles.apk"
+  chmod 0644 "$OVERLAY/system/priv-app/DroidLayerFiles/DroidLayerFiles.apk"
 fi
-echo "build-files-app: wrote $OUT/DroidlinuxFiles.apk"
+echo "build-files-app: wrote $OUT/DroidLayerFiles.apk"

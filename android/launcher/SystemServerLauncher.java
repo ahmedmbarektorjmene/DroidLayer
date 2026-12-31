@@ -1,4 +1,4 @@
-package droidlinux.dev;
+package droidlayer.dev;
 
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Method;
@@ -48,7 +48,7 @@ public final class SystemServerLauncher {
                             return null;
                         }
                         if (name.equals("toString")) {
-                            return "droidlinux.dev.SystemServerLauncher$WtfGuard";
+                            return "droidlayer.dev.SystemServerLauncher$WtfGuard";
                         }
                         if (name.equals("hashCode")) {
                             return System.identityHashCode(proxy);
@@ -119,7 +119,7 @@ public final class SystemServerLauncher {
         Thread.currentThread().setContextClassLoader(systemServerClassLoader);
         prefetchStandaloneSystemServerJars(systemServerClassLoader);
         HostNetworkAgent.start();
-        DroidlinuxWindowManager.start();
+        DroidLayerWindowManager.start();
         Class<?> server = Class.forName(
                 "com.android.server.SystemServer", true, systemServerClassLoader);
         server.getMethod("main", String[].class).invoke(null, (Object) args);

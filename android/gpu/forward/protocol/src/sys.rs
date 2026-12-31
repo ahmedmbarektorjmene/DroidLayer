@@ -87,7 +87,7 @@ impl Shm {
         // SAFETY: plain syscalls on a fresh descriptor.
         unsafe {
             let fd = check(libc::memfd_create(
-                c"droidlinux-gpu".as_ptr(),
+                c"droidlayer-gpu".as_ptr(),
                 libc::MFD_CLOEXEC | libc::MFD_ALLOW_SEALING,
             ))?;
             let fd = OwnedFd::from_raw_fd(fd);

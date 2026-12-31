@@ -1,4 +1,4 @@
-# Vulkan forwarded to the host GPU. droidlinux-gpu-gen reads this list.
+# Vulkan forwarded to the host GPU. droidlayer-gpu-gen reads this list.
 #
 #   command NAME [sync] [client] [server] [local]
 #   struct NAME

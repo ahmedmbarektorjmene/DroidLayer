@@ -29,7 +29,7 @@ precision highp uimage2D;
  * SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
  */
 
-// Android-Linux: blocks come from a texel buffer laid out per mip level (layer,
+// DroidLayer: blocks come from a texel buffer laid out per mip level (layer,
 // row, block), the region from vkCmdDispatchBase. No push constants, so the
 // application's stay as they were.
 precision highp utextureBuffer;

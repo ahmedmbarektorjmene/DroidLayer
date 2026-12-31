@@ -1,5 +1,5 @@
 #version 450
-/* Copyright 2026 Android-Linux. SPDX-License-Identifier: GPL-3.0-or-later */
+/* Copyright 2026 DroidLayer. SPDX-License-Identifier: GPL-3.0-or-later */
 
 // ETC2 and EAC blocks to texels, after the Khronos Data Format
 // Specification. VARIANT picks the format:

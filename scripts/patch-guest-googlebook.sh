@@ -18,7 +18,7 @@ if [[ -z "$APKSIGNER" ]]; then
     done
 fi
 export APKSIGNER
-export DROIDLINUX_KEYS_DIR="$REPO_ROOT/android/keys"
+export DROIDLAYER_KEYS_DIR="$REPO_ROOT/android/keys"
 
 usage() {
     printf 'Usage: %s BUNDLE_DIR
@@ -379,7 +379,7 @@ if hwc_rc.is_file():
     original = hwc_rc.read_text(encoding="utf-8")
     updated = original.replace(
         "android.hardware.graphics.composer3-service.ranchu",
-        "android.hardware.graphics.composer3-service.droidlinux",
+        "android.hardware.graphics.composer3-service.droidlayer",
     )
     if updated != original:
         hwc_rc.write_text(updated, encoding="utf-8")
@@ -427,7 +427,7 @@ if settings_apk.is_file():
     arsc = entries["resources.arsc"]
     if arsc.count(old_label) == 1 and arsc.count(new_label) == 0:
         entries["resources.arsc"] = arsc.replace(old_label, new_label, 1)
-        keys_dir = pathlib.Path(os.environ.get("DROIDLINUX_KEYS_DIR", ""))
+        keys_dir = pathlib.Path(os.environ.get("DROIDLAYER_KEYS_DIR", ""))
         apksigner = os.environ.get("APKSIGNER", "")
         key = keys_dir / "platform.pk8"
         cert = keys_dir / "platform.x509.pem"

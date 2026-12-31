@@ -11,7 +11,7 @@
 
 use core::ffi::{c_int, c_void};
 
-use droidlinux_gpu_protocol::generated::vk::*;
+use droidlayer_gpu_protocol::generated::vk::*;
 
 use crate::generated::vkImportSemaphoreFdKHR;
 use crate::rt;
@@ -392,8 +392,8 @@ mod hal {
         module_api_version: 0x0001,
         hal_api_version: 0x0100,
         id: c"vulkan".as_ptr(),
-        name: c"Android-Linux GPU forwarding".as_ptr(),
-        author: c"Android-Linux".as_ptr(),
+        name: c"DroidLayer GPU forwarding".as_ptr(),
+        author: c"DroidLayer".as_ptr(),
         methods: &raw const METHODS,
         dso: core::ptr::null_mut(),
         reserved: [0; 32 - 7],

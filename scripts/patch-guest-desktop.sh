@@ -169,7 +169,7 @@ REMOVE_DIRS = (
     "product/app/Files",
     "system/app/Files",
     # ExternalStorageProvider is replaced by the host-backed provider in the
-    # DroidlinuxFiles APK, which uses the standard externalstorage authority.
+    # DroidLayerFiles APK, which uses the standard externalstorage authority.
     "system/priv-app/ExternalStorageProvider",
 )
 

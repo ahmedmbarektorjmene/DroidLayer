@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="com.droidlinux.files"
+    package="com.droidlayer.files"
     android:versionCode="1"
     android:versionName="1.0">
     <uses-sdk android:minSdkVersion="35" android:targetSdkVersion="37" />
@@ -40,7 +40,7 @@
         </activity>
         <provider
             android:name=".FilesProvider"
-            android:authorities="com.android.externalstorage.documents;com.droidlinux.files.documents"
+            android:authorities="com.android.externalstorage.documents;com.droidlayer.files.documents"
             android:exported="true"
             android:grantUriPermissions="true" />
     </application>

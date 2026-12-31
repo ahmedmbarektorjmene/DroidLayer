@@ -6,10 +6,10 @@
 use core::ffi::{CStr, c_int, c_void};
 use std::os::fd::{AsFd, FromRawFd, IntoRawFd, OwnedFd};
 
-use droidlinux_gpu_protocol::generated::frame;
-use droidlinux_gpu_protocol::generated::vk::*;
-use droidlinux_gpu_protocol::layout::Record;
-use droidlinux_gpu_protocol::sys::Shm;
+use droidlayer_gpu_protocol::generated::frame;
+use droidlayer_gpu_protocol::generated::vk::*;
+use droidlayer_gpu_protocol::layout::Record;
+use droidlayer_gpu_protocol::sys::Shm;
 
 use crate::generated::{
     TABLE, patch_VkComputePipelineCreateInfo, patch_VkDeviceCreateInfo, patch_VkFenceCreateInfo,
@@ -97,7 +97,7 @@ pub unsafe fn record(s: &mut Server, record: *mut u8) -> *mut u8 {
         };
         let mut p = s.base.add((*request).stream as usize);
         while !p.is_null() {
-            let op = (*p.cast::<droidlinux_gpu_protocol::layout::Header>()).op;
+            let op = (*p.cast::<droidlayer_gpu_protocol::layout::Header>()).op;
             p = TABLE[op as usize & (SLOTS - 1)](s, p);
         }
         rt::next(record)
@@ -440,7 +440,7 @@ pub unsafe fn h_vkCreateDevice(s: &mut Server, record: *mut u8) -> *mut u8 {
             extensions.retain(|&name| CStr::from_ptr(name) != QUEUE_FAMILY_FOREIGN);
             if s.foreign_family != crate::rt::QUEUE_FAMILY_EXTERNAL {
                 eprintln!(
-                    "droidlinux-gpu-server: the GPU lacks VK_EXT_queue_family_foreign; hand-overs take the external queue family"
+                    "droidlayer-gpu-server: the GPU lacks VK_EXT_queue_family_foreign; hand-overs take the external queue family"
                 );
             }
             s.foreign_family = crate::rt::QUEUE_FAMILY_EXTERNAL;
@@ -474,7 +474,7 @@ pub unsafe fn h_vkCreateDevice(s: &mut Server, record: *mut u8) -> *mut u8 {
                 next = (*next).pNext;
             }
             eprintln!(
-                "droidlinux-gpu-server: vkCreateDevice failed with {result} for {}, chain {chain:?}",
+                "droidlayer-gpu-server: vkCreateDevice failed with {result} for {}, chain {chain:?}",
                 names.join(" ")
             );
         }

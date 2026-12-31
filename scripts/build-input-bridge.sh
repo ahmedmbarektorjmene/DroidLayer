@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Build the native guest input bridge (Wayland presenter -> IInputManager).
 #
-# Produces system/bin/droidlinux-input-bridge for the Android guest payload.
+# Produces system/bin/droidlayer-input-bridge for the Android guest payload.
 # It is compiled with the Android NDK clang against the payload's Bionic
 # libbinder_ndk.so and serializes genuine KeyEvent/MotionEvent Parcels without
 # any Java/ART/JNI runtime.
@@ -11,7 +11,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 W="${PHASE2_WORK:-$ROOT/.phase2-work}"
-OUT="${DROIDLINUX_INPUT_BRIDGE_BUILD_DIR:-$W/build-input-bridge}"
+OUT="${DROIDLAYER_INPUT_BRIDGE_BUILD_DIR:-$W/build-input-bridge}"
 OVERLAY="${PHASE2_OVERLAY_BUNDLE:-$W/overlay-bundle}"
 STAGE=0
 OUTPUT_DIR=""
@@ -25,8 +25,8 @@ Options:
   --output DIR     Override the build output directory
   --help           Show this help
 
-Environment overrides: ANDLINK_NDK, ANDLINK_PAYLOAD_LIBDIR,
-DROIDLINUX_INPUT_BRIDGE_BUILD_DIR, PHASE2_OVERLAY_BUNDLE.
+Environment overrides: DROIDLAYER_NDK, DROIDLAYER_PAYLOAD_LIBDIR,
+DROIDLAYER_INPUT_BRIDGE_BUILD_DIR, PHASE2_OVERLAY_BUNDLE.
 EOF
 }
 
@@ -40,8 +40,8 @@ while [ "$#" -gt 0 ]; do
 done
 
 discover_ndk() {
-  if [ -n "${ANDLINK_NDK:-}" ]; then
-    printf '%s' "$ANDLINK_NDK"
+  if [ -n "${DROIDLAYER_NDK:-}" ]; then
+    printf '%s' "$DROIDLAYER_NDK"
     return 0
   fi
   local candidate
@@ -55,11 +55,11 @@ discover_ndk() {
 }
 
 NDK="$(discover_ndk)" || {
-  echo "build-input-bridge: Android NDK not found; run 'proto install' (or set ANDLINK_NDK)" >&2
+  echo "build-input-bridge: Android NDK not found; run 'proto install' (or set DROIDLAYER_NDK)" >&2
   exit 1
 }
-SYSTEM_LIBDIR="${ANDLINK_PAYLOAD_LIBDIR:-$ROOT/.phase1-work/root/system/system/lib64}"
-SRC="$ROOT/android/input/droidlinux_input_bridge.c"
+SYSTEM_LIBDIR="${DROIDLAYER_PAYLOAD_LIBDIR:-$ROOT/.phase1-work/root/system/system/lib64}"
+SRC="$ROOT/android/input/droidlayer_input_bridge.c"
 
 need() {
   if [ ! -e "$1" ]; then
@@ -89,23 +89,23 @@ INCLUDES=(
 )
 LIB_SEARCH=(-L"$SYSTEM_LIBDIR")
 
-echo "== building droidlinux-input-bridge =="
-"$CC" "${COMMON_FLAGS[@]}" "${INCLUDES[@]}" -pie "$SRC"   -o "$OUT/droidlinux-input-bridge" "${LIB_SEARCH[@]}"   -Wl,--no-undefined -Wl,-z,relro,-z,now   -lbinder_ndk
+echo "== building droidlayer-input-bridge =="
+"$CC" "${COMMON_FLAGS[@]}" "${INCLUDES[@]}" -pie "$SRC"   -o "$OUT/droidlayer-input-bridge" "${LIB_SEARCH[@]}"   -Wl,--no-undefined -Wl,-z,relro,-z,now   -lbinder_ndk
 
 {
   echo "component: native guest input bridge (IInputManager parcel injection)"
-  echo "source: android/input/droidlinux_input_bridge.c"
+  echo "source: android/input/droidlayer_input_bridge.c"
   echo "compiler: $("$CC" --version | head -1)"
   echo "payload_libdir: $SYSTEM_LIBDIR"
   echo "note: native Bionic binary; no Java/ART/JNI runtime"
 } > "$OUT/provenance.txt"
-(cd "$OUT" && sha256sum droidlinux-input-bridge > SHA256SUMS)
+(cd "$OUT" && sha256sum droidlayer-input-bridge > SHA256SUMS)
 cat "$OUT/SHA256SUMS"
 
 if [ "$STAGE" = 1 ]; then
   echo "== staging into overlay bundle =="
   mkdir -p "$OVERLAY/system/bin"
-  install -m 0755 "$OUT/droidlinux-input-bridge" "$OVERLAY/system/bin/droidlinux-input-bridge"
-  rm -f "$OVERLAY/system/framework/droidlinux-input-bridge.jar"
-  echo "staged: system/bin/droidlinux-input-bridge"
+  install -m 0755 "$OUT/droidlayer-input-bridge" "$OVERLAY/system/bin/droidlayer-input-bridge"
+  rm -f "$OVERLAY/system/framework/droidlayer-input-bridge.jar"
+  echo "staged: system/bin/droidlayer-input-bridge"
 fi

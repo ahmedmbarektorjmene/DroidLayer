@@ -1,6 +1,6 @@
 [package]
-name = "droidlinux-gpu-server"
-description = "Host side of Android-Linux GPU forwarding: runs Android's Vulkan on the host driver"
+name = "droidlayer-gpu-server"
+description = "Host side of DroidLayer GPU forwarding: runs Android's Vulkan on the host driver"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,7 +8,7 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
-droidlinux-gpu-protocol = { path = "../protocol" }
+droidlayer-gpu-protocol = { path = "../protocol" }
 libc.workspace = true
 wayland-client.workspace = true
 wayland-protocols.workspace = true

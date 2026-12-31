@@ -10,8 +10,8 @@ description: "Work in the launcher +1 dirs area — 168 symbols across 4 files (
 ## When to Use
 
 Use this skill when working on files in:
-- `android/launcher/DroidlinuxSink.java`
-- `android/launcher/DroidlinuxWindowManager.java`
+- `android/launcher/DroidLayerSink.java`
+- `android/launcher/DroidLayerWindowManager.java`
 - `scripts/build-graphics-hal.sh`
 - `scripts/install-system.sh`
 
@@ -19,8 +19,8 @@ Use this skill when working on files in:
 
 | File | Symbols |
 |------|---------|
-| `android/launcher/DroidlinuxSink.java` | seq, height, handle, path, create, ... |
-| `android/launcher/DroidlinuxWindowManager.java` | reader, sStarted, parseCfg, invoke, sServerSocket, ... |
+| `android/launcher/DroidLayerSink.java` | seq, height, handle, path, create, ... |
+| `android/launcher/DroidLayerWindowManager.java` | reader, sStarted, parseCfg, invoke, sServerSocket, ... |
 | `scripts/build-graphics-hal.sh` | stage |
 | `scripts/install-system.sh` | install_atomic |
 

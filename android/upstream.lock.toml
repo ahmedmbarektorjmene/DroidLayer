@@ -1,4 +1,4 @@
-# Pinned Android 17 upstream baseline for Android-Linux.
+# Pinned Android 17 upstream baseline for DroidLayer.
 # Read android/README.md before adding forks or patch series.
 schema = 1
 android_major = 17
