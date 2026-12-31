@@ -1,3 +1,4 @@
+mod clipboard;
 mod portal;
 
 use droidlayer_runtime::bundle::Bundle;
@@ -1732,6 +1733,8 @@ exit 20
                 let name = name.to_string_lossy();
                 if name == "controller.sock"
                     || name == "input.sock"
+                    || name == "portal.sock"
+                    || name.starts_with("clipboard-")
                     || name.starts_with("frame-")
                     || name.starts_with("display-")
                     || name.starts_with("back-")
@@ -2380,6 +2383,8 @@ exit 20
             .arg(&back_file)
             .arg("--icon-file")
             .arg(&icon_file)
+            .arg("--clipboard-socket")
+            .arg(wm_dir.join("clipboard.sock"))
             .stdin(Stdio::null())
             .stdout(Stdio::from(stdout))
             .stderr(Stdio::from(stderr));
@@ -2787,6 +2792,10 @@ fn main() {
     let _ = fs::set_permissions(&wm_dir, fs::Permissions::from_mode(0o777));
     if let Err(e) = portal::start(&wm_dir) {
         eprintln!("droidlayerd: start host file portal broker: {e}");
+        std::process::exit(2);
+    }
+    if let Err(e) = clipboard::start(&wm_dir) {
+        eprintln!("droidlayerd: start host clipboard broker: {e}");
         std::process::exit(2);
     }
     // The presenter rewrites this file for every launched window; never let a

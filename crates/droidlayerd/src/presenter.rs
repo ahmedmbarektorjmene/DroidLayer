@@ -7,23 +7,33 @@
 //! available yet it keeps the legacy header+pixels file / wl_shm path as a
 //! fallback. It never uses X11/XWayland.
 
+#[path = "clipboard_mime.rs"]
+mod clipboard_mime;
 #[path = "presenter_input.rs"]
 mod input;
 #[path = "presenter_titlebar.rs"]
 mod titlebar;
 
+use clipboard_mime::{mime_aliases, select_host_transfers};
+
 use titlebar::{TITLEBAR_HEIGHT, TitlebarHit};
 
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as BASE64;
+use serde_json::{Value as JsonValue, json};
+use std::collections::HashMap;
 use std::fs::{self, File};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{Ordering, fence};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 use wayland_client::protocol::{
-    wl_buffer, wl_compositor, wl_keyboard, wl_pointer, wl_region, wl_registry, wl_seat, wl_shm,
-    wl_shm_pool, wl_subcompositor, wl_subsurface, wl_surface,
+    wl_buffer, wl_compositor, wl_data_device, wl_data_device_manager, wl_data_offer,
+    wl_data_source, wl_keyboard, wl_pointer, wl_region, wl_registry, wl_seat, wl_shm, wl_shm_pool,
+    wl_subcompositor, wl_subsurface, wl_surface,
 };
 use wayland_client::{Connection, Dispatch, Proxy, QueueHandle, WEnum, delegate_noop};
 use wayland_protocols::wp::cursor_shape::v1::client::{
@@ -787,6 +797,25 @@ enum BufferSlot {
     Dmabuf(usize),
 }
 
+struct HostFetchResult {
+    seq: u64,
+    mime: String,
+    data: Option<Vec<u8>>,
+}
+
+const MAX_CLIPBOARD_BYTES: usize = 64 * 1024 * 1024;
+
+fn make_pipe() -> Result<(OwnedFd, OwnedFd), std::io::Error> {
+    let mut fds = [0i32; 2];
+    let rc = unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) };
+    if rc != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let read_fd = unsafe { OwnedFd::from_raw_fd(fds[0]) };
+    let write_fd = unsafe { OwnedFd::from_raw_fd(fds[1]) };
+    Ok((read_fd, write_fd))
+}
+
 struct State {
     display_id: u64,
     title: String,
@@ -806,6 +835,26 @@ struct State {
     maximized: bool,
     input_client: Option<UnixStream>,
     input_pending: Vec<u8>,
+    clipboard_socket: Option<PathBuf>,
+    clipboard_client: Option<UnixStream>,
+    clipboard_pending: Vec<u8>,
+    clipboard_read_buf: Vec<u8>,
+    last_input_serial: Option<u32>,
+    keyboard_focused: bool,
+    data_device_manager: Option<wl_data_device_manager::WlDataDeviceManager>,
+    data_device: Option<wl_data_device::WlDataDevice>,
+    own_source: Option<wl_data_source::WlDataSource>,
+    own_source_data: HashMap<String, Vec<u8>>,
+    own_source_mimes: Vec<String>,
+    current_offer: Option<wl_data_offer::WlDataOffer>,
+    pending_offer: Option<wl_data_offer::WlDataOffer>,
+    pending_offer_mimes: Vec<String>,
+    selection_seq: u64,
+    pending_fetch_seq: u64,
+    pending_fetch_remaining: usize,
+    pending_fetch_data: HashMap<String, Vec<u8>>,
+    fetch_tx: Sender<HostFetchResult>,
+    fetch_rx: Receiver<HostFetchResult>,
     key_translator: input::KeyTranslator,
     seat: Option<wl_seat::WlSeat>,
     pointer: Option<wl_pointer::WlPointer>,
@@ -876,10 +925,12 @@ impl State {
         input_path: PathBuf,
         back_file: Option<PathBuf>,
         icon_path: Option<PathBuf>,
+        clipboard_socket: Option<PathBuf>,
     ) -> Self {
         let icon = icon_path
             .as_ref()
             .and_then(|path| titlebar::load_icon(path));
+        let (fetch_tx, fetch_rx) = mpsc::channel();
         Self {
             display_id,
             title,
@@ -899,6 +950,26 @@ impl State {
             maximized: false,
             input_client: None,
             input_pending: Vec::new(),
+            clipboard_socket,
+            clipboard_client: None,
+            clipboard_pending: Vec::new(),
+            clipboard_read_buf: Vec::new(),
+            last_input_serial: None,
+            keyboard_focused: false,
+            data_device_manager: None,
+            data_device: None,
+            own_source: None,
+            own_source_data: HashMap::new(),
+            own_source_mimes: Vec::new(),
+            current_offer: None,
+            pending_offer: None,
+            pending_offer_mimes: Vec::new(),
+            selection_seq: 0,
+            pending_fetch_seq: 0,
+            pending_fetch_remaining: 0,
+            pending_fetch_data: HashMap::new(),
+            fetch_tx,
+            fetch_rx,
             key_translator: input::KeyTranslator::new(),
             seat: None,
             pointer: None,
@@ -1031,6 +1102,334 @@ impl State {
             self.try_connect_input();
         }
         self.flush_input();
+    }
+
+    fn queue_clipboard_line(&mut self, line: &str) {
+        if self.clipboard_pending.len() > 16 * 1024 * 1024 {
+            return;
+        }
+        self.clipboard_pending.extend_from_slice(line.as_bytes());
+        self.clipboard_pending.push(b'\n');
+    }
+
+    fn send_clipboard_json(&mut self, value: JsonValue) {
+        if self.clipboard_client.is_none() {
+            return;
+        }
+        if let Ok(line) = serde_json::to_string(&value) {
+            self.queue_clipboard_line(&line);
+        }
+    }
+
+    fn send_clipboard_focus(&mut self, focused: bool) {
+        if self.clipboard_client.is_none() {
+            return;
+        }
+        self.send_clipboard_json(json!({"op": "focus", "focused": focused}));
+    }
+
+    fn try_connect_clipboard(&mut self) {
+        if self.clipboard_client.is_some() {
+            return;
+        }
+        let Some(path) = self.clipboard_socket.as_ref() else {
+            return;
+        };
+        if let Ok(stream) = UnixStream::connect(path) {
+            if stream.set_nonblocking(true).is_ok() {
+                self.clipboard_client = Some(stream);
+                self.clipboard_pending.clear();
+                self.clipboard_read_buf.clear();
+                let register = json!({
+                    "op": "register",
+                    "role": "presenter",
+                    "display_id": self.display_id,
+                });
+                if let Ok(line) = serde_json::to_string(&register) {
+                    self.queue_clipboard_line(&line);
+                }
+                if self.keyboard_focused {
+                    self.send_clipboard_focus(true);
+                }
+            }
+        }
+    }
+
+    fn flush_clipboard(&mut self) {
+        if self.clipboard_client.is_none() {
+            self.clipboard_pending.clear();
+            return;
+        }
+        let mut written = 0usize;
+        let mut failed = false;
+        if let Some(client) = self.clipboard_client.as_mut() {
+            while written < self.clipboard_pending.len() {
+                match client.write(&self.clipboard_pending[written..]) {
+                    Ok(0) => {
+                        failed = true;
+                        break;
+                    }
+                    Ok(n) => written += n,
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(_) => {
+                        failed = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if written > 0 {
+            self.clipboard_pending.drain(..written);
+        }
+        if failed {
+            eprintln!("droidlayer-presenter: clipboard broker disconnected");
+            self.clipboard_client = None;
+            self.clipboard_pending.clear();
+            self.clipboard_read_buf.clear();
+            if let Some(source) = self.own_source.take() {
+                source.destroy();
+            }
+            self.own_source_data.clear();
+            self.own_source_mimes.clear();
+        }
+    }
+
+    fn handle_clipboard_io(&mut self, qh: &QueueHandle<Self>) {
+        self.try_connect_clipboard();
+        self.flush_clipboard();
+        let mut disconnected = false;
+        if let Some(client) = self.clipboard_client.as_mut() {
+            let mut buf = [0u8; 8192];
+            loop {
+                match client.read(&mut buf) {
+                    Ok(0) => {
+                        disconnected = true;
+                        break;
+                    }
+                    Ok(n) => {
+                        self.clipboard_read_buf.extend_from_slice(&buf[..n]);
+                        if self.clipboard_read_buf.len() > 16 * 1024 * 1024 {
+                            disconnected = true;
+                            break;
+                        }
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(_) => {
+                        disconnected = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if disconnected {
+            self.clipboard_client = None;
+            self.clipboard_pending.clear();
+            self.clipboard_read_buf.clear();
+            if let Some(source) = self.own_source.take() {
+                source.destroy();
+            }
+            self.own_source_data.clear();
+            self.own_source_mimes.clear();
+        }
+        let mut lines = Vec::new();
+        while let Some(pos) = self.clipboard_read_buf.iter().position(|b| *b == b'\n') {
+            let line: Vec<u8> = self.clipboard_read_buf.drain(..=pos).collect();
+            if let Ok(text) = String::from_utf8(line) {
+                let text = text.trim();
+                if !text.is_empty() {
+                    lines.push(text.to_string());
+                }
+            }
+        }
+        for line in lines {
+            self.handle_clipboard_request(&line, qh);
+        }
+        self.flush_clipboard();
+    }
+
+    fn handle_clipboard_request(&mut self, line: &str, qh: &QueueHandle<Self>) {
+        let Ok(req) = serde_json::from_str::<JsonValue>(line) else {
+            return;
+        };
+        if req.get("op").and_then(|v| v.as_str()) == Some("set_selection") {
+            self.handle_set_selection(&req, qh);
+        }
+    }
+
+    fn handle_set_selection(&mut self, req: &JsonValue, qh: &QueueHandle<Self>) {
+        let req_id = req.get("id").and_then(|v| v.as_u64()).unwrap_or(0);
+        let clear = req.get("clear").and_then(|v| v.as_bool()).unwrap_or(false);
+        let mut mimes = Vec::new();
+        let mut data = HashMap::new();
+        if let Some(array) = req.get("mimes").and_then(|v| v.as_array()) {
+            for mime in array {
+                if let Some(mime) = mime.as_str() {
+                    if !mime.is_empty() && !mimes.iter().any(|m: &String| m == mime) {
+                        mimes.push(mime.to_string());
+                    }
+                }
+            }
+        }
+        if let Some(obj) = req.get("data").and_then(|v| v.as_object()) {
+            for (mime, value) in obj {
+                if let Some(encoded) = value.as_str() {
+                    if let Ok(bytes) = BASE64.decode(encoded) {
+                        data.insert(mime.clone(), bytes);
+                    }
+                }
+            }
+        }
+        let Some(serial) = self
+            .last_input_serial
+            .or(self.last_button_serial)
+            .or(self.pointer_enter_serial)
+        else {
+            self.send_clipboard_json(
+                json!({"op": "set_selection_result", "id": req_id, "ok": false, "error": "no input serial"}),
+            );
+            return;
+        };
+        let (Some(device), Some(manager)) =
+            (self.data_device.clone(), self.data_device_manager.clone())
+        else {
+            self.send_clipboard_json(
+                json!({"op": "set_selection_result", "id": req_id, "ok": false, "error": "no data device"}),
+            );
+            return;
+        };
+        if let Some(old) = self.own_source.take() {
+            old.destroy();
+        }
+        self.own_source_data.clear();
+        self.own_source_mimes.clear();
+        if clear || mimes.is_empty() || data.is_empty() {
+            device.set_selection(None, serial);
+            self.send_clipboard_json(
+                json!({"op": "set_selection_result", "id": req_id, "ok": true}),
+            );
+            return;
+        }
+        let source = manager.create_data_source(qh, ());
+        let mut offered = Vec::new();
+        for (alias, key) in mime_aliases(&mimes) {
+            if offered.iter().any(|m: &String| m == &alias) {
+                continue;
+            }
+            let Some(bytes) = data.get(&key) else {
+                continue;
+            };
+            source.offer(alias.clone());
+            offered.push(alias.clone());
+            self.own_source_data.insert(alias, bytes.clone());
+        }
+        if offered.is_empty() {
+            source.destroy();
+            device.set_selection(None, serial);
+            self.send_clipboard_json(
+                json!({"op": "set_selection_result", "id": req_id, "ok": true}),
+            );
+            return;
+        }
+        self.own_source_mimes = offered;
+        self.own_source = Some(source.clone());
+        device.set_selection(Some(&source), serial);
+        self.send_clipboard_json(json!({"op": "set_selection_result", "id": req_id, "ok": true}));
+    }
+
+    fn start_host_fetch(&mut self, offer: &wl_data_offer::WlDataOffer, offered_mimes: &[String]) {
+        self.selection_seq = self.selection_seq.saturating_add(1);
+        let seq = self.selection_seq;
+        self.pending_fetch_data.clear();
+        self.pending_fetch_seq = seq;
+        let transfers = select_host_transfers(offered_mimes);
+        if transfers.is_empty() {
+            self.pending_fetch_remaining = 0;
+            self.send_host_clipboard();
+            return;
+        }
+        self.pending_fetch_remaining = transfers.len();
+        for (wire_mime, canonical_mime) in transfers {
+            let Ok((read_fd, write_fd)) = make_pipe() else {
+                self.pending_fetch_remaining = self.pending_fetch_remaining.saturating_sub(1);
+                continue;
+            };
+            offer.receive(wire_mime, write_fd.as_fd());
+            drop(write_fd);
+            let tx = self.fetch_tx.clone();
+            let spawned = std::thread::Builder::new()
+                .name("clipboard-receive".into())
+                .stack_size(256 * 1024)
+                .spawn(move || {
+                    let mut file = File::from(read_fd);
+                    let mut bytes = Vec::new();
+                    let result = std::io::Read::by_ref(&mut file)
+                        .take((MAX_CLIPBOARD_BYTES + 1) as u64)
+                        .read_to_end(&mut bytes)
+                        .ok()
+                        .filter(|_| bytes.len() <= MAX_CLIPBOARD_BYTES);
+                    let _ = tx.send(HostFetchResult {
+                        seq,
+                        mime: canonical_mime,
+                        data: result.map(|_| bytes),
+                    });
+                });
+            if spawned.is_err() {
+                self.pending_fetch_remaining = self.pending_fetch_remaining.saturating_sub(1);
+            }
+        }
+        if self.pending_fetch_remaining == 0 {
+            self.send_host_clipboard();
+        }
+    }
+
+    fn poll_clipboard_fetch(&mut self) {
+        let mut completed = false;
+        while let Ok(result) = self.fetch_rx.try_recv() {
+            if result.seq != self.pending_fetch_seq || self.pending_fetch_remaining == 0 {
+                continue;
+            }
+            if let Some(bytes) = result.data {
+                self.pending_fetch_data.insert(result.mime, bytes);
+            }
+            self.pending_fetch_remaining = self.pending_fetch_remaining.saturating_sub(1);
+            if self.pending_fetch_remaining == 0 {
+                completed = true;
+            }
+        }
+        if completed {
+            self.send_host_clipboard();
+        }
+    }
+
+    fn send_host_clipboard(&mut self) {
+        let mut mimes: Vec<String> = self.pending_fetch_data.keys().cloned().collect();
+        mimes.sort();
+        let mut data = serde_json::Map::new();
+        for mime in &mimes {
+            if let Some(bytes) = self.pending_fetch_data.get(mime) {
+                data.insert(mime.clone(), JsonValue::String(BASE64.encode(bytes)));
+            }
+        }
+        self.send_clipboard_json(json!({
+            "op": "host_clipboard",
+            "display_id": self.display_id,
+            "mimes": mimes,
+            "data": data,
+        }));
+    }
+
+    fn try_init_data_device(&mut self, qh: &QueueHandle<Self>) {
+        if self.data_device.is_some() {
+            return;
+        }
+        let (Some(manager), Some(seat)) = (self.data_device_manager.as_ref(), self.seat.as_ref())
+        else {
+            return;
+        };
+        let device = manager.get_data_device(seat, qh, ());
+        self.data_device = Some(device);
     }
 
     fn try_init_cursor_device(&mut self, qh: &QueueHandle<Self>) {
@@ -1868,6 +2267,16 @@ impl State {
 impl Drop for State {
     fn drop(&mut self) {
         self.input_client = None;
+        self.clipboard_client = None;
+        if let Some(source) = self.own_source.take() {
+            source.destroy();
+        }
+        if let Some(offer) = self.current_offer.take() {
+            offer.destroy();
+        }
+        if let Some(offer) = self.pending_offer.take() {
+            offer.destroy();
+        }
         for b in self.buffers.drain(..) {
             b.buffer.destroy();
         }
@@ -1968,6 +2377,18 @@ impl Dispatch<wl_registry::WlRegistry, ()> for State {
                 "wl_seat" => {
                     let seat = registry.bind::<wl_seat::WlSeat, _, _>(name, version.min(8), qh, ());
                     state.seat = Some(seat);
+                    state.try_init_data_device(qh);
+                }
+                "wl_data_device_manager" => {
+                    let manager = registry
+                        .bind::<wl_data_device_manager::WlDataDeviceManager, _, _>(
+                            name,
+                            version.min(3),
+                            qh,
+                            (),
+                        );
+                    state.data_device_manager = Some(manager);
+                    state.try_init_data_device(qh);
                 }
                 "wp_cursor_shape_manager_v1" => {
                     let manager = registry
@@ -1986,6 +2407,7 @@ impl Dispatch<wl_registry::WlRegistry, ()> for State {
 }
 
 delegate_noop!(State: ignore wl_compositor::WlCompositor);
+delegate_noop!(State: ignore wl_data_device_manager::WlDataDeviceManager);
 delegate_noop!(State: ignore wl_surface::WlSurface);
 delegate_noop!(State: ignore wl_region::WlRegion);
 delegate_noop!(State: ignore wl_shm::WlShm);
@@ -1997,6 +2419,166 @@ delegate_noop!(State: ignore wp_viewport::WpViewport);
 delegate_noop!(State: ignore zxdg_decoration_manager_v1::ZxdgDecorationManagerV1);
 delegate_noop!(State: ignore wp_cursor_shape_manager_v1::WpCursorShapeManagerV1);
 delegate_noop!(State: ignore wp_cursor_shape_device_v1::WpCursorShapeDeviceV1);
+
+impl Dispatch<wl_data_device::WlDataDevice, ()> for State {
+    fn event(
+        state: &mut Self,
+        _device: &wl_data_device::WlDataDevice,
+        event: wl_data_device::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            wl_data_device::Event::DataOffer { id: offer } => {
+                if let Some(old) = state.pending_offer.take() {
+                    old.destroy();
+                }
+                state.pending_offer = Some(offer);
+                state.pending_offer_mimes.clear();
+            }
+            wl_data_device::Event::Selection { id } => {
+                let Some(offer) = id else {
+                    if let Some(old) = state.current_offer.take() {
+                        old.destroy();
+                    }
+                    if let Some(old) = state.pending_offer.take() {
+                        old.destroy();
+                    }
+                    state.pending_offer_mimes.clear();
+                    if state.own_source.is_none() {
+                        state.selection_seq = state.selection_seq.saturating_add(1);
+                        state.pending_fetch_seq = state.selection_seq;
+                        state.pending_fetch_remaining = 0;
+                        state.pending_fetch_data.clear();
+                        state.send_host_clipboard();
+                    }
+                    return;
+                };
+                if state.own_source.is_some() {
+                    // Echo of our own wl_data_source; ignore until the
+                    // compositor cancels the source.
+                    if let Some(pending) = state.pending_offer.take() {
+                        if pending.id() != offer.id() {
+                            pending.destroy();
+                        }
+                    }
+                    state.pending_offer_mimes.clear();
+                    offer.destroy();
+                    return;
+                }
+                if let Some(old) = state.current_offer.take() {
+                    old.destroy();
+                }
+                if let Some(pending) = state.pending_offer.take() {
+                    if pending.id() != offer.id() {
+                        pending.destroy();
+                    }
+                }
+                let mimes = std::mem::take(&mut state.pending_offer_mimes);
+                state.current_offer = Some(offer.clone());
+                state.start_host_fetch(&offer, &mimes);
+            }
+            _ => {}
+        }
+    }
+
+    fn event_created_child(
+        opcode: u16,
+        qhandle: &QueueHandle<Self>,
+    ) -> std::sync::Arc<dyn wayland_client::backend::ObjectData> {
+        match opcode {
+            wl_data_device::EVT_DATA_OFFER_OPCODE => {
+                qhandle.make_data::<wl_data_offer::WlDataOffer, ()>(())
+            }
+            _ => panic!("missing event_created_child for wl_data_device opcode {opcode}"),
+        }
+    }
+}
+
+impl Dispatch<wl_data_offer::WlDataOffer, ()> for State {
+    fn event(
+        state: &mut Self,
+        _offer: &wl_data_offer::WlDataOffer,
+        event: wl_data_offer::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wl_data_offer::Event::Offer { mime_type } = event {
+            if state.pending_offer.is_some()
+                && !state
+                    .pending_offer_mimes
+                    .iter()
+                    .any(|m: &String| m == &mime_type)
+            {
+                state.pending_offer_mimes.push(mime_type);
+            }
+        }
+    }
+}
+
+impl Dispatch<wl_data_source::WlDataSource, ()> for State {
+    fn event(
+        state: &mut Self,
+        source: &wl_data_source::WlDataSource,
+        event: wl_data_source::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            wl_data_source::Event::Send { mime_type, fd } => {
+                let Some(bytes) = state.own_source_data.get(&mime_type).cloned() else {
+                    return;
+                };
+                let spawned = std::thread::Builder::new()
+                    .name("clipboard-send".into())
+                    .stack_size(256 * 1024)
+                    .spawn(move || {
+                        let raw = fd.as_raw_fd();
+                        let mut written = 0usize;
+                        while written < bytes.len() {
+                            let rc = unsafe {
+                                libc::write(
+                                    raw,
+                                    bytes[written..].as_ptr() as *const libc::c_void,
+                                    bytes.len() - written,
+                                )
+                            };
+                            if rc > 0 {
+                                written += rc as usize;
+                            } else if rc < 0 {
+                                let err = std::io::Error::last_os_error();
+                                if err.kind() == std::io::ErrorKind::Interrupted {
+                                    continue;
+                                }
+                                break;
+                            } else {
+                                break;
+                            }
+                        }
+                    });
+                if spawned.is_err() {
+                    // Dropping fd closes the pipe so the requester sees EOF.
+                }
+            }
+            wl_data_source::Event::Cancelled => {
+                let is_ours = state
+                    .own_source
+                    .as_ref()
+                    .is_some_and(|ours| ours.id() == source.id());
+                if is_ours {
+                    state.own_source = None;
+                    state.own_source_data.clear();
+                    state.own_source_mimes.clear();
+                    source.destroy();
+                }
+            }
+            _ => {}
+        }
+    }
+}
 
 impl Dispatch<wl_seat::WlSeat, ()> for State {
     fn event(
@@ -2043,6 +2625,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                 surface_y,
             } => {
                 state.pointer_enter_serial = Some(serial);
+                state.last_input_serial = Some(serial);
                 let on_titlebar = state
                     .surface
                     .as_ref()
@@ -2074,6 +2657,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                 state: button_state,
                 ..
             } => {
+                state.last_input_serial = Some(serial);
                 if let WEnum::Value(button_state) = button_state {
                     state.pointer_button(
                         button,
@@ -2162,11 +2746,18 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for State {
                     group,
                 );
             }
+            wl_keyboard::Event::Enter { serial, .. } => {
+                state.last_input_serial = Some(serial);
+                state.keyboard_focused = true;
+                state.send_clipboard_focus(true);
+            }
             wl_keyboard::Event::Key {
                 key,
                 state: key_state,
+                serial,
                 ..
             } => {
+                state.last_input_serial = Some(serial);
                 if let WEnum::Value(key_state) = key_state {
                     let command = match key_state {
                         wl_keyboard::KeyState::Pressed => {
@@ -2184,6 +2775,8 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for State {
                 state.key_translator.set_repeat_info(rate, delay);
             }
             wl_keyboard::Event::Leave { .. } => {
+                state.keyboard_focused = false;
+                state.send_clipboard_focus(false);
                 let releases = state.key_translator.release_all();
                 if !releases.is_empty() {
                     state.send_input(releases);
@@ -2367,6 +2960,7 @@ struct Args {
     input_socket: PathBuf,
     back_file: Option<PathBuf>,
     icon_file: Option<PathBuf>,
+    clipboard_socket: Option<PathBuf>,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -2379,6 +2973,7 @@ fn parse_args() -> Result<Args, String> {
     let mut input_socket = None;
     let mut back_file = None;
     let mut icon_file = None;
+    let mut clipboard_socket = None;
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
         let value = it
@@ -2396,6 +2991,7 @@ fn parse_args() -> Result<Args, String> {
             "--input-socket" => input_socket = Some(PathBuf::from(value)),
             "--back-file" => back_file = Some(PathBuf::from(value)),
             "--icon-file" => icon_file = Some(PathBuf::from(value)),
+            "--clipboard-socket" => clipboard_socket = Some(PathBuf::from(value)),
             other => return Err(format!("unknown argument: {other}")),
         }
     }
@@ -2414,6 +3010,7 @@ fn parse_args() -> Result<Args, String> {
         input_socket,
         back_file,
         icon_file,
+        clipboard_socket,
     })
 }
 
@@ -2432,6 +3029,7 @@ fn run() -> Result<(), String> {
         args.input_socket,
         args.back_file,
         args.icon_file,
+        args.clipboard_socket,
     );
     queue
         .roundtrip(&mut state)
@@ -2464,6 +3062,12 @@ fn run() -> Result<(), String> {
                 .and_then(|p| p.fence.as_ref())
                 .map(|f| f.as_raw_fd())
                 .unwrap_or(-1);
+            let clipboard_fd = state
+                .clipboard_client
+                .as_ref()
+                .map(|client| client.as_raw_fd())
+                .unwrap_or(-1);
+            let clipboard_wants_write = !state.clipboard_pending.is_empty() && clipboard_fd >= 0;
             let mut pfds = [
                 libc::pollfd {
                     fd: wayland_fd,
@@ -2483,6 +3087,20 @@ fn run() -> Result<(), String> {
                 libc::pollfd {
                     fd: fence_fd,
                     events: if fence_fd >= 0 { libc::POLLIN } else { 0 },
+                    revents: 0,
+                },
+                libc::pollfd {
+                    fd: clipboard_fd,
+                    events: if clipboard_fd >= 0 {
+                        libc::POLLIN
+                            | if clipboard_wants_write {
+                                libc::POLLOUT
+                            } else {
+                                0
+                            }
+                    } else {
+                        0
+                    },
                     revents: 0,
                 },
             ];
@@ -2505,6 +3123,8 @@ fn run() -> Result<(), String> {
         queue
             .dispatch_pending(&mut state)
             .map_err(|e| format!("Wayland dispatch: {e}"))?;
+        state.handle_clipboard_io(&qh);
+        state.poll_clipboard_fetch();
         state.flush_input();
         for seq in state.pending_release_acks.drain(..) {
             frame_socket.send_ack(seq);
@@ -2629,7 +3249,7 @@ fn run() -> Result<(), String> {
 
 fn print_help() {
     println!(
-        "usage: droidlayer-presenter --frame PATH --title TITLE --app-id ID [--control PATH] [--display-socket PATH] [--display-id N] [--input-socket PATH] [--back-file PATH] [--icon-file PATH]\n\n\
+        "usage: droidlayer-presenter --frame PATH --title TITLE --app-id ID [--control PATH] [--display-socket PATH] [--display-id N] [--input-socket PATH] [--back-file PATH] [--icon-file PATH] [--clipboard-socket PATH]\n\n\
          Presents the Android primary display frame published by the composer HAL\n\
          in a native Wayland xdg-shell window, requests the Android display size\n\
          to match the window, and adapts Android density to the window size.\n\

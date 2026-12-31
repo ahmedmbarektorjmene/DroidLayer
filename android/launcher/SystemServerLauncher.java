@@ -120,6 +120,7 @@ public final class SystemServerLauncher {
         prefetchStandaloneSystemServerJars(systemServerClassLoader);
         HostNetworkAgent.start();
         DroidLayerWindowManager.start();
+        ClipboardBridge.start();
         Class<?> server = Class.forName(
                 "com.android.server.SystemServer", true, systemServerClassLoader);
         server.getMethod("main", String[].class).invoke(null, (Object) args);

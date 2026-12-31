@@ -1060,6 +1060,7 @@ dependencies = [
 name = "droidlayerd"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "droidlayer-runtime",
  "droidlayer-sandbox",
  "libc",

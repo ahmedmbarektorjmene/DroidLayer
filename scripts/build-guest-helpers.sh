@@ -118,6 +118,7 @@ javac -source 8 -target 8 -Xlint:-options \
   -d "$WORK/launcher-classes" \
   "$ROOT/android/launcher/SystemServerLauncher.java" \
   "$ROOT/android/launcher/HostNetworkAgent.java" \
+  "$ROOT/android/launcher/ClipboardBridge.java" \
   "$ROOT/android/launcher/DroidLayerSink.java" \
   "$ROOT/android/launcher/DroidLayerWindowManager.java"
 
