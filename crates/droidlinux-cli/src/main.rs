@@ -291,9 +291,11 @@ fn notify_desktop(summary: &str, body: &str, is_error: bool) {
     if is_error {
         cmd.arg("--urgency=critical");
     }
-    cmd.arg(summary)
-        .arg(body)
-        .stdin(Stdio::null())
+    cmd.arg(summary);
+    if !body.is_empty() {
+        cmd.arg(body);
+    }
+    cmd.stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     let _ = cmd.spawn();
@@ -624,24 +626,18 @@ fn main() {
                 Ok(resp) => {
                     let ok = resp.ok;
                     let message = if ok {
-                        resp.message
-                            .clone()
-                            .unwrap_or_else(|| "Installation complete".into())
+                        resp.message.clone().unwrap_or_else(|| "installed".into())
                     } else {
                         resp.error
                             .clone()
                             .unwrap_or_else(|| "Installation failed".into())
                     };
                     report_operation("install", resp);
-                    notify_desktop(
-                        if ok {
-                            "Android app installed"
-                        } else {
-                            "Android app install failed"
-                        },
-                        &message,
-                        !ok,
-                    );
+                    if ok {
+                        notify_desktop(&message, "", false);
+                    } else {
+                        notify_desktop("Android app install failed", &message, true);
+                    }
                     if !ok {
                         exit(1);
                     }
@@ -683,24 +679,18 @@ fn main() {
                 Ok(resp) => {
                     let ok = resp.ok;
                     let message = if ok {
-                        resp.message
-                            .clone()
-                            .unwrap_or_else(|| "Uninstallation complete".into())
+                        resp.message.clone().unwrap_or_else(|| "uninstalled".into())
                     } else {
                         resp.error
                             .clone()
                             .unwrap_or_else(|| "Uninstallation failed".into())
                     };
                     report_operation("uninstall", resp);
-                    notify_desktop(
-                        if ok {
-                            "Android app uninstalled"
-                        } else {
-                            "Android app uninstall failed"
-                        },
-                        &message,
-                        !ok,
-                    );
+                    if ok {
+                        notify_desktop(&message, "", false);
+                    } else {
+                        notify_desktop("Android app uninstall failed", &message, true);
+                    }
                     if !ok {
                         exit(1);
                     }

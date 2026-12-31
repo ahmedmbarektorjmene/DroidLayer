@@ -1325,17 +1325,19 @@ exec /system/bin/cmd package install-commit "$session"
                         return ControlResponse::failed_operation(err, result);
                     }
                 };
-            let msg = format!(
-                "installed package {} ({})",
-                pf.package_name,
-                shortcut.describe()
-            );
+            let label = info
+                .application_label
+                .clone()
+                .unwrap_or_else(|| pf.package_name.clone());
+            let msg = format!("installed {label}");
             self.log(
                 "INFO",
                 &format!(
-                    "{msg} from {} ({} format, {split_count} split(s))",
+                    "{msg} ({}) from {} ({} format, {split_count} split(s); shortcut: {})",
+                    pf.package_name,
                     resolved.display(),
-                    staged.format.label()
+                    staged.format.label(),
+                    shortcut.describe()
                 ),
             );
             ControlResponse {
@@ -1554,9 +1556,9 @@ while [ "$(/system/bin/getprop sys.boot_completed 2>/dev/null)" != "1" ]; do
 done
 echo "Uninstalling $pkg"
 if [ "$3" = "keep" ]; then
-  exec /system/bin/cmd package uninstall --user 0 -k "$pkg"
+  exec /system/bin/cmd package uninstall -k "$pkg"
 else
-  exec /system/bin/cmd package uninstall --user 0 "$pkg"
+  exec /system/bin/cmd package uninstall "$pkg"
 fi
 "#;
         let keep_arg = if keep_data { "keep" } else { "" }.to_string();
@@ -1589,6 +1591,10 @@ fi
             && output.contains("Success")
             && !output.contains("Failure [");
         if pm_success {
+            let label = desktop::installed_app_title(package)
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| package.to_string());
             let shortcut = match desktop::remove_app(package) {
                 Ok(outcome) => outcome,
                 Err(e) => {
@@ -1600,8 +1606,11 @@ fi
                 }
             };
             self.stop_presenters_for_package(package, "application uninstalled");
-            let msg = format!("uninstalled package {package} ({})", shortcut.describe());
-            self.log("INFO", &msg);
+            let msg = format!("uninstalled {label}");
+            self.log(
+                "INFO",
+                &format!("{msg} ({package}; shortcut: {})", shortcut.describe()),
+            );
             ControlResponse {
                 ok: true,
                 error: None,
@@ -1655,10 +1664,22 @@ fi
         let output = Self::read_op_output(&output_host);
         self.cleanup_staging_dir(&stage_dir);
         if completion.code == Some(0) {
+            let mut packages: Vec<String> = output
+                .lines()
+                .filter_map(|line| line.trim().strip_prefix("package:"))
+                .filter(|name| !name.is_empty())
+                .map(str::to_string)
+                .collect();
+            packages.sort();
+            packages.dedup();
+            let mut listed = packages.join("\n");
+            if !listed.is_empty() {
+                listed.push('\n');
+            }
             ControlResponse {
                 ok: true,
                 error: None,
-                message: Some(output),
+                message: Some(listed),
                 status: None,
                 result: None,
             }
