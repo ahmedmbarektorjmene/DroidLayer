@@ -18,6 +18,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use crate::storage;
+
 const FUSE_ROOT_ID: u64 = 1;
 const FUSE_INIT: u32 = 26;
 const FUSE_LOOKUP: u32 = 1;
@@ -539,20 +541,22 @@ impl Policer {
         })
     }
 
-    fn allowed(&mut self, uid: u32, rel: &str, write: bool) -> bool {
+    fn allowed(&mut self, uid: u32, logical: &str, host: &str, write: bool) -> bool {
         if Self::is_system_uid(uid) || self.is_media_provider(uid) {
             return true;
         }
-        if self.grant_allows(uid, rel, write) {
+        if self.grant_allows(uid, host, write) {
             return true;
         }
-        if rel.is_empty() {
+        if logical.is_empty() {
             return !write;
         }
-        if rel == "Android" || matches!(rel, "Android/data" | "Android/media" | "Android/obb") {
+        if logical == "Android"
+            || matches!(logical, "Android/data" | "Android/media" | "Android/obb")
+        {
             return !write;
         }
-        let parts: Vec<&str> = rel.split('/').collect();
+        let parts: Vec<&str> = logical.split('/').collect();
         if parts.len() >= 3 && parts[0] == "Android" && matches!(parts[1], "data" | "media" | "obb")
         {
             let pkgs = self.packages_for(uid);
@@ -563,15 +567,20 @@ impl Policer {
         false
     }
 
-    fn child_visible(&mut self, uid: u32, parent_rel: &str, name: &str) -> bool {
+    fn child_visible(
+        &mut self,
+        uid: u32,
+        parent_logical: &str,
+        name: &str,
+        child_host: &str,
+    ) -> bool {
         if Self::is_system_uid(uid) || self.is_media_provider(uid) {
             return true;
         }
-        let child = join_rel(parent_rel, name);
-        if self.grant_allows(uid, &child, false) {
+        if self.grant_allows(uid, child_host, false) {
             return true;
         }
-        match parent_rel {
+        match parent_logical {
             "" => name == "Android",
             "Android" => matches!(name, "data" | "media" | "obb"),
             "Android/data" | "Android/media" | "Android/obb" => {
@@ -583,7 +592,10 @@ impl Policer {
                     || other.starts_with("Android/media/")
                     || other.starts_with("Android/obb/") =>
             {
-                self.allowed(uid, parent_rel, false)
+                let parts: Vec<&str> = other.split('/').collect();
+                self.packages_for(uid)
+                    .iter()
+                    .any(|p| parts.get(2).is_some_and(|part| part == p))
             }
             _ => false,
         }
@@ -653,15 +665,21 @@ fn split_parent(rel: &str) -> (&str, &str) {
 }
 
 /// Raw Android emulated storage is rooted at an internal directory containing
-/// per-user directories such as "0".  The host home is exposed as virtual
-/// user 0 ("0" and everything below it), while the FUSE mount root only
-/// exposes that synthetic entry.
-fn host_rel(rel: &str) -> Option<&str> {
+/// per-user directories such as "0". The host home is exposed as virtual user
+/// 0 ("0" and everything below it), while the FUSE mount root only exposes
+/// that synthetic entry. Paths below the storage root are translated through
+/// the Android-to-Linux directory aliases.
+fn storage_logical(rel: &str) -> Option<&str> {
     if rel.is_empty() || rel == "0" {
         Some("")
     } else {
         rel.strip_prefix("0/")
     }
+}
+
+fn host_rel(rel: &str) -> Option<String> {
+    let logical = storage_logical(rel)?;
+    storage::guest_to_host_rel(logical)
 }
 
 fn openat2(dirfd: RawFd, rel: &str, flags: i32, mode: u32) -> io::Result<RawFd> {
@@ -779,36 +797,46 @@ impl FuseServer {
     }
 
     fn allowed_fuse(&mut self, uid: u32, rel: &str, write: bool) -> bool {
-        let Some(host) = host_rel(rel) else {
+        let Some(logical) = storage_logical(rel) else {
             return false;
         };
-        self.policer.allowed(uid, host, write)
+        let Some(host) = storage::guest_to_host_rel(logical) else {
+            return false;
+        };
+        self.policer.allowed(uid, logical, &host, write)
     }
 
     fn child_visible_fuse(&mut self, uid: u32, parent_rel: &str, name: &str) -> bool {
-        let Some(host) = host_rel(parent_rel) else {
+        let Some(parent_logical) = storage_logical(parent_rel) else {
             return false;
         };
-        self.policer.child_visible(uid, host, name)
+        let child_rel = join_rel(parent_rel, name);
+        let Some(child_logical) = storage_logical(&child_rel) else {
+            return false;
+        };
+        let Some(host) = storage::guest_to_host_rel(child_logical) else {
+            return false;
+        };
+        self.policer.child_visible(uid, parent_logical, name, &host)
     }
 
-    fn host_path<'a>(&self, rel: &'a str) -> io::Result<&'a str> {
+    fn host_path(&self, rel: &str) -> io::Result<String> {
         host_rel(rel).ok_or_else(|| io::Error::from_raw_os_error(libc::ENOENT))
     }
 
     fn open_parent(&self, rel: &str) -> io::Result<(File, String)> {
-        let (parent, name) = split_parent(rel);
+        let host = host_rel(rel).ok_or_else(|| io::Error::from_raw_os_error(libc::ENOENT))?;
+        let (parent, name) = split_parent(&host);
         if !valid_name(name) {
             return Err(io::Error::from_raw_os_error(libc::EINVAL));
         }
-        let parent = host_rel(parent).ok_or_else(|| io::Error::from_raw_os_error(libc::ENOENT))?;
         let fd = openat2(self.root_fd, parent, libc::O_RDONLY | libc::O_DIRECTORY, 0)?;
         Ok((unsafe { File::from_raw_fd(fd) }, name.to_string()))
     }
 
     fn stat_rel(&self, rel: &str) -> Result<libc::stat, i32> {
         let rel = host_rel(rel).ok_or(-libc::ENOENT)?;
-        let fd = openat2(self.root_fd, rel, libc::O_PATH | libc::O_NOFOLLOW, 0)
+        let fd = openat2(self.root_fd, &rel, libc::O_PATH | libc::O_NOFOLLOW, 0)
             .map_err(|e| err_from_io(e))?;
         let mut st: libc::stat = unsafe { std::mem::zeroed() };
         let rc = unsafe { libc::fstat(fd, &mut st) };
@@ -1868,6 +1896,16 @@ impl FuseServer {
             }
         }
         unsafe { libc::close(fd) };
+        if rel == "0" {
+            let mut transformed: Vec<(String, u32)> = names
+                .into_iter()
+                .filter(|(name, _)| !storage::hidden_host_root_name(name))
+                .collect();
+            for alias in storage::ALIASES {
+                transformed.push((alias.guest.to_string(), libc::DT_DIR as u32));
+            }
+            names = transformed;
+        }
         self.finish_opendir(hdr, &rel, names);
     }
 
@@ -2075,26 +2113,113 @@ impl FuseServer {
     }
 }
 
-fn ensure_subdir(root_fd: RawFd, name: &str) -> io::Result<RawFd> {
-    let c = CString::new(name).map_err(|_| io::Error::from_raw_os_error(libc::EINVAL))?;
-    let rc = unsafe { libc::mkdirat(root_fd, c.as_ptr(), 0o755) };
-    if rc != 0 {
-        let e = io::Error::last_os_error();
-        if e.raw_os_error() != Some(libc::EEXIST) {
-            return Err(e);
+fn ensure_dir_chain(root_fd: RawFd, rel: &str) -> io::Result<()> {
+    if rel.is_empty() {
+        return Ok(());
+    }
+    let mut current = unsafe { libc::dup(root_fd) };
+    if current < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    for part in rel.split('/') {
+        if !valid_name(part) {
+            unsafe { libc::close(current) };
+            return Err(io::Error::from_raw_os_error(libc::EINVAL));
+        }
+        let c = CString::new(part).unwrap();
+        let rc = unsafe { libc::mkdirat(current, c.as_ptr(), 0o755) };
+        if rc != 0 {
+            let e = io::Error::last_os_error();
+            if e.raw_os_error() != Some(libc::EEXIST) {
+                unsafe { libc::close(current) };
+                return Err(e);
+            }
+        }
+        match openat2(
+            current,
+            part,
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW,
+            0,
+        ) {
+            Ok(next) => {
+                unsafe { libc::close(current) };
+                current = next;
+            }
+            Err(e) => {
+                unsafe { libc::close(current) };
+                return Err(e);
+            }
         }
     }
-    openat2(root_fd, name, libc::O_RDONLY | libc::O_DIRECTORY, 0)
+    unsafe { libc::close(current) };
+    Ok(())
 }
 
-fn ensure_android_dirs(root_fd: RawFd) {
-    let Ok(android) = ensure_subdir(root_fd, "Android") else {
+fn merge_legacy_dir(src: &Path, dst: &Path) {
+    let Ok(entries) = fs::read_dir(src) else {
         return;
     };
-    for sub in ["data", "media", "obb"] {
-        let _ = ensure_subdir(android, sub);
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let s = src.join(&name);
+        let d = dst.join(&name);
+        let Ok(smd) = fs::symlink_metadata(&s) else {
+            continue;
+        };
+        let ftype = smd.file_type();
+        if !ftype.is_dir() && !ftype.is_file() {
+            continue;
+        }
+        match fs::symlink_metadata(&d) {
+            Ok(dmd) if dmd.is_dir() && ftype.is_dir() => merge_legacy_dir(&s, &d),
+            Ok(_) => continue,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                let _ = fs::rename(&s, &d);
+            }
+            Err(_) => {}
+        }
     }
-    unsafe { libc::close(android) };
+    let _ = fs::remove_dir(src);
+}
+
+fn migrate_legacy_storage(home: &Path) {
+    for alias in storage::ALIASES {
+        if alias.guest == alias.host {
+            continue;
+        }
+        let src = home.join(alias.guest);
+        let dst = home.join(alias.host);
+        let Ok(smd) = fs::symlink_metadata(&src) else {
+            continue;
+        };
+        if !smd.is_dir() {
+            continue;
+        }
+        match fs::symlink_metadata(&dst) {
+            Ok(dmd) if dmd.is_dir() => merge_legacy_dir(&src, &dst),
+            Ok(_) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                let _ = fs::rename(&src, &dst);
+            }
+            Err(_) => {}
+        }
+    }
+}
+
+fn ensure_storage_layout(root_fd: RawFd, home: Option<&Path>) {
+    for alias in storage::ALIASES {
+        let _ = ensure_dir_chain(root_fd, alias.host);
+    }
+    for sub in [
+        ".local/share/droidlinux/Android/data",
+        ".local/share/droidlinux/Android/media",
+        ".local/share/droidlinux/Android/obb",
+    ] {
+        let _ = ensure_dir_chain(root_fd, sub);
+    }
+    if let Some(home) = home {
+        migrate_legacy_storage(home);
+    }
 }
 
 static MOUNTED: AtomicBool = AtomicBool::new(false);
@@ -2121,7 +2246,7 @@ pub fn mount_host_home(host_home: &Path, mountpoint: &str) -> Result<(), String>
             io::Error::last_os_error()
         ));
     }
-    ensure_android_dirs(root_fd);
+    ensure_storage_layout(root_fd, Some(host_home));
     let cfuse = CString::new("/dev/fuse").unwrap();
     let fuse_fd = unsafe { libc::open(cfuse.as_ptr(), libc::O_RDWR | libc::O_CLOEXEC) };
     if fuse_fd < 0 {
@@ -2175,18 +2300,127 @@ mod tests {
     use super::*;
 
     #[test]
+    fn storage_aliases_map_android_dirs_to_linux_home() {
+        use crate::storage::{guest_to_host_rel, hidden_host_root_name, host_to_guest_rel};
+        assert_eq!(
+            guest_to_host_rel("Download/file.zip").as_deref(),
+            Some("Downloads/file.zip")
+        );
+        assert_eq!(
+            guest_to_host_rel("DCIM/a.jpg").as_deref(),
+            Some("Pictures/DCIM/a.jpg")
+        );
+        assert_eq!(
+            guest_to_host_rel("Pictures/a.jpg").as_deref(),
+            Some("Pictures/a.jpg")
+        );
+        assert_eq!(
+            guest_to_host_rel("Movies/a.mp4").as_deref(),
+            Some("Videos/a.mp4")
+        );
+        assert_eq!(
+            guest_to_host_rel("Documents/a.txt").as_deref(),
+            Some("Documents/a.txt")
+        );
+        assert_eq!(
+            guest_to_host_rel("Music/a.mp3").as_deref(),
+            Some("Music/a.mp3")
+        );
+        assert_eq!(
+            guest_to_host_rel("Recordings/a.m4a").as_deref(),
+            Some("Music/Recordings/a.m4a")
+        );
+        assert_eq!(
+            guest_to_host_rel("Podcasts/a.mp3").as_deref(),
+            Some("Music/Podcasts/a.mp3")
+        );
+        assert_eq!(
+            guest_to_host_rel("Ringtones/a.ogg").as_deref(),
+            Some(".local/share/droidlinux/media/Ringtones/a.ogg")
+        );
+        assert_eq!(
+            guest_to_host_rel("Notifications/a.ogg").as_deref(),
+            Some(".local/share/droidlinux/media/Notifications/a.ogg")
+        );
+        assert_eq!(
+            guest_to_host_rel("Alarms/a.ogg").as_deref(),
+            Some(".local/share/droidlinux/media/Alarms/a.ogg")
+        );
+        assert_eq!(
+            guest_to_host_rel("Android/media/com.example.app/a").as_deref(),
+            Some(".local/share/droidlinux/Android/media/com.example.app/a")
+        );
+        assert_eq!(
+            guest_to_host_rel("Projects/a").as_deref(),
+            Some("Projects/a")
+        );
+        assert_eq!(guest_to_host_rel("Downloads/a"), None);
+        assert_eq!(guest_to_host_rel("Videos/a"), None);
+        assert_eq!(guest_to_host_rel(".local/share/droidlinux"), None);
+        assert_eq!(host_to_guest_rel("Downloads/file.zip"), "Download/file.zip");
+        assert_eq!(host_to_guest_rel("Pictures/DCIM/a.jpg"), "DCIM/a.jpg");
+        assert_eq!(host_to_guest_rel("Pictures/a.jpg"), "Pictures/a.jpg");
+        assert_eq!(host_to_guest_rel("Videos/a.mp4"), "Movies/a.mp4");
+        assert_eq!(
+            host_to_guest_rel("Music/Recordings/a.m4a"),
+            "Recordings/a.m4a"
+        );
+        assert_eq!(host_to_guest_rel("Music/Podcasts/a.mp3"), "Podcasts/a.mp3");
+        assert_eq!(
+            host_to_guest_rel(".local/share/droidlinux/Android/media/com.example.app/a"),
+            "Android/media/com.example.app/a"
+        );
+        assert_eq!(
+            host_to_guest_rel(".local/share/droidlinux/media/Ringtones/a.ogg"),
+            "Ringtones/a.ogg"
+        );
+        assert!(hidden_host_root_name("Download"));
+        assert!(hidden_host_root_name("Downloads"));
+        assert!(hidden_host_root_name("Android"));
+        assert!(hidden_host_root_name(".local"));
+        assert!(!hidden_host_root_name("Projects"));
+        assert_eq!(
+            host_rel("0/Download/file").as_deref(),
+            Some("Downloads/file")
+        );
+        assert_eq!(host_rel("0").as_deref(), Some(""));
+        assert_eq!(host_rel("").as_deref(), Some(""));
+        assert_eq!(host_rel("Download/file"), None);
+    }
+
+    #[test]
     fn policy_blocks_arbitrary_home_paths_for_apps() {
         let mut p = Policer::new(None);
         p.packages.insert(10_001, vec!["com.example.app".into()]);
-        assert!(p.allowed(0, "Projects/secret.txt", true));
-        assert!(p.allowed(10_001, "", false));
-        assert!(p.allowed(10_001, "Android", false));
-        assert!(p.allowed(10_001, "Android/media/com.example.app", true));
-        assert!(p.allowed(10_001, "Android/media/com.example.app/backup.db", true));
-        assert!(!p.allowed(10_001, "Projects/secret.txt", false));
-        assert!(!p.allowed(10_001, "Android/media/other.pkg", true));
-        assert!(!p.allowed(10_001, "Android/data", true));
-        assert!(p.child_visible(10_001, "", "Android"));
-        assert!(!p.child_visible(10_001, "", "Projects"));
+        assert!(p.allowed(0, "Projects/secret.txt", "Projects/secret.txt", true));
+        assert!(p.allowed(10_001, "", "", false));
+        assert!(p.allowed(10_001, "Android", ".local/share/droidlinux/Android", false));
+        assert!(p.allowed(
+            10_001,
+            "Android/media/com.example.app",
+            ".local/share/droidlinux/Android/media/com.example.app",
+            true
+        ));
+        assert!(p.allowed(
+            10_001,
+            "Android/media/com.example.app/backup.db",
+            ".local/share/droidlinux/Android/media/com.example.app/backup.db",
+            true
+        ));
+        assert!(!p.allowed(10_001, "Projects/secret.txt", "Projects/secret.txt", false));
+        assert!(!p.allowed(
+            10_001,
+            "Android/media/other.pkg",
+            ".local/share/droidlinux/Android/media/other.pkg",
+            true
+        ));
+        assert!(!p.allowed(
+            10_001,
+            "Android/data",
+            ".local/share/droidlinux/Android/data",
+            true
+        ));
+        assert!(p.child_visible(10_001, "", "Android", ".local/share/droidlinux/Android"));
+        assert!(!p.child_visible(10_001, "", "Projects", "Projects"));
     }
 }

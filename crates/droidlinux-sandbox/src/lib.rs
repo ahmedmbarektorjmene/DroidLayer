@@ -14,6 +14,7 @@ pub mod cgroup;
 pub mod fuse;
 pub mod property;
 pub mod session;
+pub mod storage;
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;

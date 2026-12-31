@@ -6,6 +6,7 @@
 //! Android scoped storage therefore remains enforced while the picker is the
 //! native desktop dialog.
 
+use droidlinux_sandbox::storage;
 use serde_json::{Value as JsonValue, json};
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -239,19 +240,40 @@ fn primary_id_for(path: &Path) -> Option<String> {
         return Some("primary:".into());
     }
     let rel = path.strip_prefix(&home).ok()?;
-    let mut id = String::from("primary:");
-    let mut first = true;
+    let mut host_rel = String::new();
     for component in rel.components() {
         let Component::Normal(part) = component else {
             return None;
         };
-        if !first {
-            id.push('/');
+        if !host_rel.is_empty() {
+            host_rel.push('/');
         }
-        id.push_str(&part.to_string_lossy());
-        first = false;
+        host_rel.push_str(&part.to_string_lossy());
     }
-    Some(id)
+    let guest_rel = storage::host_to_guest_rel(&host_rel);
+    Some(format!("primary:{guest_rel}"))
+}
+
+fn guest_storage_logical(raw: &str) -> Result<Option<String>, String> {
+    if raw == "/storage/emulated/0" || raw == "/storage/emulated/0/" {
+        return Ok(Some(String::new()));
+    }
+    let Some(rest) = raw.strip_prefix("/storage/emulated/0/") else {
+        return Ok(None);
+    };
+    let mut logical = String::new();
+    for component in Path::new(rest).components() {
+        match component {
+            Component::Normal(part) => {
+                if !logical.is_empty() {
+                    logical.push('/');
+                }
+                logical.push_str(&part.to_string_lossy());
+            }
+            _ => return Err("invalid storage path".into()),
+        }
+    }
+    Ok(Some(logical))
 }
 
 /// Resolve a client-supplied path, rejecting relative paths and anything under
@@ -261,16 +283,10 @@ fn primary_id_for(path: &Path) -> Option<String> {
 /// confined to it.
 fn safe_path(raw: &str) -> Result<PathBuf, String> {
     let (p, under_home) = if let Some(home) = host_home() {
-        if raw == "/storage/emulated/0" {
-            (home, true)
-        } else if let Some(rest) = raw.strip_prefix("/storage/emulated/0/") {
-            let mut mapped = home.clone();
-            for component in Path::new(rest).components() {
-                match component {
-                    Component::Normal(part) => mapped.push(part),
-                    _ => return Err("invalid storage path".into()),
-                }
-            }
+        if let Some(logical) = guest_storage_logical(raw)? {
+            let rel = storage::guest_to_host_rel(&logical)
+                .ok_or_else(|| "invalid storage path".to_string())?;
+            let mapped = home.join(rel);
             (mapped, true)
         } else {
             (PathBuf::from(raw), false)
@@ -393,11 +409,19 @@ fn mime_for(path: &Path, is_dir: bool) -> String {
 
 fn doc_json(path: &Path) -> Result<JsonValue, String> {
     let md = fs::metadata(path).map_err(|e| format!("stat {}: {e}", path.display()))?;
-    let name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("")
-        .to_string();
+    let primary_id = primary_id_for(path);
+    let guest_name = primary_id
+        .as_deref()
+        .and_then(|id| id.strip_prefix("primary:"))
+        .and_then(|rel| rel.rsplit('/').next())
+        .filter(|name| !name.is_empty())
+        .map(str::to_string);
+    let name = guest_name.unwrap_or_else(|| {
+        path.file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("")
+            .to_string()
+    });
     let mtime_ms = md
         .modified()
         .ok()
@@ -406,7 +430,7 @@ fn doc_json(path: &Path) -> Result<JsonValue, String> {
         .unwrap_or(0);
     Ok(json!({
         "path": path.to_string_lossy(),
-        "primary_id": primary_id_for(path),
+        "primary_id": primary_id,
         "name": name,
         "is_dir": md.is_dir(),
         "size": md.len(),
@@ -417,16 +441,42 @@ fn doc_json(path: &Path) -> Result<JsonValue, String> {
 
 fn list_request(raw: &str) -> Result<Vec<JsonValue>, String> {
     let path = safe_path(raw)?;
-    let read = fs::read_dir(&path).map_err(|e| format!("read_dir {}: {e}", path.display()))?;
+    let home = host_home();
+    let is_home_root = home.as_ref().is_some_and(|home| {
+        path == *home
+            || fs::canonicalize(&path)
+                .ok()
+                .is_some_and(|real| real == *home)
+    });
     let mut entries: Vec<(String, PathBuf)> = Vec::new();
-    for entry in read.flatten() {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        entries.push((name, entry.path()));
+    if is_home_root {
+        let home = home.as_ref().unwrap();
+        let read = fs::read_dir(home).map_err(|e| format!("read_dir {}: {e}", home.display()))?;
+        for entry in read.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if storage::hidden_host_root_name(&name) {
+                continue;
+            }
+            entries.push((name, entry.path()));
+        }
+        for alias in storage::ALIASES {
+            let target = home.join(alias.host);
+            if target.exists() {
+                entries.push((alias.guest.to_string(), target));
+            }
+        }
+    } else {
+        let read = fs::read_dir(&path).map_err(|e| format!("read_dir {}: {e}", path.display()))?;
+        for entry in read.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            entries.push((name, entry.path()));
+        }
     }
     entries.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()));
     let mut out = Vec::new();
-    for (_, p) in entries {
-        if let Ok(doc) = doc_json(&p) {
+    for (name, p) in entries {
+        if let Ok(mut doc) = doc_json(&p) {
+            doc["name"] = json!(name);
             out.push(doc);
         }
     }
@@ -440,10 +490,27 @@ fn safe_child_name(name: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn guest_child_path(parent_logical: &str, name: &str) -> Result<PathBuf, String> {
+    let child_logical = if parent_logical.is_empty() {
+        name.to_string()
+    } else {
+        format!("{parent_logical}/{name}")
+    };
+    let rel = storage::guest_to_host_rel(&child_logical)
+        .ok_or_else(|| "invalid storage path".to_string())?;
+    let home = host_home().ok_or_else(|| "host home unavailable".to_string())?;
+    Ok(home.join(rel))
+}
+
 fn create_request(raw_parent: &str, name: &str, mime: &str) -> Result<JsonValue, String> {
     safe_child_name(name)?;
     let parent = safe_path(raw_parent)?;
-    let child = safe_path(&parent.join(name).to_string_lossy())?;
+    let child = if let Some(parent_logical) = guest_storage_logical(raw_parent)? {
+        guest_child_path(&parent_logical, name)?
+    } else {
+        parent.join(name)
+    };
+    let child = safe_path(&child.to_string_lossy())?;
     if mime == "vnd.android.document/directory" {
         fs::create_dir(&child).map_err(|e| format!("create directory: {e}"))?;
     } else {
@@ -469,10 +536,22 @@ fn delete_request(raw: &str) -> Result<(), String> {
 fn rename_request(raw: &str, new_name: &str) -> Result<JsonValue, String> {
     safe_child_name(new_name)?;
     let path = safe_path(raw)?;
-    let parent = path
-        .parent()
-        .ok_or_else(|| "path has no parent".to_string())?;
-    let dest = safe_path(&parent.join(new_name).to_string_lossy())?;
+    let dest = if let Some(logical) = guest_storage_logical(raw)? {
+        if logical.is_empty() {
+            return Err("cannot rename storage root".into());
+        }
+        let parent_logical = match logical.rsplit_once('/') {
+            Some((parent, _)) => parent,
+            None => "",
+        };
+        guest_child_path(parent_logical, new_name)?
+    } else {
+        let parent = path
+            .parent()
+            .ok_or_else(|| "path has no parent".to_string())?;
+        parent.join(new_name)
+    };
+    let dest = safe_path(&dest.to_string_lossy())?;
     fs::rename(&path, &dest).map_err(|e| format!("rename: {e}"))?;
     doc_json(&dest)
 }
@@ -649,6 +728,20 @@ mod tests {
         assert!(safe_path("/root/secret").is_err());
         assert!(safe_path("relative/file").is_err());
         assert!(safe_path("/tmp").is_ok());
+    }
+
+    #[test]
+    fn parses_guest_storage_paths() {
+        assert_eq!(
+            guest_storage_logical("/storage/emulated/0").unwrap(),
+            Some(String::new())
+        );
+        assert_eq!(
+            guest_storage_logical("/storage/emulated/0/Download/a.txt").unwrap(),
+            Some("Download/a.txt".into())
+        );
+        assert!(guest_storage_logical("/storage/emulated/0/../root").is_err());
+        assert!(guest_storage_logical("/home/user/file").unwrap().is_none());
     }
 
     #[test]
