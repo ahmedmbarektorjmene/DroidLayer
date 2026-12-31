@@ -17,7 +17,16 @@
 
 ## Current status
 
-- No remote build server or CI workflow is provisioned yet (blocker B8).
+- GitHub Actions workflow `.github/workflows/release.yml` runs only on version
+  tags (`v*`) or manual dispatch (never on ordinary commits); it builds the
+  installable Android image and single-file host binary, caches the baseline
+  SDK zip, Cargo/AOSP caches and build outputs, and uploads an artifact to the
+  rolling `latest` GitHub Release only when its checksum changed.
+- `scripts/build-image.sh` is the local/CI image builder. It reuses the cached
+  verified baseline archive, assembles the patched runtime bundle through
+  `scripts/assemble-bundle.sh`, optionally patches verified GApps at build
+  time, and emits a reproducible `DroidLayer-android-17-x86_64.tar.gz` with
+  `.sha256` and JSON metadata.
 - `toolchains.toml` records the verified local host toolchain and the Android
   SDK/NDK package pins used for Phase 1 validation. It is the seed for CI pins,
   not a claim that an AOSP build has run.

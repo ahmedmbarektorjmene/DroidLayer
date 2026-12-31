@@ -1,0 +1,166 @@
+name: Release DroidLayer image and binary
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: droidlayer-release
+  cancel-in-progress: false
+
+env:
+  IMAGE_NAME: DroidLayer-android-17-x86_64.tar.gz
+  IMAGE_SHA: DroidLayer-android-17-x86_64.tar.gz.sha256
+  IMAGE_META: DroidLayer-android-17-x86_64.json
+  BIN_NAME: droidlayer-linux-x86_64
+  RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || 'latest' }}
+
+jobs:
+  image:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            curl unzip zip python3 e2fsprogs android-sdk-libsparse-utils \
+            ca-certificates
+
+      - name: Restore source, payload and build caches
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/droidlayer
+            ~/.cargo/registry
+            ~/.cargo/git
+            ~/.proto
+            target
+            .phase2-work/aosp-cache
+            .phase2-work/bundle
+            .phase2-work/overlay-bundle
+            .phase2-work/build-*
+            .phase2-work/gpu-forward-target
+            .phase2-work/gpu-forward-build
+          key: droidlayer-image-${{ hashFiles('android/upstream.lock.toml', 'scripts/build-image.sh', 'scripts/assemble-bundle.sh', 'scripts/install-gapps.sh', 'scripts/patch-guest-*.sh', 'crates/droidlayer-runtime/**', 'android/**') }}
+          restore-keys: |
+            droidlayer-image-
+
+      - name: Install pinned proto toolchain
+        run: |
+          if ! command -v proto >/dev/null 2>&1; then
+            curl -fsSL https://moonrepo.dev/install/proto.sh | bash -s -- --yes
+          fi
+          echo "$HOME/.proto/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.proto/bin:$PATH"
+          scripts/setup-proto-tools.sh
+
+      - name: Build Android image
+        run: |
+          chmod +x scripts/*.sh
+          scripts/build-image.sh --prepare-baseline --build-guest --output dist
+
+      - name: Publish image only when changed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p previous
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release download "$RELEASE_TAG" --pattern "$IMAGE_SHA" --dir previous >/dev/null 2>&1 || true
+          else
+            gh release create "$RELEASE_TAG" \
+              --title "DroidLayer latest" \
+              --notes "Rolling release of the single-file DroidLayer host binary and installable Android 17 x86_64 image. Unchanged artifacts are not re-uploaded."
+          fi
+          new_sha="$(sha256sum "dist/$IMAGE_NAME" | awk '{print $1}')"
+          old_sha=""
+          if [[ -f "previous/$IMAGE_SHA" ]]; then
+            old_sha="$(awk '{print $1}' "previous/$IMAGE_SHA")"
+          fi
+          if [[ "$new_sha" == "$old_sha" ]]; then
+            echo "Image unchanged ($new_sha); skipping release upload."
+            exit 0
+          fi
+          echo "Publishing changed image ($new_sha)."
+          gh release upload "$RELEASE_TAG" \
+            "dist/$IMAGE_NAME" "dist/$IMAGE_SHA" "dist/$IMAGE_META" --clobber
+
+  binary:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            curl ca-certificates build-essential pkg-config \
+            libvulkan-dev libwayland-dev libxkbcommon-dev \
+            libcairo2-dev libpango1.0-dev libgdk-pixbuf-2.0-dev
+
+      - name: Restore cargo and binary caches
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+            .phase2-work/gpu-forward-target
+          key: droidlayer-binary-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'crates/**', 'android/gpu/forward/**') }}
+          restore-keys: |
+            droidlayer-binary-
+
+      - name: Build single-file binary
+        run: |
+          set -euo pipefail
+          cargo build --release --workspace --offline
+          mkdir -p embed dist .phase2-work/gpu-forward-target
+          CARGO_TARGET_DIR="$PWD/.phase2-work/gpu-forward-target" \
+            cargo build --manifest-path android/gpu/forward/Cargo.toml \
+            -p droidlayer-gpu-server --release --offline
+          g++ -std=c++17 -O2 -Wall -Wextra -Wno-unused-parameter \
+            android/graphics/host_allocator.cpp \
+            -o embed/droidlayer-gpu-allocator -lvulkan
+          cp target/release/droidlayerd embed/droidlayerd
+          cp target/release/droidlayer-presenter embed/droidlayer-presenter
+          cp target/release/droidlayer-sandbox embed/droidlayer-sandbox
+          cp .phase2-work/gpu-forward-target/release/droidlayer-gpu-server embed/droidlayer-gpu-server
+          DROIDLAYER_EMBED_BINARIES_DIR="$PWD/embed" \
+            cargo build --release -p DroidLayer --offline
+          cp target/release/droidlayer "dist/$BIN_NAME"
+          chmod 0755 "dist/$BIN_NAME"
+          (cd dist && sha256sum "$BIN_NAME" > "$BIN_NAME.sha256")
+          "dist/$BIN_NAME" version
+
+      - name: Publish binary only when changed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p previous
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release download "$RELEASE_TAG" --pattern "$BIN_NAME.sha256" --dir previous >/dev/null 2>&1 || true
+          else
+            gh release create "$RELEASE_TAG" \
+              --title "DroidLayer latest" \
+              --notes "Rolling release of the single-file DroidLayer host binary and installable Android 17 x86_64 image. Unchanged artifacts are not re-uploaded."
+          fi
+          new_sha="$(awk '{print $1}' "dist/$BIN_NAME.sha256")"
+          old_sha=""
+          if [[ -f "previous/$BIN_NAME.sha256" ]]; then
+            old_sha="$(awk '{print $1}' "previous/$BIN_NAME.sha256")"
+          fi
+          if [[ "$new_sha" == "$old_sha" ]]; then
+            echo "Binary unchanged ($new_sha); skipping release upload."
+            exit 0
+          fi
+          echo "Publishing changed binary ($new_sha)."
+          gh release upload "$RELEASE_TAG" \
+            "dist/$BIN_NAME" "dist/$BIN_NAME.sha256" --clobber

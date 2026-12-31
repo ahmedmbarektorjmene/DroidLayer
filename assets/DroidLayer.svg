@@ -1,0 +1,66 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" fill="none">
+    <defs>
+        <linearGradient id="bg" x1="230" y1="80" x2="810" y2="960" gradientUnits="userSpaceOnUse">
+            <stop stop-color="#171A20"/>
+            <stop offset="1" stop-color="#050607"/>
+        </linearGradient>
+        <linearGradient id="robot" x1="300" y1="290" x2="760" y2="610" gradientUnits="userSpaceOnUse">
+            <stop stop-color="#7AF56B"/>
+            <stop offset=".52" stop-color="#4DE85C"/>
+            <stop offset="1" stop-color="#16C95C"/>
+        </linearGradient>
+        <linearGradient id="topLayer" x1="270" y1="530" x2="790" y2="770" gradientUnits="userSpaceOnUse">
+            <stop stop-color="#7AF36A"/>
+            <stop offset=".52" stop-color="#4DE85D"/>
+            <stop offset="1" stop-color="#13C75D"/>
+        </linearGradient>
+        <linearGradient id="midLayer" x1="250" y1="650" x2="790" y2="900" gradientUnits="userSpaceOnUse">
+            <stop stop-color="#087C4D"/>
+            <stop offset=".5" stop-color="#0EAA62"/>
+            <stop offset="1" stop-color="#00523F"/>
+        </linearGradient>
+        <linearGradient id="bottomLayer" x1="250" y1="760" x2="790" y2="1010" gradientUnits="userSpaceOnUse">
+            <stop stop-color="#075B43"/>
+            <stop offset=".48" stop-color="#087D55"/>
+            <stop offset="1" stop-color="#003E35"/>
+        </linearGradient>
+        <filter id="shadow" x="100" y="400" width="824" height="620" color-interpolation-filters="sRGB" filterUnits="userSpaceOnUse">
+            <feGaussianBlur stdDeviation="20"/>
+        </filter>
+        <filter id="softShadow" x="180" y="520" width="664" height="430" color-interpolation-filters="sRGB" filterUnits="userSpaceOnUse">
+            <feGaussianBlur stdDeviation="13"/>
+        </filter>
+    </defs>
+
+    <!-- App tile -->
+    <rect x="86" y="86" width="852" height="852" rx="194" fill="url(#bg)"/>
+
+    <!-- Antennae -->
+    <g stroke="#62ED68" stroke-width="31" stroke-linecap="round">
+        <path d="M385 284 L323 199"/>
+        <path d="M639 284 L701 199"/>
+    </g>
+
+    <!-- Rear shadow beneath the stack -->
+    <path d="M164 679 L512 535 L860 679 L512 824 Z" fill="#001D18" opacity=".7" filter="url(#shadow)"/>
+
+    <!-- Bottom layer -->
+    <path d="M181 683 Q181 672 201 663 L481 546 Q512 533 543 546 L823 663 Q843 672 843 683 Q843 694 823 704 L543 839 Q512 854 481 839 L201 704 Q181 694 181 683 Z" fill="url(#bottomLayer)"/>
+
+    <!-- Middle layer -->
+    <path d="M181 594 Q181 583 201 574 L481 457 Q512 444 543 457 L823 574 Q843 583 843 594 Q843 605 823 615 L543 750 Q512 765 481 750 L201 615 Q181 605 181 594 Z" fill="url(#midLayer)"/>
+    <path d="M207 612 L485 742 Q512 754 539 742 L816 608" stroke="#19C477" stroke-opacity=".25" stroke-width="3"/>
+
+    <!-- Soft separation shadow -->
+    <path d="M180 501 L512 367 L844 501 L512 635 Z" fill="#001B16" opacity=".75" filter="url(#softShadow)"/>
+
+    <!-- Top floating layer -->
+    <path d="M181 497 Q181 485 202 476 L481 359 Q512 346 543 359 L822 476 Q843 485 843 497 Q843 508 822 518 L543 653 Q512 668 481 653 L202 518 Q181 508 181 497 Z" fill="url(#topLayer)"/>
+
+    <!-- Android head -->
+    <path d="M254 455 C254 341 346 249 512 249 C678 249 770 341 770 455 Z" fill="url(#robot)"/>
+
+    <!-- Eyes -->
+    <circle cx="391" cy="381" r="27" fill="#05090A"/>
+    <circle cx="633" cy="381" r="27" fill="#05090A"/>
+</svg>

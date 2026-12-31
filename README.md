@@ -1,4 +1,4 @@
-# DroidLayer (working name)
+# DroidLayer
 
 A Linux desktop runtime that executes genuine Android 17 applications as native
 Wayland windows, using the approved two-domain architecture: a glibc Rust host
@@ -187,90 +187,46 @@ recommended), and a network-free Cargo cache or network access.
     cargo build --workspace --offline
     cargo test --workspace --offline
 
-## Install the host runtime
+## Install DroidLayer
 
-Use the system installer to build/install `droidlayer`, `droidlayerd`,
-`droidlayer-presenter` and `droidlayer-sandbox`, install the
-`droidlayerd.service` systemd unit, and
-optionally initialize a per-user config:
+DroidLayer ships as one binary and one installable Android 17 x86_64 image on
+GitHub Releases. `scripts/install.sh` supports Arch, Fedora, Debian and their
+derivatives; it does not use a package manager or build a PKGBUILD.
 
-    # Regular user install into ~/.local/bin (with user systemd unit)
-    scripts/install-system.sh --bundle /path/to/runtime-bundle
+    # Install the latest single-file binary (user prefix ~/.local by default,
+    # or /usr/local when run as root; add --prefix PATH to override)
+    curl -fsSL https://raw.githubusercontent.com/ahmedmbarektorjmene/DroidLayer/main/scripts/install.sh | bash
 
-    # System-wide install (run as root, /usr/local prefix)
-    sudo scripts/install-system.sh
+    # Or from a checkout:
+    scripts/install.sh
+    scripts/install.sh --version latest --prefix "$HOME/.local" --enable-service
 
-    # Stage packaging files without touching the live system
-    scripts/install-system.sh --prefix /usr/local --destdir /tmp/stage --no-build
+The installer verifies the release SHA-256, installs `droidlayer`, the
+systemd user unit and the desktop/APK/MIME handlers. Launch `droidlayer` (or
+the DroidLayer desktop entry) to open the Material GUI. On first launch the
+installer UI lets you choose a released image from GitHub Releases or a local
+image archive, select rendering hardware (Software rendering, GPU 1/2/3),
+optionally enable Google Apps and select a LiteGapps archive to patch into the
+Android system during installation, and then shows download/install progress,
+verification results and actionable errors.
 
-    # Remove installed binaries and unit (config, data and APKs are preserved)
-    scripts/install-system.sh --uninstall
+Once Android is installed, the main window shows **Update** (new GitHub release
+images), **Apps** (launch, uninstall, or uninstall while keeping data), and
+**leftover-data apps** (apps that were uninstalled with retained data). The
+**Execute patches** option is present but disabled for now. The original CLI
+commands (`init`, `doctor`, `status`, `install`, `uninstall`, `launch`,
+`applications`, `apk inspect/check`, `shutdown`, `version`) remain available.
 
-`droidlayer init` installs the Android runtime bundle (default
-`/opt/droidlayer`) through `scripts/install.sh` and then writes the canonical
-Android runtime task list and boot properties from
-`packaging/droidlayer-config.toml.in`, so a fresh install starts a working
-session. Pass `--gapps --gapps-archive PATH` to include the verified Google
-Apps packages; `--apksigner PATH` overrides the auto-detected
-`android-tools`/SDK `apksigner`. Use `--force-config` with the installer to
-replace an existing config (for example a config created by an older build).
+For local development, `scripts/install-system.sh` builds the workspace and
+embeds the companion daemon/presenter/sandbox/GPU helpers into the single
+`droidlayer` binary before installing it. Image rebuilds are produced locally
+or in GitHub Actions with `scripts/build-image.sh` (cached baseline/source
+downloads; publishes the image only when its checksum changes):
 
-Installed APKs get a managed desktop entry under
-`$XDG_DATA_HOME/applications/droidlayer-<package>.desktop` (default
-`~/.local/share/applications`). The default config path is
-`$XDG_CONFIG_HOME/droidlayer/config.toml` (normally
-`~/.config/droidlayer/config.toml`), used automatically by the CLI and daemon
-without `--config`; shortcuts omit `--config` when they use that default.
-Installing/updating a package rewrites the
-entry with its current label, launcher activity, and the APK's best raster
-application icon (extracted to
-`$XDG_DATA_HOME/icons/hicolor/256x256/apps/droidlayer-<package>.*`, with a
-theme fallback when the APK has no raster icon); uninstalling removes both the
-entry and its icon. Shortcut launches use the installed
-`droidlayer launch <package>` command, so the daemon must be
-running (`systemctl --user start droidlayerd`). Launching an app also starts
-`droidlayer-presenter`, which opens its native Wayland window on the host
-compositor and closes when the app is uninstalled or the daemon stops.
-
-Toolchain (pinned in `.prototools`, plugins under `tools/proto/`):
-
-    scripts/setup-proto-tools.sh
-
-This runs `proto install` for the JDK, Android SDK build-tools 37.0.0,
-platform 37.0, NDK r30, and DEX tools into `~/.proto` (never into
-`.phase1-work`, `.phase2-work`, or `/tmp`), and restores the NDK ZIP's
-relative symlinks that proto's unpacker currently skips. Jar-only tools are launched via the wrappers in
-`tools/bin/` (for example `tools/bin/baksmali`); build scripts prefer the
-proto-managed `aidl`, `d8`, `apksigner`, `zipalign`, `ndk-build`, and
-`android-platform` shims.
-
-Development payload and graphics HAL:
-
-    # One-time payload preparation (downloads official Android 17 SDK packages)
-    scripts/prepare-payload.sh
-    scripts/phase2/stage-dev-bundle.sh
-    scripts/phase2/run-milestone1.sh
-
-    # GPU forwarding: host Vulkan replay server/allocator + guest Vulkan ICD
-    scripts/build-gpu-forward.sh --install --stage
-
-    # Host-backed graphics HAL (allocator/mapper/composer) + probe
-    scripts/build-graphics-hal.sh --stage
-
-    # Guest helper jar (system_server launcher, host network agent)
-    scripts/build-guest-helpers.sh
-    # Native guest input bridge (Wayland presenter -> IInputManager)
-    scripts/build-input-bridge.sh --stage
-
-`scripts/install.sh` runs `scripts/patch-guest-network.sh` on the staged bundle
-so the deterministic host-network compatibility patches are applied (and
-verified idempotently) for both fresh installs and overlay merges.
-
-The staged bundle is a development view of the official prebuilt Android 17
-system image `CE2A.260420.051.A3` (revision 6), not a pinned-source AOSP build.
-The graphics AIDL headers for dev builds are generated from the matching
-Android 17 r1 interface commit because r2 added a field to `DisplayCommand`;
-production builds must rebuild HAL and payload together from the r2 pin.
+    scripts/build-image.sh --output dist
+    scripts/build-image.sh --prepare-baseline --build-guest --output dist
+    # Optional build-time GApps patch:
+    scripts/build-image.sh --gapps --archive /path/to/LiteGapps.zip
 
 ## Runtime domains and source rules
 

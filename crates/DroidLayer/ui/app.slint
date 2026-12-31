@@ -1,0 +1,309 @@
+import { Button, CheckBox, ComboBox, GroupBox, LineEdit, ProgressIndicator, ScrollView, VerticalBox, HorizontalBox, Palette } from "std-widgets.slint";
+
+export component AppWindow inherits Window {
+    title: "DroidLayer";
+    width: 980px;
+    height: 760px;
+    background: Palette.background;
+    in-out property <bool> installed: false;
+    in-out property <bool> busy: false;
+    in-out property <int> page: 0;
+    in-out property <string> status: "Ready";
+    in-out property <string> detail: "";
+    in-out property <float> progress: 0.0;
+    in-out property <string> error-text: "";
+    in-out property <[string]> releases: [];
+    in-out property <int> release-index: 0;
+    in-out property <bool> local-image-mode: false;
+    in-out property <string> local-image: "";
+    in-out property <[string]> hardware-options: ["Software rendering", "GPU 1", "GPU 2", "GPU 3"];
+    in-out property <int> hardware-index: 0;
+    in-out property <bool> gapps-enabled: false;
+    in-out property <string> gapps-path: "";
+    in-out property <string> gapps-status: "Optional: patch Google Apps into the Android system during installation.";
+    in-out property <[string]> apps: [];
+    in-out property <[string]> leftovers: [];
+    in-out property <string> installed-tag: "";
+    in-out property <string> update-status: "";
+    in-out property <string> selected-app: "";
+
+    callback refresh();
+    callback choose-local-image();
+    callback choose-gapps();
+    callback install();
+    callback check-updates();
+    callback update-image();
+    callback launch-app(string);
+    callback uninstall-app(string, bool);
+    callback delete-leftover(string);
+    callback execute-patches();
+
+    VerticalBox {
+        padding: 20px;
+        spacing: 14px;
+
+        HorizontalBox {
+            height: 56px;
+            spacing: 12px;
+            Text {
+                text: "DroidLayer";
+                font-size: 28px;
+                font-weight: 700;
+                vertical-alignment: center;
+                horizontal-alignment: left;
+            }
+            Rectangle { horizontal-stretch: 1; }
+            Text {
+                text: root.installed-tag;
+                color: Palette.foreground;
+                vertical-alignment: center;
+            }
+        }
+
+        if root.page == 0 : VerticalBox {
+            spacing: 12px;
+            Text {
+                text: "Android image setup";
+                font-size: 20px;
+                font-weight: 600;
+            }
+            Text {
+                text: "Choose a released Android 17 x86_64 image or a local image archive, select rendering hardware, and install Android into your user directory.";
+                wrap: word-wrap;
+                color: Palette.foreground;
+            }
+            GroupBox {
+                title: "Android image source";
+                VerticalBox {
+                    spacing: 8px;
+                    HorizontalBox {
+                        spacing: 8px;
+                        CheckBox {
+                            text: "Use local image file instead of GitHub release";
+                            checked: root.local-image-mode;
+                            toggled => { root.local-image-mode = self.checked; }
+                        }
+                    }
+                    if root.local-image-mode : HorizontalBox {
+                        spacing: 8px;
+                        LineEdit {
+                            text <=> root.local-image;
+                            placeholder-text: "/path/to/DroidLayer-android-17-x86_64.tar.gz";
+                            horizontal-stretch: 1;
+                        }
+                        Button {
+                            text: "Browse...";
+                            enabled: !root.busy;
+                            clicked => { root.choose-local-image(); }
+                        }
+                    }
+                    if !root.local-image-mode : VerticalBox {
+                        spacing: 6px;
+                        ComboBox {
+                            model: root.releases;
+                            current-index <=> root.release-index;
+                            enabled: !root.busy && root.releases.length > 0;
+                        }
+                        Button {
+                            text: "Refresh release list";
+                            enabled: !root.busy;
+                            clicked => { root.refresh(); }
+                        }
+                    }
+                }
+            }
+            GroupBox {
+                title: "Rendering hardware";
+                VerticalBox {
+                    spacing: 8px;
+                    ComboBox {
+                        model: root.hardware-options;
+                        current-index <=> root.hardware-index;
+                        enabled: !root.busy;
+                    }
+                    Text {
+                        text: "Software rendering disables host GPU forwarding. GPU options use the selected DRM device when available.";
+                        wrap: word-wrap;
+                        color: Palette.foreground;
+                    }
+                }
+            }
+            GroupBox {
+                title: "Google Apps (optional)";
+                VerticalBox {
+                    spacing: 8px;
+                    CheckBox {
+                        text: "Enable Google Apps and patch them into the Android system";
+                        checked <=> root.gapps-enabled;
+                        enabled: !root.busy;
+                    }
+                    HorizontalBox {
+                        spacing: 8px;
+                        LineEdit {
+                            text <=> root.gapps-path;
+                            placeholder-text: "/path/to/LiteGapps-x86_64-17.0-20261204-official.zip";
+                            horizontal-stretch: 1;
+                            enabled: root.gapps-enabled && !root.busy;
+                        }
+                        Button {
+                            text: "Browse...";
+                            enabled: root.gapps-enabled && !root.busy;
+                            clicked => { root.choose-gapps(); }
+                        }
+                    }
+                    Text {
+                        text: root.gapps-status;
+                        wrap: word-wrap;
+                        color: Palette.foreground;
+                    }
+                }
+            }
+            if root.error-text != "" : Text {
+                text: root.error-text;
+                color: #b3261e;
+                wrap: word-wrap;
+            }
+            if root.busy : VerticalBox {
+                spacing: 6px;
+                ProgressIndicator {
+                    progress: root.progress;
+                }
+                Text {
+                    text: root.status;
+                    wrap: word-wrap;
+                }
+                Text {
+                    text: root.detail;
+                    wrap: word-wrap;
+                    color: Palette.foreground;
+                }
+            }
+            HorizontalBox {
+                spacing: 10px;
+                Button {
+                    text: "Install Android";
+                    enabled: !root.busy;
+                    clicked => { root.install(); }
+                }
+                Text {
+                    text: root.status;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                    wrap: word-wrap;
+                }
+            }
+        }
+
+        if root.page == 1 : VerticalBox {
+            spacing: 12px;
+            HorizontalBox {
+                spacing: 10px;
+                Button {
+                    text: "Check for updates";
+                    enabled: !root.busy;
+                    clicked => { root.check-updates(); }
+                }
+                Button {
+                    text: "Install update";
+                    enabled: !root.busy && root.update-status != "" && root.update-status != "Up to date";
+                    clicked => { root.update-image(); }
+                }
+                Button {
+                    text: "Execute patches (disabled)";
+                    enabled: false;
+                    clicked => { root.execute-patches(); }
+                }
+                Rectangle { horizontal-stretch: 1; }
+                Button {
+                    text: "Refresh";
+                    enabled: !root.busy;
+                    clicked => { root.refresh(); }
+                }
+            }
+            Text {
+                text: root.update-status;
+                wrap: word-wrap;
+                color: Palette.foreground;
+            }
+            if root.busy : VerticalBox {
+                spacing: 6px;
+                ProgressIndicator { progress: root.progress; }
+                Text { text: root.status; wrap: word-wrap; }
+                Text { text: root.detail; wrap: word-wrap; color: Palette.foreground; }
+            }
+            if root.error-text != "" : Text {
+                text: root.error-text;
+                color: #b3261e;
+                wrap: word-wrap;
+            }
+            HorizontalBox {
+                spacing: 12px;
+                VerticalBox {
+                    spacing: 8px;
+                    horizontal-stretch: 1;
+                    Text { text: "Installed Android apps"; font-size: 18px; font-weight: 600; }
+                    ScrollView {
+                        vertical-stretch: 1;
+                        VerticalBox {
+                            spacing: 6px;
+                            for app in root.apps : HorizontalBox {
+                                spacing: 8px;
+                                Text {
+                                    text: app;
+                                    horizontal-stretch: 1;
+                                    vertical-alignment: center;
+                                }
+                                Button {
+                                    text: "Launch";
+                                    enabled: !root.busy;
+                                    clicked => { root.launch-app(app); }
+                                }
+                                Button {
+                                    text: "Uninstall";
+                                    enabled: !root.busy;
+                                    clicked => { root.uninstall-app(app, false); }
+                                }
+                                Button {
+                                    text: "Uninstall + keep data";
+                                    enabled: !root.busy;
+                                    clicked => { root.uninstall-app(app, true); }
+                                }
+                            }
+                        }
+                    }
+                }
+                VerticalBox {
+                    spacing: 8px;
+                    horizontal-stretch: 1;
+                    Text { text: "Apps with leftover data"; font-size: 18px; font-weight: 600; }
+                    ScrollView {
+                        vertical-stretch: 1;
+                        VerticalBox {
+                            spacing: 6px;
+                            for pkg in root.leftovers : HorizontalBox {
+                                spacing: 8px;
+                                Text {
+                                    text: pkg;
+                                    horizontal-stretch: 1;
+                                    vertical-alignment: center;
+                                }
+                                Button {
+                                    text: "Delete data";
+                                    enabled: !root.busy;
+                                    clicked => { root.delete-leftover(pkg); }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        Rectangle { height: 1px; background: Palette.border; }
+        Text {
+            text: root.detail;
+            wrap: word-wrap;
+            color: Palette.foreground;
+        }
+    }
+}

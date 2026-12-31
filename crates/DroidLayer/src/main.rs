@@ -1,17 +1,16 @@
+mod gui;
+mod installer;
+
 use droidlayer_runtime::apk::{ApkInfo, inspect_apk, preflight_apk};
-use droidlayer_runtime::config::{
-    self, ResolvedConfig, default_config_path, render_default_config,
-};
+use droidlayer_runtime::config::{self, ResolvedConfig, default_config_path};
 use droidlayer_runtime::control::{ControlRequest, ControlResponse, StatusReport, send_request};
 use droidlayer_runtime::hostcheck;
 use droidlayer_runtime::layout::RuntimeLayout;
 use droidlayer_runtime::package::{PackageFormat, preflight_package};
 use std::fs;
 use std::io::IsTerminal;
-use std::os::unix::net::UnixStream;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Command, Stdio, exit};
-use std::time::{Duration, Instant};
 
 fn usage() -> ! {
     eprintln!("usage: droidlayer [--config PATH] <command>");
@@ -212,75 +211,7 @@ fn report_operation(label: &str, resp: ControlResponse) {
     }
 }
 
-fn find_daemon_bin() -> Option<PathBuf> {
-    if let Some(value) = std::env::var_os("DROIDLAYERD_BIN") {
-        let p = PathBuf::from(value);
-        if p.is_file() {
-            return Some(p);
-        }
-    }
-    if let Ok(exe) = std::env::current_exe() {
-        let exe = fs::canonicalize(&exe).unwrap_or(exe);
-        if let Some(dir) = exe.parent() {
-            let sibling = dir.join("droidlayerd");
-            if sibling.is_file() {
-                return Some(sibling);
-            }
-        }
-    }
-    if let Some(path) = std::env::var_os("PATH") {
-        for dir in std::env::split_paths(&path) {
-            let candidate = dir.join("droidlayerd");
-            if candidate.is_file() {
-                return Some(candidate);
-            }
-        }
-    }
-    None
-}
-
-fn ensure_daemon_running(layout: &RuntimeLayout, config_path: &Path) -> Result<(), String> {
-    if UnixStream::connect(layout.socket_path()).is_ok() {
-        return Ok(());
-    }
-    let daemon = find_daemon_bin().ok_or_else(|| {
-        "droidlayerd is not running and could not be found next to droidlayer or in PATH"
-            .to_string()
-    })?;
-    let mut cmd = Command::new(&daemon);
-    cmd.arg("--config")
-        .arg(config_path)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        cmd.process_group(0);
-    }
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| format!("start {}: {e}", daemon.display()))?;
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        if UnixStream::connect(layout.socket_path()).is_ok() {
-            return Ok(());
-        }
-        if let Ok(Some(status)) = child.try_wait() {
-            return Err(format!(
-                "droidlayerd exited during startup ({status}); see its log for details"
-            ));
-        }
-        if Instant::now() >= deadline {
-            return Err(format!(
-                "timed out waiting for droidlayerd ({}) to create {}",
-                daemon.display(),
-                layout.socket_path().display()
-            ));
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-}
+use installer::{ensure_daemon_running, find_daemon_bin};
 
 fn notify_desktop(summary: &str, body: &str, is_error: bool) {
     if std::io::stdin().is_terminal() || std::io::stdout().is_terminal() {
@@ -302,45 +233,6 @@ fn notify_desktop(summary: &str, body: &str, is_error: bool) {
 }
 
 const GAPPS_ARCHIVE_NAME: &str = "LiteGapps-x86_64-17.0-20261204-official.zip";
-
-fn find_install_script() -> Option<PathBuf> {
-    if let Some(value) = std::env::var_os("DROIDLAYER_INSTALL_SCRIPT") {
-        let path = PathBuf::from(value);
-        if path.is_file() {
-            return Some(path);
-        }
-        eprintln!(
-            "droidlayer init: DROIDLAYER_INSTALL_SCRIPT is not a file: {}",
-            path.display()
-        );
-        return None;
-    }
-
-    if let Ok(exe) = std::env::current_exe() {
-        let exe = fs::canonicalize(&exe).unwrap_or(exe);
-        if let Some(bin_dir) = exe.parent() {
-            // Repo checkout: target/{release,debug}/droidlayer -> scripts/install.sh.
-            for ancestor in bin_dir.ancestors().take(5) {
-                let candidate = ancestor.join("scripts").join("install.sh");
-                if candidate.is_file() {
-                    return Some(candidate);
-                }
-            }
-            // Installed prefix layout: <prefix>/bin/droidlayer -> <prefix>/share/droidlayer/install.sh.
-            let candidate = bin_dir
-                .join("..")
-                .join("share")
-                .join("droidlayer")
-                .join("install.sh");
-            if candidate.is_file() {
-                return Some(candidate);
-            }
-        }
-    }
-
-    let system = PathBuf::from("/usr/share/droidlayer/install.sh");
-    system.is_file().then_some(system)
-}
 
 fn resolve_path(path: PathBuf) -> PathBuf {
     if path.is_absolute() {
@@ -384,6 +276,7 @@ fn main() {
     let mut apksigner: Option<PathBuf> = None;
     let mut json = false;
     let mut keep_data = false;
+    let mut internal_daemon = false;
     let mut positional: Vec<String> = Vec::new();
     let mut i = 0usize;
     while i < args.len() {
@@ -421,6 +314,7 @@ fn main() {
             }
             "--json" => json = true,
             "--keep-data" | "-k" => keep_data = true,
+            "--internal-daemon" => internal_daemon = true,
             other if other.starts_with('-') => {
                 eprintln!("droidlayer: unknown option {other}");
                 usage();
@@ -429,87 +323,105 @@ fn main() {
         }
         i += 1;
     }
-    let Some(cmd) = positional.first() else {
-        usage();
-    };
     let config_path = config_path.unwrap_or_else(default_config_path);
+    if internal_daemon {
+        let daemon = match find_daemon_bin() {
+            Some(d) => d,
+            None => {
+                eprintln!("droidlayer: cannot locate droidlayerd");
+                exit(1);
+            }
+        };
+        let companions = match installer::prepare_embedded_companions() {
+            Ok(c) => c,
+            Err(e) => {
+                eprintln!("droidlayer: extract embedded helpers: {e}");
+                exit(1);
+            }
+        };
+        let mut cmd = Command::new(&daemon);
+        cmd.arg("--config").arg(&config_path);
+        for (var, path) in companions {
+            cmd.env(var, path);
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            let err = cmd.exec();
+            eprintln!("droidlayer: exec {}: {err}", daemon.display());
+            exit(1);
+        }
+        #[cfg(not(unix))]
+        {
+            match cmd.status() {
+                Ok(status) => exit(status.code().unwrap_or(1)),
+                Err(e) => {
+                    eprintln!("droidlayer: start {}: {e}", daemon.display());
+                    exit(1);
+                }
+            }
+        }
+    }
+    let Some(cmd) = positional.first() else {
+        if let Err(e) = gui::run() {
+            eprintln!("droidlayer: {e}");
+            exit(1);
+        }
+        return;
+    };
 
     match cmd.as_str() {
         "version" => {
             println!("droidlayer {}", env!("CARGO_PKG_VERSION"));
         }
         "init" => {
-            let bundle = bundle.unwrap_or_else(|| std::path::PathBuf::from("/opt/droidlayer/"));
-            if config_path.exists() && !force {
-                eprintln!(
-                    "droidlayer init: {} already exists (use --force to overwrite)",
-                    config_path.display()
-                );
-                exit(1);
-            }
+            let bundle = bundle.unwrap_or_else(installer::default_image_dir);
             let bundle_abs = resolve_path(bundle);
-
-            let mut gapps_archive = gapps_archive.map(resolve_path);
-            let want_gapps = gapps || gapps_archive.is_some();
-            if want_gapps && gapps_archive.is_none() {
-                gapps_archive = discover_gapps_archive();
+            if !bundle_abs.exists() {
+                eprintln!("droidlayer init: image not found: {}", bundle_abs.display());
+                exit(1);
             }
-            if want_gapps {
-                let Some(archive) = gapps_archive.as_ref() else {
-                    eprintln!(
-                        "droidlayer init: --gapps requires --gapps-archive PATH or LITEGAPPS_ARCHIVE"
-                    );
-                    exit(1);
-                };
-                if !archive.is_file() {
-                    eprintln!(
-                        "droidlayer init: GApps archive not found: {}",
-                        archive.display()
-                    );
-                    exit(1);
+            let gapps_archive = gapps_archive.map(resolve_path).or_else(|| {
+                if gapps {
+                    discover_gapps_archive()
+                } else {
+                    None
                 }
-            }
-
-            let Some(install_script) = find_install_script() else {
+            });
+            if (gapps || gapps_archive.is_some()) && gapps_archive.is_none() {
                 eprintln!(
-                    "droidlayer init: cannot find scripts/install.sh (searched repo checkout, prefix share directory and /usr/share/droidlayer)"
+                    "droidlayer init: --gapps requires --gapps-archive PATH or LITEGAPPS_ARCHIVE"
                 );
                 exit(1);
+            }
+            let mut opts = installer::InstallOptions {
+                gapps_archive,
+                apksigner: apksigner.map(resolve_path),
+                graphics_enabled: true,
+                force_config: force,
+                ..Default::default()
             };
-
-            let mut cmd = std::process::Command::new("bash");
-            cmd.arg(&install_script).env("PHASE2_BUNDLE", &bundle_abs);
-            if want_gapps {
-                cmd.arg("--gapps");
-                if let Some(archive) = gapps_archive.as_ref() {
-                    cmd.arg("--archive").arg(archive);
+            let mut progress = |msg: &str, _frac: f32| eprintln!("droidlayer init: {msg}");
+            match installer::install_image_at(
+                &bundle_abs,
+                &installer::default_image_dir(),
+                &config_path,
+                &opts,
+                &mut progress,
+            ) {
+                Ok(report) => {
+                    println!(
+                        "droidlayer init: installed Android image {}",
+                        report.source_tag
+                    );
+                    println!("wrote {}", config_path.display());
                 }
-            }
-            if let Some(signer) = apksigner.as_ref() {
-                cmd.arg("--apksigner").arg(resolve_path(signer.clone()));
-            }
-            match cmd.status() {
-                Ok(status) if status.success() => {
-                    println!("droidlayer init: bundle setup complete");
-                }
-                _ => {
-                    eprintln!("droidlayer init: bundle setup failed");
+                Err(e) => {
+                    eprintln!("droidlayer init: {e}");
                     exit(1);
                 }
             }
-
-            if let Some(parent) = config_path.parent() {
-                if let Err(e) = fs::create_dir_all(parent) {
-                    eprintln!("droidlayer init: create {}: {e}", parent.display());
-                    exit(1);
-                }
-            }
-            let text = render_default_config(&bundle_abs);
-            if let Err(e) = fs::write(&config_path, text) {
-                eprintln!("droidlayer init: write {}: {e}", config_path.display());
-                exit(1);
-            }
-            println!("wrote {}", config_path.display());
+            let _ = &mut opts;
         }
         "doctor" => {
             let cfg = match ResolvedConfig::load(&config_path) {

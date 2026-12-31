@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # Install or remove the DroidLayer host runtime system integration.
 #
-# Installs the host binaries (droidlayer, droidlayerd, droidlayer-presenter, droidlayer-sandbox) into
-# PREFIX/bin, installs a systemd user unit by default, and can initialize the
-# per-user config with --bundle. Installation is idempotent and replaces
-# binaries atomically. DESTDIR is supported for packaging and tests.
+# Installs the single-file droidlayer host binary (with embedded daemon,
+# presenter, sandbox and GPU helpers) into PREFIX/bin, installs a systemd user
+# unit by default, and can initialize the per-user config with --bundle.
+# Installation is idempotent and replaces binaries atomically. DESTDIR is
+# supported for packaging and tests.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -228,6 +229,7 @@ if [ "$UNINSTALL" -eq 1 ]; then
   for bin in droidlayer droidlayerd droidlayer-presenter droidlayer-sandbox; do
     rm -f "$BIN_DIR/$bin"
   done
+  rm -f "$(join_path "$PREFIX" share/icons/hicolor/scalable/apps)/droidlayer.svg"
   rm -f "$APPS_DIR/droidlayer-installer.desktop"
   rm -f "$MIME_DIR/droidlayer-installer.xml"
   if [ "$DO_SYSTEMD" -eq 1 ]; then
@@ -258,12 +260,26 @@ for bin in droidlayer droidlayerd droidlayer-presenter droidlayer-sandbox; do
   [ -x "$RELEASE_DIR/$bin" ] || die "missing $RELEASE_DIR/$bin (run without --no-build or build the workspace first)"
 done
 
-for bin in droidlayer droidlayerd droidlayer-presenter droidlayer-sandbox; do
-  install_atomic "$RELEASE_DIR/$bin" "$BIN_DIR/$bin" 0755
-done
+# Build the single-file binary with the companion helpers embedded.
+if [ "$DO_BUILD" -eq 1 ]; then
+  if [ "$OFFLINE" -eq 1 ]; then
+    (cd "$ROOT" && DROIDLAYER_EMBED_BINARIES_DIR="$RELEASE_DIR" cargo build --release -p DroidLayer --offline)
+  else
+    (cd "$ROOT" && DROIDLAYER_EMBED_BINARIES_DIR="$RELEASE_DIR" cargo build --release -p DroidLayer)
+  fi
+fi
+
+install_atomic "$RELEASE_DIR/droidlayer" "$BIN_DIR/droidlayer" 0755
 "$BIN_DIR/droidlayer" version >/dev/null || die "installed droidlayer binary failed to start"
-"$BIN_DIR/droidlayerd" --version >/dev/null || die "installed droidlayerd binary failed to start"
-"$BIN_DIR/droidlayer-presenter" --help >/dev/null || die "installed droidlayer-presenter binary failed to start"
+
+if [ -f "$ROOT/assets/DroidLayer.svg" ]; then
+  ICON_DIR="${DEST}${PREFIX%/}/share/icons/hicolor/scalable/apps"
+  if [ "$PREFIX" = "/" ]; then
+    ICON_DIR="${DEST}/share/icons/hicolor/scalable/apps"
+  fi
+  mkdir -p "$ICON_DIR"
+  install_atomic "$ROOT/assets/DroidLayer.svg" "$ICON_DIR/droidlayer.svg" 0644
+fi
 
 escaped_bin="$(printf '%s' "$BIN_REAL" | sed 's/[\\&|]/\\&/g')"
 if [ "$DO_SYSTEMD" -eq 1 ]; then

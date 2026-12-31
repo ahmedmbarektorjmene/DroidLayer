@@ -757,6 +757,28 @@ pub fn render_default_config(bundle: &Path) -> String {
     DEFAULT_CONFIG_TEMPLATE.replace("@BUNDLE@", &bundle)
 }
 
+/// Render the default configuration with the selected rendering hardware.
+/// Software rendering disables host GPU forwarding; a GPU selection sets the
+/// optional DRM PCI selector used by the GPU forwarding daemons.
+pub fn render_default_config_with_graphics(
+    bundle: &Path,
+    graphics_enabled: bool,
+    gpu_selector: Option<&str>,
+) -> String {
+    let mut text = render_default_config(bundle);
+    if !graphics_enabled {
+        text = text.replacen("enabled = true", "enabled = false", 1);
+    }
+    if let Some(selector) = gpu_selector.filter(|s| !s.is_empty()) {
+        let escaped = serde_json::to_string(selector).unwrap_or_else(|_| format!("{:?}", selector));
+        if let Some(pos) = text.find("[graphics]\n") {
+            let insert = pos + "[graphics]\n".len();
+            text.insert_str(insert, &format!("gpu_selector = {escaped}\n"));
+        }
+    }
+    text
+}
+
 /// Render a minimal version-1 config file.
 pub fn render_initial_config(bundle: &Path, tasks: &[TaskConfig]) -> String {
     let mut out = String::new();

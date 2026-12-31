@@ -6,7 +6,7 @@ PartOf=graphical-session.target
 
 [Service]
 Type=simple
-ExecStart=@BINDIR@/droidlayerd
+ExecStart=@BINDIR@/droidlayer --internal-daemon
 Restart=on-failure
 RestartSec=2
 TimeoutStopSec=15

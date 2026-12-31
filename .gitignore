@@ -7,8 +7,5 @@
 *.pyc
 *.swp
 .DS_Store
-packaging/droidlayer-0.1.0-2-x86_64.pkg.tar.zst
-packaging/droidlayer-gapps-0.1.0-2-x86_64.pkg.tar.zst
-packaging/pkg/
-packaging/src/
+/dist/
 LiteGapps-x86_64-17.0-20261204-official.zip

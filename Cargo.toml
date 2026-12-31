@@ -4,7 +4,7 @@ members = [
     "crates/droidlayer-sandbox",
     "crates/droidlayer-runtime",
     "crates/droidlayerd",
-    "crates/droidlayer-cli",
+    "crates/DroidLayer",
 ]
 
 [workspace.package]
