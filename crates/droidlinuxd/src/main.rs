@@ -559,6 +559,13 @@ done
 sleep 1
 /system/bin/cmd settings put system screen_off_timeout 2147483647
 /system/bin/cmd settings put global stay_on_while_plugged_in 7
+# Repair the device name persisted by an older emulator-identity first boot.
+current_name=$(/system/bin/cmd settings get global device_name 2>/dev/null || true)
+case "$current_name" in
+  *"Android SDK built"*|*emulator*|*Emulator*|sdk_gphone*)
+    /system/bin/cmd settings put global device_name "Googlebook Acer 14"
+    ;;
+esac
 exit 0
 "#;
         if let Err(e) = self.spawn_op_task(&id, "display-setup", script, Vec::new()) {

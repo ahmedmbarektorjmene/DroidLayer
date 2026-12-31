@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Make the guest fstab compatible with the no-device-mapper sandbox.
 #
-# The x86_64 emulator fstab marks the system partitions as dynamic "logical"
+# The x86_64 fstab marks the system partitions as dynamic "logical"
 # partitions. vold parses this fstab at startup and aborts when device-mapper
 # is unavailable, which in turn takes down system_server. The runtime bundle
 # already bind-mounts the system partitions, so remove only the logical flag
@@ -25,11 +25,9 @@ import sys
 from pathlib import Path
 
 bundle = Path(sys.argv[1]).resolve()
-fstabs = [bundle / "vendor" / "etc" / "fstab.ranchu"]
-# Include any other vendor fstab variant present in the staged bundle.
-for extra in sorted((bundle / "vendor" / "etc").glob("fstab.*")):
-    if extra not in fstabs:
-        fstabs.append(extra)
+fstabs = sorted((bundle / "vendor" / "etc").glob("fstab.*"))
+if not fstabs:
+    raise SystemExit("patch-guest-storage: missing vendor/etc/fstab.*")
 
 TARGET_MOUNTS = {"/system", "/vendor", "/product", "/system_dlkm", "/system_ext"}
 
@@ -59,16 +57,16 @@ for path in fstabs:
         tmp.write_text("".join(out), encoding="utf-8")
         tmp.replace(path)
 
-# Verify no logical flag remains on the managed fstab.
-fstab = bundle / "vendor" / "etc" / "fstab.ranchu"
-if not fstab.is_file():
-    raise SystemExit("patch-guest-storage: missing vendor/etc/fstab.ranchu")
-for line in fstab.read_text(encoding="utf-8").splitlines():
-    stripped = line.strip()
-    if not stripped or stripped.startswith("#"):
-        continue
-    fields = stripped.split()
-    if len(fields) >= 5 and fields[1] in TARGET_MOUNTS:
-        if "logical" in fields[4].split(","):
-            raise SystemExit(f"patch-guest-storage: logical flag remains: {line}")
+# Verify no logical flag remains on any managed vendor fstab.
+for fstab in fstabs:
+    for line in fstab.read_text(encoding="utf-8").splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        fields = stripped.split()
+        if len(fields) >= 5 and fields[1] in TARGET_MOUNTS:
+            if "logical" in fields[4].split(","):
+                raise SystemExit(
+                    f"patch-guest-storage: logical flag remains in {fstab.name}: {line}"
+                )
 PY

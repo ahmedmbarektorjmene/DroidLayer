@@ -1,0 +1,10 @@
+#!/bin/sh
+# Launch the proto-managed Android build-tools apksigner (declared in .prototools).
+set -eu
+root="${PROTO_HOME:-$HOME/.proto}"
+tool="$(find "$root/tools/android-build-tools" -maxdepth 2 -type f -name apksigner 2>/dev/null | sort -V | tail -n 1)"
+if [ -z "$tool" ]; then
+  echo "apksigner: not installed; run 'proto install' from the repository root" >&2
+  exit 1
+fi
+exec "$tool" "$@"

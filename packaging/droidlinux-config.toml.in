@@ -120,11 +120,6 @@ env = { LD_PRELOAD = "/system/lib64/libdroidlinux_keystore_sid_preload.so" }
 property_permissions = ["keystore.*"]
 
 [[tasks]]
-id = "gnss_hal"
-program = "/vendor/bin/hw/android.hardware.gnss-service.ranchu"
-profile = "system"
-
-[[tasks]]
 id = "audio_hal"
 program = "/vendor/bin/hw/android.hardware.audio.service"
 profile = "system"
