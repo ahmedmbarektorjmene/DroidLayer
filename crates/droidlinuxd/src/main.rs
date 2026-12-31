@@ -1330,6 +1330,7 @@ exec /system/bin/cmd package install-commit "$session"
                 .clone()
                 .unwrap_or_else(|| pf.package_name.clone());
             let msg = format!("installed {label}");
+            desktop::refresh_desktop_caches();
             self.log(
                 "INFO",
                 &format!(
@@ -1606,6 +1607,7 @@ fi
                 }
             };
             self.stop_presenters_for_package(package, "application uninstalled");
+            desktop::refresh_desktop_caches();
             let msg = format!("uninstalled {label}");
             self.log(
                 "INFO",
@@ -1885,6 +1887,7 @@ fi
                             .map(|o| o.describe())
                             .collect();
                         if !changed.is_empty() {
+                            desktop::refresh_desktop_caches();
                             self.log(
                                 "INFO",
                                 &format!("desktop shortcuts synchronized: {}", changed.join("; ")),

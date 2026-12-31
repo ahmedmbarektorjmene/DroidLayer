@@ -11,6 +11,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 
 const FALLBACK_ICON: &str = "application-x-executable";
 const ENTRY_PREFIX: &str = "droidlinux-";
@@ -882,6 +883,31 @@ fn remove_app_at(paths: &DesktopPaths, package: &str) -> Result<ShortcutOutcome,
 pub fn remove_app(package: &str) -> Result<ShortcutOutcome, String> {
     let paths = DesktopPaths::from_env()?;
     remove_app_at(&paths, package)
+}
+
+/// Refresh desktop-environment caches after managed shortcuts or icons change
+/// so newly installed or reinstalled applications appear with their icon and
+/// without waiting for a session-wide menu rebuild.
+pub fn refresh_desktop_caches() {
+    let _ = Command::new("kbuildsycoca6")
+        .arg("--noincremental")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    if let Ok(paths) = DesktopPaths::from_env() {
+        let icons = paths.data_home.join("icons").join("hicolor");
+        if icons.is_dir() {
+            let _ = Command::new("gtk-update-icon-cache")
+                .arg("-f")
+                .arg("-t")
+                .arg(&icons)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
+    }
 }
 
 #[cfg(test)]
