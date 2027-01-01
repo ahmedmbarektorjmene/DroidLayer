@@ -1745,6 +1745,15 @@ exit 20
                 }
             }
         }
+        // Selected-path grants are appended by the unprivileged picker app.
+        // Normalize the shared file so picks work regardless of which uid
+        // created it in a previous session, while preserving existing grants.
+        let grants = dir.join("fs-grants");
+        let existing = fs::read(&grants).unwrap_or_default();
+        let _ = fs::remove_file(&grants);
+        if fs::write(&grants, existing).is_ok() {
+            let _ = fs::set_permissions(&grants, fs::Permissions::from_mode(0o666));
+        }
     }
 
     fn drop_controller(&mut self) {

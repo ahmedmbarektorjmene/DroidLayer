@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.droidlayer.files"
-    android:versionCode="2"
-    android:versionName="1.1">
+    android:versionCode="3"
+    android:versionName="1.2">
     <uses-sdk android:minSdkVersion="35" android:targetSdkVersion="37" />
     <application
         android:label="Files"
@@ -43,7 +43,14 @@
             android:name=".FilesProvider"
             android:authorities="com.android.externalstorage.documents;com.droidlayer.files.documents"
             android:exported="true"
-            android:grantUriPermissions="true" />
+            android:grantUriPermissions="true">
+            <!-- DocumentsContract.isDocumentUri() requires the provider to
+                 advertise the documents-provider interface, otherwise apps
+                 such as Obsidian refuse to resolve returned tree URIs. -->
+            <intent-filter>
+                <action android:name="android.content.action.DOCUMENTS_PROVIDER" />
+            </intent-filter>
+        </provider>
         <provider
             android:name=".ClipboardProvider"
             android:authorities="com.droidlayer.clipboard"
