@@ -213,6 +213,57 @@ fn binderfs_add_device(bdir: &Path, name: &str, rootfs: &Path) -> Result<(), Str
     Ok(())
 }
 
+fn mount_system_partition(rootfs: &Path, system_src: &Path) -> Result<(), String> {
+    // Android's /system lives on its own read-only partition, separate from
+    // /data. StorageManager.getPrimaryStorageSize() adds the statfs totals of
+    // Environment.getDataDirectory() and Environment.getRootDirectory(); when
+    // both are bind mounts of the same host filesystem, that total doubles the
+    // real device capacity (e.g. 512GB on a 256GB host disk) and inflates the
+    // reported system usage. Present /system as a small read-only volume and
+    // expose the bundle's top-level entries through read-only bind mounts, so
+    // no file content is copied and statfs reports a realistic system
+    // partition size. The size stays well below the host data filesystem's
+    // rounding boundary.
+    let system = rootfs.join("system");
+    fs::create_dir_all(&system).map_err(|e| format!("mkdir system: {e}"))?;
+    do_mount(
+        Some(Path::new("tmpfs")),
+        &system,
+        Some("tmpfs"),
+        0,
+        Some("mode=0755,size=3g"),
+    )?;
+    let mut entries: Vec<_> = fs::read_dir(system_src)
+        .map_err(|e| format!("read_dir {}: {e}", system_src.display()))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| format!("read_dir {}: {e}", system_src.display()))?;
+    entries.sort_by_key(|e| e.file_name());
+    for entry in entries {
+        let name = entry.file_name();
+        let src = entry.path();
+        let dst = system.join(&name);
+        let meta =
+            fs::symlink_metadata(&src).map_err(|e| format!("lstat {}: {e}", src.display()))?;
+        if meta.file_type().is_symlink() {
+            let target =
+                fs::read_link(&src).map_err(|e| format!("readlink {}: {e}", src.display()))?;
+            std::os::unix::fs::symlink(&target, &dst)
+                .map_err(|e| format!("symlink {} -> {}: {e}", dst.display(), target.display()))?;
+        } else {
+            if meta.is_dir() {
+                fs::create_dir_all(&dst).map_err(|e| format!("mkdir {}: {e}", dst.display()))?;
+            } else {
+                File::create(&dst)
+                    .map_err(|e| format!("create mountpoint {}: {e}", dst.display()))?;
+            }
+            do_mount(Some(&src), &dst, None, libc::MS_BIND | libc::MS_REC, None)?;
+            set_mount_readonly(&dst)?;
+        }
+    }
+    set_mount_readonly(&system)?;
+    Ok(())
+}
+
 fn setup_mounts(
     spec: &SandboxSpec,
     rootfs: &Path,
@@ -226,6 +277,7 @@ fn setup_mounts(
         "vendor",
         "apex",
         "linkerconfig",
+        "cache",
         "data",
         "dev",
         "proc",
@@ -264,7 +316,7 @@ fn setup_mounts(
                 .map_err(|e| format!("symlink {link} -> {target}: {e}"))?;
         }
     }
-    bind_mount(rootfs, &spec.bundle.system, "/system", true)?;
+    mount_system_partition(rootfs, &spec.bundle.system)?;
     bind_mount(rootfs, &spec.bundle.system_ext, "/system_ext", true)?;
     bind_mount(rootfs, &spec.bundle.product, "/product", true)?;
     bind_mount(rootfs, &spec.bundle.vendor, "/vendor", true)?;
@@ -324,6 +376,18 @@ fn setup_mounts(
         Some("tmpfs"),
         0,
         Some("mode=1777"),
+    )?;
+
+    // Android keeps a dedicated /cache partition. DiskStatsService and the
+    // framework storage diagnostics statfs this path; leaving it absent makes
+    // them report an invalid path and prevents cache accounting from working.
+    let cache = ensure_target(rootfs, "/cache", false)?;
+    do_mount(
+        Some(Path::new("tmpfs")),
+        &cache,
+        Some("tmpfs"),
+        0,
+        Some("mode=0770,size=512m"),
     )?;
 
     // Bind the host GPU/allocator Unix sockets into the sandbox. The host
@@ -2039,6 +2103,44 @@ fn handle_control_request(
     }
 }
 
+fn setup_storage_views() -> Result<(), String> {
+    // Mirror Android init's mount namespace setup for scoped storage. init
+    // bind-mounts /mnt/user onto /mnt/installer and /mnt/androidwritable as
+    // slave views, then exposes the per-user view at /storage in the root
+    // namespace. Without these mounts, Zygote's MOUNT_EXTERNAL_INSTALLER view
+    // (used by apps holding INSTALL_PACKAGES, including Play Store) bind-mounts
+    // an empty /mnt/installer/<user> onto /storage, hiding external storage from
+    // the process and making Environment.getExternalStorageState() report
+    // MEDIA_UNKNOWN.
+    for target in ["/mnt/installer", "/mnt/androidwritable"] {
+        let dst = Path::new(target);
+        do_mount(
+            Some(Path::new("/mnt/user")),
+            dst,
+            None,
+            libc::MS_BIND | libc::MS_REC,
+            None,
+        )?;
+        do_mount(None, dst, None, libc::MS_SLAVE, None)?;
+        do_mount(None, dst, None, libc::MS_SHARED, None)?;
+    }
+    do_mount(
+        Some(Path::new("/mnt/user/0")),
+        Path::new("/storage"),
+        None,
+        libc::MS_BIND | libc::MS_REC,
+        None,
+    )?;
+    do_mount(
+        None,
+        Path::new("/storage"),
+        None,
+        libc::MS_SLAVE | libc::MS_REC,
+        None,
+    )?;
+    Ok(())
+}
+
 fn run_supervisor(spec: SandboxSpec, control_fd: RawFd) -> Result<(), String> {
     if control_fd < 0 {
         return Err("invalid control fd".into());
@@ -2050,6 +2152,7 @@ fn run_supervisor(spec: SandboxSpec, control_fd: RawFd) -> Result<(), String> {
     install_stop_handlers();
     let abi = query_landlock_abi();
     provision_boot_data()?;
+    setup_storage_views()?;
     if let Some(home) = &spec.shared_home {
         crate::fuse::mount_host_home(home, "/data/media")?;
     }
