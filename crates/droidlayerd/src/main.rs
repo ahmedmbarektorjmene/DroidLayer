@@ -1716,6 +1716,58 @@ exit 20
         }
     }
 
+    fn handle_gsf_id(&mut self) -> ControlResponse {
+        if let Err(e) = self.ensure_android_session(std::time::Duration::from_secs(60)) {
+            return ControlResponse::error(format!("gsf-id: {e}"));
+        }
+        let id = self.allocate_op_id("gsf-id");
+        let stage_dir = match self.ensure_staging_dir(&id) {
+            Ok(d) => d,
+            Err(e) => return ControlResponse::error(format!("gsf-id: {e}")),
+        };
+        let guest_output = format!("/data/.droidlayer-staging/{id}/output");
+        let output_host = stage_dir.join("output");
+        let script = r#"out="$1"; exec >"$out" 2>&1
+i=0
+while [ "$i" -lt 30 ]; do
+  for db in /data/user/0/com.google.android.gms/databases/gservices.db /data/data/com.google.android.gms/databases/gservices.db /data/user/0/com.google.android.gsf/databases/gservices.db /data/data/com.google.android.gsf/databases/gservices.db; do
+    if [ -f "$db" ]; then
+      value=$(/system/bin/sqlite3 "$db" "select value from main where name='android_id';" 2>/dev/null)
+      if [ -n "$value" ]; then
+        printf '%s\n' "$value"
+        exit 0
+      fi
+    fi
+  done
+  i=$((i + 1))
+  /system/bin/sleep 1 2>/dev/null || sleep 1
+done
+exit 20
+"#;
+        if let Err(e) = self.spawn_op_task(&id, "gsf-id", script, vec![guest_output]) {
+            self.cleanup_staging_dir(&stage_dir);
+            return ControlResponse::error(format!("gsf-id: {e}"));
+        }
+        let completion = match self.wait_for_op(&id, std::time::Duration::from_secs(60)) {
+            Ok(c) => c,
+            Err(e) => {
+                self.cleanup_staging_dir(&stage_dir);
+                return ControlResponse::error(format!("gsf-id: {e}"));
+            }
+        };
+        let output = Self::read_op_output(&output_host);
+        self.cleanup_staging_dir(&stage_dir);
+        let value = output.lines().map(str::trim).find(|line| !line.is_empty());
+        if completion.code == Some(0) {
+            if let Some(value) = value {
+                return ControlResponse::message(value);
+            }
+        }
+        ControlResponse::error(
+            "gsf-id: not available yet; launch Android or the Play Store once, then retry",
+        )
+    }
+
     fn wm_dir(&self) -> PathBuf {
         self.layout.data_dir.join(".droidlayer-wm")
     }
@@ -2586,6 +2638,7 @@ exit 20
             }
             Ok(ControlRequest::ListApps) => self.handle_list_apps(false),
             Ok(ControlRequest::ListUserApps) => self.handle_list_apps(true),
+            Ok(ControlRequest::GsfId) => self.handle_gsf_id(),
             Err(e) => ControlResponse::error(format!("invalid request: {e}")),
         };
         if !shutdown_after {

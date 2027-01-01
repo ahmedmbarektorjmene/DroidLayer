@@ -888,6 +888,115 @@ pub fn list_user_apps(config_path: &Path) -> Result<Vec<String>, String> {
     parse_package_list(control_request(config_path, &ControlRequest::ListUserApps)?)
 }
 
+pub const PLAY_PROTECT_REGISTRATION_URL: &str = "https://www.google.com/android/uncertified/";
+
+pub fn gsf_id(config_path: &Path) -> Result<String, String> {
+    let response = control_request(config_path, &ControlRequest::GsfId)?;
+    if !response.ok {
+        return Err(response
+            .error
+            .unwrap_or_else(|| "could not read the GSF ID".to_string()));
+    }
+    let id = response
+        .message
+        .as_deref()
+        .unwrap_or("")
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or("");
+    if id.is_empty() {
+        return Err("Android did not report a Google Services Framework ID yet; launch Android or the Play Store once, then retry.".into());
+    }
+    if !id.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err(format!("Android reported an invalid GSF ID: {id}"));
+    }
+    Ok(id.to_string())
+}
+
+pub fn copy_to_clipboard(text: &str) -> Result<(), String> {
+    let candidates: [(&str, &[&str]); 3] = [
+        ("wl-copy", &["--type", "text/plain"]),
+        ("xclip", &["-selection", "clipboard"]),
+        ("xsel", &["--clipboard", "--input"]),
+    ];
+    let mut errors = Vec::new();
+    for (program, args) in candidates {
+        let mut child = match Command::new(program)
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+        {
+            Ok(child) => child,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                errors.push(format!("{program}: not found"));
+                continue;
+            }
+            Err(e) => {
+                errors.push(format!("{program}: {e}"));
+                continue;
+            }
+        };
+        if let Some(mut stdin) = child.stdin.take() {
+            if let Err(e) = stdin.write_all(text.as_bytes()) {
+                let _ = child.kill();
+                let _ = child.wait();
+                errors.push(format!("{program}: write clipboard: {e}"));
+                continue;
+            }
+        }
+        match child.wait() {
+            Ok(status) if status.success() => return Ok(()),
+            Ok(status) => errors.push(format!("{program}: exited with {status}")),
+            Err(e) => errors.push(format!("{program}: wait: {e}")),
+        }
+    }
+    Err(format!(
+        "no working clipboard command found ({})",
+        errors.join("; ")
+    ))
+}
+
+pub fn open_url(url: &str) -> Result<(), String> {
+    let mut errors = Vec::new();
+    for (program, args) in [("xdg-open", vec![url]), ("gio", vec!["open", url])] {
+        match Command::new(program)
+            .args(&args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+        {
+            Ok(status) if status.success() => return Ok(()),
+            Ok(status) => errors.push(format!("{program}: exited with {status}")),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                errors.push(format!("{program}: not found"));
+            }
+            Err(e) => errors.push(format!("{program}: {e}")),
+        }
+    }
+    Err(format!(
+        "could not open a web browser ({})",
+        errors.join("; ")
+    ))
+}
+
+pub fn register_device(config_path: &Path) -> Result<String, String> {
+    let id = gsf_id(config_path)?;
+    copy_to_clipboard(&id)
+        .map_err(|e| format!("GSF ID is {id}, but copying it to the clipboard failed: {e}"))?;
+    match open_url(PLAY_PROTECT_REGISTRATION_URL) {
+        Ok(()) => Ok(format!(
+            "Copied GSF ID {id} to the clipboard and opened Google Play Protect device registration."
+        )),
+        Err(e) => Err(format!(
+            "Copied GSF ID {id} to the clipboard, but opening the registration page failed: {e}"
+        )),
+    }
+}
+
 pub fn launch_app(config_path: &Path, package: &str) -> Result<String, String> {
     let resp = control_request(
         config_path,

@@ -49,6 +49,7 @@ fn hardware_selection(index: i32) -> (bool, Option<String>) {
 fn refresh_installed(ui: &AppWindow, config_path: &Path) {
     let state = installer::installed_state(config_path);
     ui.set_installed(state.installed);
+    ui.set_gapps_installed(state.installed && state.gapps);
     ui.set_page(if state.installed { 1 } else { 0 });
     if state.installed {
         let tag = state.source_tag.clone().unwrap_or_default();
@@ -357,6 +358,26 @@ pub fn run() -> Result<(), String> {
                     ui.set_update_status(SharedString::from("Up to date"));
                 }
                 finish(&weak2, result);
+            });
+        });
+    }
+    {
+        let weak = weak.clone();
+        let config_path = config_path.clone();
+        window.on_register_device(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            let weak = weak.clone();
+            let config_path = config_path.clone();
+            ui.set_busy(true);
+            ui.set_progress(0.0);
+            ui.set_status(SharedString::from(
+                "Reading Google Services Framework ID from Android...",
+            ));
+            ui.set_detail(SharedString::from(""));
+            ui.set_error_text(SharedString::from(""));
+            std::thread::spawn(move || {
+                let result = installer::register_device(&config_path);
+                finish(&weak, result);
             });
         });
     }

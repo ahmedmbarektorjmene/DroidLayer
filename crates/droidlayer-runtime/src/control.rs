@@ -34,6 +34,9 @@ pub enum ControlRequest {
     ListApps,
     /// List installed third-party (non-system) packages for the GUI.
     ListUserApps,
+    /// Read the Google Services Framework ID (GSF ID) from the running
+    /// Android session for Play Protect device registration.
+    GsfId,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -173,7 +176,9 @@ pub fn send_request(
         ControlRequest::Install { .. } => Duration::from_secs(150),
         ControlRequest::Launch { .. } => Duration::from_secs(90),
         ControlRequest::Uninstall { .. } => Duration::from_secs(90),
-        ControlRequest::ListApps | ControlRequest::ListUserApps => Duration::from_secs(60),
+        ControlRequest::ListApps | ControlRequest::ListUserApps | ControlRequest::GsfId => {
+            Duration::from_secs(60)
+        }
         _ => Duration::from_secs(5),
     };
     stream
@@ -248,6 +253,10 @@ mod tests {
                 ..
             }
         ));
+        assert_eq!(
+            serde_json::to_string(&ControlRequest::GsfId).unwrap(),
+            r#"{"cmd":"gsf_id"}"#
+        );
         assert!(serde_json::from_str::<ControlRequest>(r#"{"cmd":"bogus"}"#).is_err());
     }
 
