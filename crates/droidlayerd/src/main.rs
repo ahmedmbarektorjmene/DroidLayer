@@ -1731,9 +1731,11 @@ exit 20
             for entry in entries.flatten() {
                 let name = entry.file_name();
                 let name = name.to_string_lossy();
+                // portal.sock and clipboard.sock belong to persistent host
+                // brokers started before sessions; removing them here breaks
+                // the file picker and clipboard until the daemon restarts.
                 if name == "controller.sock"
                     || name == "input.sock"
-                    || name == "portal.sock"
                     || name.starts_with("clipboard-")
                     || name.starts_with("frame-")
                     || name.starts_with("display-")
