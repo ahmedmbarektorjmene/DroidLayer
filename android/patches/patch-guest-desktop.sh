@@ -102,13 +102,15 @@ REMOVE_DIRS = (
     "apex/com.android.ondevicepersonalization/priv-app/OnDevicePersonalization@*",
     "apex/com.android.ondevicepersonalization/app/FederatedCompute@*",
     "apex/com.android.rkpd/priv-app/rkpdapp@*",
-    # Bluetooth, Wi-Fi, NFC, UWB, tethering and cellular radios are outside the
+    # Bluetooth, NFC, UWB, tethering and cellular radios are outside the
     # desktop runtime scope. Remove their optional APK payloads; the exploded
-    # APEX framework jars remain for boot-classpath compatibility.
+    # APEX framework jars remain for boot-classpath compatibility. Keep the
+    # Wi-Fi resources package because SystemServer registers the genuine
+    # WifiManager service when android.hardware.wifi is advertised, and apps
+    # expect that service to exist even without a Wi-Fi radio.
     "apex/com.android.bt/app/Bluetooth@*",
     "apex/com.android.wifi/app/OsuLogin@*",
     "apex/com.android.wifi/app/WifiDialog@*",
-    "apex/com.android.wifi/priv-app/ServiceWifiResources@*",
     "apex/com.android.tethering/priv-app/TetheringNext@*",
     "apex/com.android.nfcservices/priv-app/NfcNciApex@*",
     "apex/com.android.uwb/priv-app/ServiceUwbResources@*",
@@ -175,11 +177,13 @@ REMOVE_DIRS = (
 
 # Individual files (not package directories) to remove: overlays and hardware
 # feature declarations for radios that are intentionally not part of scope.
+# Keep android.hardware.wifi.xml: advertising the Wi-Fi feature makes the
+# genuine SystemServer register WifiManager, which apps query unconditionally
+# even when no radio is present.
 REMOVE_FILES = (
     "product/overlay/UwbOverlay.apk",
     "vendor/etc/permissions/android.hardware.bluetooth.xml",
     "vendor/etc/permissions/android.hardware.bluetooth_le.xml",
-    "vendor/etc/permissions/android.hardware.wifi.xml",
     "vendor/etc/permissions/android.hardware.wifi.direct.xml",
     "vendor/etc/permissions/android.hardware.wifi.passpoint.xml",
     "vendor/etc/permissions/android.hardware.uwb.xml",
