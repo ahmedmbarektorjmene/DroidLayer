@@ -247,6 +247,7 @@ if [[ "$BUILD_GUEST" == 1 ]]; then
   [[ -x scripts/build-graphics-hal.sh ]] && scripts/build-graphics-hal.sh --stage
   if [[ -x scripts/build-audio-hal.sh ]]; then scripts/build-audio-hal.sh --stage; fi
   if [[ -x scripts/build-audio-bridge.sh ]]; then scripts/build-audio-bridge.sh; fi
+  if [[ -x scripts/build-dmabufheap.sh ]]; then scripts/build-dmabufheap.sh --stage; fi
 fi
 
 STAGED="$WORK_DIR/staged"

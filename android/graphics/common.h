@@ -55,6 +55,18 @@ constexpr size_t kCbOffLockedUsage = 68;
 constexpr uint32_t kAllocOpCreate = 1;
 constexpr uint32_t kAllocOpExport = 2;
 constexpr uint32_t kAllocOpDestroy = 3;
+// Allocate a linear, CPU-accessible dma-buf of an arbitrary size. Used by
+// the guest libdmabufheap replacement when /dev/dma_heap is not accessible
+// to the unprivileged sandbox user; the host performs the allocation through
+// the kernel udmabuf exporter.
+constexpr uint32_t kAllocOpCreateLinear = 4;
+
+struct AllocatorRequestLinear {
+    uint32_t op = kAllocOpCreateLinear;
+    uint32_t reserved = 0;
+    uint64_t size = 0;
+};
+static_assert(sizeof(AllocatorRequestLinear) == 16);
 
 struct AllocatorRequestCreate {
     uint32_t op = kAllocOpCreate;

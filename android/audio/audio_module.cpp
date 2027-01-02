@@ -21,6 +21,7 @@
 #include <ctime>
 #include <fcntl.h>
 #include <linux/futex.h>
+#include <atomic>
 #include <mutex>
 #include <string>
 #include <sys/mman.h>
@@ -148,7 +149,7 @@ struct dl_stream {
     uint64_t frames_written;
     uint64_t frames_read;
     uint64_t input_frames_lost;
-    bool in_standby;
+    std::atomic<bool> in_standby{false};
 };
 
 static dl_stream *stream_from_out(const audio_stream_out_t *s) {
@@ -294,8 +295,11 @@ static int common_set_format(audio_stream_t *, audio_format_t format) {
 }
 static int common_standby(audio_stream_t *stream) {
     dl_stream *s = stream_from_common(stream);
-    std::lock_guard<std::mutex> guard(s->lock);
-    s->in_standby = true;
+    s->in_standby.store(true, std::memory_order_release);
+    if (s->hdr) {
+        wake_futex(&s->hdr->write_pos);
+        wake_futex(&s->hdr->read_pos);
+    }
     return 0;
 }
 static int common_dump(const audio_stream_t *, int fd) {
@@ -334,23 +338,42 @@ static ssize_t out_write(audio_stream_out_t *stream, const void *buffer,
                          size_t bytes) {
     dl_stream *s = stream_from_out(stream);
     if (!s->hdr || bytes == 0) return bytes == 0 ? 0 : -ENODEV;
-    s->in_standby = false;
-    if (buffer_has_audio(buffer, bytes)) mark_active(s->hdr);
+    s->in_standby.store(false, std::memory_order_release);
+    if (!buffer_has_audio(buffer, bytes)) {
+        /* Silence is represented as an empty ring by the bridge, which
+         * zero-fills PipeWire buffers on demand. Dropping silence here keeps
+         * an idle playback thread from stalling on a full ring when no host
+         * PipeWire node is published. */
+        return static_cast<ssize_t>(bytes);
+    }
+    mark_active(s->hdr);
     const uint8_t *src = static_cast<const uint8_t *>(buffer);
     size_t remaining = bytes;
     const uint32_t frame = s->hdr->frame_bytes;
     const uint32_t capacity = s->hdr->capacity;
     uint8_t *data = reinterpret_cast<uint8_t *>(s->hdr) +
                     DL_AUDIO_HEADER_SIZE;
+    int stalled_waits = 0;
     while (remaining > 0) {
         uint32_t wp = __atomic_load_n(&s->hdr->write_pos, __ATOMIC_ACQUIRE);
         uint32_t rp = __atomic_load_n(&s->hdr->read_pos, __ATOMIC_ACQUIRE);
         if (__atomic_load_n(&s->hdr->closed, __ATOMIC_ACQUIRE)) return -ENODEV;
+        if (s->in_standby.load(std::memory_order_acquire)) return -ENODEV;
         uint32_t used = wp - rp;
         if (used >= capacity) {
+            /* Never block AudioFlinger indefinitely: a stalled consumer must
+             * not deadlock closeOutput()/requestExitAndWait(). After 100 ms
+             * drop the stale ring contents so fresh audio can proceed. */
+            if (++stalled_waits >= 5) {
+                __atomic_store_n(&s->hdr->read_pos, wp, __ATOMIC_RELEASE);
+                wake_futex(&s->hdr->read_pos);
+                stalled_waits = 0;
+                continue;
+            }
             wait_futex(&s->hdr->read_pos, rp, 20);
             continue;
         }
+        stalled_waits = 0;
         uint32_t space = capacity - used;
         uint32_t chunk = remaining < space ? static_cast<uint32_t>(remaining)
                                            : space;
@@ -466,7 +489,7 @@ static int in_set_gain(audio_stream_in_t *, float) { return 0; }
 static ssize_t in_read(audio_stream_in_t *stream, void *buffer, size_t bytes) {
     dl_stream *s = stream_from_in(stream);
     if (!s->hdr || bytes == 0) return bytes == 0 ? 0 : -ENODEV;
-    s->in_standby = false;
+    s->in_standby.store(false, std::memory_order_release);
     /* Mark capture active before waiting so the host bridge publishes the
      * PipeWire source node and feeds audio into the ring. */
     mark_active(s->hdr);
@@ -476,18 +499,30 @@ static ssize_t in_read(audio_stream_in_t *stream, void *buffer, size_t bytes) {
     const uint32_t capacity = s->hdr->capacity;
     const uint8_t *data = reinterpret_cast<const uint8_t *>(s->hdr) +
                           DL_AUDIO_HEADER_SIZE;
+    int empty_waits = 0;
     while (remaining > 0) {
         uint32_t rp = __atomic_load_n(&s->hdr->read_pos, __ATOMIC_ACQUIRE);
         uint32_t wp = __atomic_load_n(&s->hdr->write_pos, __ATOMIC_ACQUIRE);
         if (__atomic_load_n(&s->hdr->closed, __ATOMIC_ACQUIRE)) {
             return static_cast<ssize_t>(bytes - remaining);
         }
+        if (s->in_standby.load(std::memory_order_acquire)) {
+            memset(dst, 0, remaining);
+            return static_cast<ssize_t>(bytes);
+        }
         uint32_t avail = wp - rp;
         if (avail == 0) {
             mark_active(s->hdr);
+            /* If the host has no capture data, return silence rather than
+             * blocking the record thread (and its shutdown path) forever. */
+            if (++empty_waits >= 10) {
+                memset(dst, 0, remaining);
+                return static_cast<ssize_t>(bytes);
+            }
             wait_futex(&s->hdr->write_pos, wp, 20);
             continue;
         }
+        empty_waits = 0;
         uint32_t chunk = remaining < avail ? static_cast<uint32_t>(remaining)
                                            : avail;
         chunk -= chunk % frame;

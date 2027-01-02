@@ -131,12 +131,14 @@ id = "audio_hal"
 program = "/vendor/bin/hw/android.hardware.audio.service"
 profile = "system"
 capabilities = ["BLOCK_SUSPEND", "SYS_NICE"]
+restart = "on_failure"
 
 [[tasks]]
 id = "audioserver"
 program = "/system/bin/audioserver"
 profile = "system"
 capabilities = ["BLOCK_SUSPEND", "SYS_NICE", "WAKE_ALARM"]
+restart = "on_failure"
 
 [[tasks]]
 id = "sensors"
@@ -236,6 +238,14 @@ restart = "on_failure"
 [[tasks]]
 id = "mediametrics"
 program = "/system/bin/mediametrics"
+profile = "system"
+uid = 1013
+gid = 1013
+restart = "on_failure"
+
+[[tasks]]
+id = "mediacodeclist_generator"
+program = "/system/bin/mediacodeclist_generator"
 profile = "system"
 uid = 1013
 gid = 1013

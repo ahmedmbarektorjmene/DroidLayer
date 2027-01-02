@@ -36,6 +36,13 @@ namespace droidlayer::graphics {
 constexpr uint32_t kAllocOpCreate = 1;
 constexpr uint32_t kAllocOpExport = 2;
 constexpr uint32_t kAllocOpDestroy = 3;
+constexpr uint32_t kAllocOpCreateLinear = 4;
+struct AllocatorRequestLinear {
+    uint32_t op = kAllocOpCreateLinear;
+    uint32_t reserved = 0;
+    uint64_t size = 0;
+};
+static_assert(sizeof(AllocatorRequestLinear) == 16);
 struct AllocatorRequestCreate {
     uint32_t op = kAllocOpCreate;
     uint32_t width = 0;
@@ -561,6 +568,26 @@ void serveConnection(int sock) {
                 response.modifier = 0;
                 response.offset = 0;
                 response.size = actualSize;
+            } else {
+                response.status = fd;
+                fd = -1;
+            }
+        }
+    } else if (op == kAllocOpCreateLinear &&
+               received >= static_cast<ssize_t>(sizeof(AllocatorRequestLinear))) {
+        AllocatorRequestLinear req{};
+        std::memcpy(&req, request, sizeof(req));
+        constexpr uint64_t kMaxLinearAllocation = 1024ULL * 1024ULL * 1024ULL;
+        if (req.size == 0 || req.size > kMaxLinearAllocation) {
+            response.status = -EINVAL;
+        } else {
+            uint64_t stride = 0, offset = 0, size = 0, modifier = 0;
+            uint32_t fourcc = 0, modifierBacked = 0;
+            fd = createUdmabuf(req.size, &stride, &offset, &size, &modifier, &fourcc,
+                               &modifierBacked);
+            if (fd >= 0) {
+                response.status = 0;
+                response.size = size;
             } else {
                 response.status = fd;
                 fd = -1;
