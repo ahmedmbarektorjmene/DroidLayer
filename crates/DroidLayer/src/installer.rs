@@ -718,8 +718,8 @@ fn write_embedded(name: &str, bytes: &[u8]) -> Result<PathBuf, String> {
     let dir = embedded_bin_dir();
     fs::create_dir_all(&dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
     let dest = dir.join(name);
-    let needs_write = match fs::metadata(&dest) {
-        Ok(md) => md.len() != bytes.len() as u64,
+    let needs_write = match fs::read(&dest) {
+        Ok(existing) => existing != bytes,
         Err(_) => true,
     };
     if needs_write {

@@ -21,7 +21,6 @@
 #include <ctime>
 #include <fcntl.h>
 #include <linux/futex.h>
-#include <atomic>
 #include <mutex>
 #include <string>
 #include <sys/mman.h>
@@ -152,6 +151,13 @@ struct dl_stream {
     std::atomic<bool> in_standby{false};
 };
 
+static void notify_host(dl_stream *s) {
+    if (!s || s->fd < 0) return;
+    const uint8_t wake = 1;
+    ssize_t ignored = send(s->fd, &wake, 1, MSG_DONTWAIT | MSG_NOSIGNAL);
+    (void)ignored;
+}
+
 static dl_stream *stream_from_out(const audio_stream_out_t *s) {
     return reinterpret_cast<dl_stream *>(
             const_cast<audio_stream_out_t *>(s));
@@ -279,8 +285,8 @@ static uint32_t common_get_sample_rate(const audio_stream_t *) {
 }
 static int common_set_sample_rate(audio_stream_t *, uint32_t) { return 0; }
 static size_t common_get_buffer_size(const audio_stream_t *) {
-    /* 2048 S16 stereo frames. */
-    return 8192;
+    /* 1024 S16 stereo frames (~21 ms). */
+    return 4096;
 }
 static audio_channel_mask_t common_get_channels(const audio_stream_t *stream) {
     dl_stream *s = stream_from_common(stream);
@@ -347,6 +353,7 @@ static ssize_t out_write(audio_stream_out_t *stream, const void *buffer,
         return static_cast<ssize_t>(bytes);
     }
     mark_active(s->hdr);
+    notify_host(s);
     const uint8_t *src = static_cast<const uint8_t *>(buffer);
     size_t remaining = bytes;
     const uint32_t frame = s->hdr->frame_bytes;
@@ -493,6 +500,7 @@ static ssize_t in_read(audio_stream_in_t *stream, void *buffer, size_t bytes) {
     /* Mark capture active before waiting so the host bridge publishes the
      * PipeWire source node and feeds audio into the ring. */
     mark_active(s->hdr);
+    notify_host(s);
     uint8_t *dst = static_cast<uint8_t *>(buffer);
     size_t remaining = bytes;
     const uint32_t frame = s->hdr->frame_bytes;
@@ -607,10 +615,10 @@ static size_t dev_get_input_buffer_size(const audio_hw_device_t *,
                                         const struct audio_config *config) {
     if (config && config->sample_rate > 0 &&
         config->channel_mask != 0) {
-        /* Keep the same 8192-byte ceiling used for streams. */
-        return 8192;
+        /* Keep the same 4096-byte ceiling used for streams. */
+        return 4096;
     }
-    return 8192;
+    return 4096;
 }
 static int dev_open_output_stream(audio_hw_device_t *dev,
                                   audio_io_handle_t, audio_devices_t devices,

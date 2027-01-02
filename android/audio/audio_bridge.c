@@ -255,13 +255,15 @@ static void on_stream_process(void *data) {
         pw_stream_queue_buffer(s->pw, b);
         return;
     }
-    uint32_t target = max_bytes;
-    if (b->requested) {
-        uint64_t requested = (uint64_t)b->requested * frame;
-        if (requested < target) target = (uint32_t)requested;
+    uint32_t frames = max_bytes / frame;
+    if (b->requested && b->requested < frames) {
+        frames = (uint32_t)b->requested;
     }
-    target -= target % frame;
-    if (target == 0) target = max_bytes;
+    /* Never pull huge chunks out of the ring at once: keep the host-side
+     * latency bounded even if PipeWire reports a large maximum buffer. */
+    if (frames > 1024) frames = 1024;
+    if (frames == 0) frames = 1;
+    uint32_t target = frames * frame;
     uint8_t *dst = (uint8_t *)d->data;
     struct dl_ring_header *hdr = s->hdr;
     uint32_t cap = s->capacity;
@@ -357,7 +359,7 @@ static void publish_stream(struct audio_stream *s) {
             PW_KEY_NODE_NAME, s->node_name,
             PW_KEY_NODE_DESCRIPTION, label,
             PW_KEY_NODE_NICK, label,
-            PW_KEY_NODE_LATENCY, "1024/48000",
+            PW_KEY_NODE_LATENCY, "256/48000",
             PW_KEY_NODE_RATE, "1/48000",
             NULL);
     if (!props) return;
@@ -443,12 +445,16 @@ static void stream_destroy(struct audio_stream *s) {
     free(s);
 }
 
+static uint64_t monotonic_ns(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+}
+
 static void on_activity_timer(void *data, uint64_t expirations) {
     (void)expirations;
     struct bridge *bridge = data;
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    uint64_t now = (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+    uint64_t now = monotonic_ns();
     for (struct audio_stream *s = bridge->streams; s; s = s->next) {
         if (!s->hdr || s->closing) continue;
         uint64_t last = __atomic_load_n(&s->hdr->last_active_ns,
@@ -469,7 +475,20 @@ static void on_client_io(void *data, int fd, uint32_t mask) {
     char buf[64];
     for (;;) {
         ssize_t n = recv(fd, buf, sizeof(buf), MSG_DONTWAIT);
-        if (n > 0) continue;
+        if (n > 0) {
+            /* The guest HAL sends a wake byte as soon as an active stream
+             * needs a PipeWire node; publish without waiting for the timer. */
+            if (!s->pw && !s->closing && s->hdr) {
+                uint64_t last = __atomic_load_n(&s->hdr->last_active_ns,
+                                                __ATOMIC_ACQUIRE);
+                uint64_t now = monotonic_ns();
+                if (last != 0 && now >= last &&
+                    now - last <= DL_AUDIO_IDLE_NS) {
+                    publish_stream(s);
+                }
+            }
+            continue;
+        }
         if (n < 0 && errno == EINTR) continue;
         if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return;
         /* EOF or error: the guest HAL closed this stream. */
@@ -699,7 +718,7 @@ int main(int argc, char **argv) {
         log_msg("cannot create audio activity timer");
         return 1;
     }
-    struct timespec activity_interval = { .tv_sec = 0, .tv_nsec = 50 * 1000 * 1000 };
+    struct timespec activity_interval = { .tv_sec = 0, .tv_nsec = 20 * 1000 * 1000 };
     pw_loop_update_timer(loop, bridge.activity_source, &activity_interval,
                          &activity_interval, false);
     log_msg("listening on %s", socket_path);
