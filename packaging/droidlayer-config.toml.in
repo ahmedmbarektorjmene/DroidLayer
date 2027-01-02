@@ -218,6 +218,30 @@ gid = 1046
 restart = "on_failure"
 
 [[tasks]]
+id = "media"
+program = "/system/bin/mediaserver"
+profile = "system"
+uid = 1013
+gid = 1013
+restart = "on_failure"
+
+[[tasks]]
+id = "mediaextractor"
+program = "/system/bin/mediaextractor"
+profile = "system"
+uid = 1044
+gid = 1044
+restart = "on_failure"
+
+[[tasks]]
+id = "mediametrics"
+program = "/system/bin/mediametrics"
+profile = "system"
+uid = 1013
+gid = 1013
+restart = "on_failure"
+
+[[tasks]]
 id = "surfaceflinger"
 program = "/system/bin/surfaceflinger"
 profile = "system"
