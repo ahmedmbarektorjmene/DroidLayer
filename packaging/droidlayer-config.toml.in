@@ -141,6 +141,12 @@ capabilities = ["BLOCK_SUSPEND", "SYS_NICE", "WAKE_ALARM"]
 restart = "on_failure"
 
 [[tasks]]
+id = "cameraserver"
+program = "/system/bin/cameraserver"
+profile = "system"
+restart = "on_failure"
+
+[[tasks]]
 id = "sensors"
 program = "/vendor/bin/hw/android.hardware.sensors-service.example"
 profile = "system"
