@@ -70,6 +70,10 @@ constexpr const char* kCompressionName = "android.hardware.graphics.common.Compr
 constexpr const char* kInterlacedName = "android.hardware.graphics.common.Interlaced";
 constexpr const char* kChromaSitingName = "android.hardware.graphics.common.ChromaSiting";
 
+// HAL_PIXEL_FORMAT_YV12 / AHARDWAREBUFFER_FORMAT_YV12 / DRM_FORMAT_YVU420.
+constexpr uint32_t kDrmFormatYvu420 = 0x32315659;
+constexpr uint32_t kYv12PlaneStrideAlign = 256;
+
 int bytesPerPixel(PixelFormat format) {
     switch (format) {
         case PixelFormat::RGBA_8888:
@@ -93,6 +97,7 @@ int bytesPerPixel(PixelFormat format) {
         case PixelFormat::BLOB:
         case PixelFormat::R_8:
         case PixelFormat::Y8:
+        case PixelFormat::YV12:
             return 1;
         case PixelFormat::IMPLEMENTATION_DEFINED:
             return 4;
@@ -121,6 +126,7 @@ bool formatSupported(PixelFormat format) {
         case PixelFormat::R_16_UINT:
         case PixelFormat::DEPTH_16:
         case PixelFormat::DEPTH_32F:
+        case PixelFormat::YV12:
             return true;
         default:
             return false;
@@ -143,6 +149,8 @@ uint32_t makeFourcc(PixelFormat format) {
             return 0x41424742;
         case PixelFormat::RGB_565:
             return 0x50424752;
+        case PixelFormat::YV12:
+            return kDrmFormatYvu420;
         default:
             return 0;
     }
@@ -164,6 +172,8 @@ uint32_t hostAhbFormat(PixelFormat format) {
             return 22;  // AHARDWAREBUFFER_FORMAT_R16G16B16A16_FLOAT
         case PixelFormat::RGBA_1010102:
             return 43;  // AHARDWAREBUFFER_FORMAT_R10G10B10A2_UNORM
+        case PixelFormat::YV12:
+            return kDrmFormatYvu420;  // AHARDWAREBUFFER_FORMAT_YV12
         default:
             return 0;
     }
@@ -185,6 +195,29 @@ uint32_t bytesPerHostAhbFormat(uint32_t ahbFormat) {
     }
 }
 
+struct Yv12Layout {
+    uint32_t lumaStride = 0;
+    uint32_t chromaStride = 0;
+    uint32_t chromaHeight = 0;
+    uint64_t lumaSize = 0;
+    uint64_t chromaSize = 0;
+    uint64_t totalSize = 0;
+};
+
+// Android YV12 is planar Y, Cr, Cb with no height alignment. Aligning the
+// luma stride to 256 keeps both chroma strides (half the luma stride) on the
+// host GPU's 128-byte linear pitch boundary.
+Yv12Layout yv12Layout(uint32_t width, uint32_t height) {
+    Yv12Layout layout;
+    layout.lumaStride = static_cast<uint32_t>(alignUp(width, kYv12PlaneStrideAlign));
+    layout.chromaStride = layout.lumaStride / 2;
+    layout.chromaHeight = (height + 1) / 2;
+    layout.lumaSize = static_cast<uint64_t>(layout.lumaStride) * height;
+    layout.chromaSize = static_cast<uint64_t>(layout.chromaStride) * layout.chromaHeight;
+    layout.totalSize = layout.lumaSize + 2 * layout.chromaSize;
+    return layout;
+}
+
 uint64_t configuredDrmModifier() {
     const char* env = std::getenv("DROIDLAYER_GFX_DRM_MODIFIER");
     if (!env || env[0] == '\0') return 0;
@@ -197,7 +230,7 @@ uint64_t configuredDrmModifier() {
 
 uint64_t chooseDrmModifier(PixelFormat format, uint64_t usage) {
     const bool cpuAccessible = (usage & 0xffULL) != 0;
-    if (cpuAccessible || format == PixelFormat::BLOB) return 0;
+    if (cpuAccessible || format == PixelFormat::BLOB || format == PixelFormat::YV12) return 0;
     return configuredDrmModifier();
 }
 
@@ -255,6 +288,34 @@ PlaneLayoutComponent makeComponent(PlaneLayoutComponentType type, int64_t offset
 
 std::vector<PlaneLayout> makePlaneLayouts(const BufferDescriptorInfo& desc, int bpp,
                                           uint32_t strideBytes, uint64_t planeSize) {
+    if (desc.format == PixelFormat::YV12) {
+        const Yv12Layout yuv = yv12Layout(desc.width, desc.height);
+        const uint32_t chromaWidth = (desc.width + 1) / 2;
+        auto plane = [](uint64_t offset, uint64_t size, uint32_t width, uint32_t height,
+                        uint32_t stride, int64_t hSub, int64_t vSub,
+                        PlaneLayoutComponentType component) {
+            PlaneLayout layout;
+            layout.offsetInBytes = offset;
+            layout.sampleIncrementInBits = 8;
+            layout.strideInBytes = stride;
+            layout.widthInSamples = width;
+            layout.heightInSamples = height;
+            layout.totalSizeInBytes = static_cast<int64_t>(size);
+            layout.horizontalSubsampling = hSub;
+            layout.verticalSubsampling = vSub;
+            layout.components.push_back(makeComponent(component, 0, 8));
+            return layout;
+        };
+        // Android YV12 stores the Cr (V) plane before the Cb (U) plane.
+        return {
+                plane(0, yuv.lumaSize, desc.width, desc.height, yuv.lumaStride, 1, 1,
+                      PlaneLayoutComponentType::Y),
+                plane(yuv.lumaSize, yuv.chromaSize, chromaWidth, yuv.chromaHeight,
+                      yuv.chromaStride, 2, 2, PlaneLayoutComponentType::CR),
+                plane(yuv.lumaSize + yuv.chromaSize, yuv.chromaSize, chromaWidth,
+                      yuv.chromaHeight, yuv.chromaStride, 2, 2, PlaneLayoutComponentType::CB),
+        };
+    }
     PlaneLayout layout;
     layout.offsetInBytes = 0;
     layout.sampleIncrementInBits = static_cast<int64_t>(bpp) * 8;
@@ -502,25 +563,49 @@ public:
                     destroyHostColorBuffer(response.handle);
                     return serviceError(AllocationError::NO_RESOURCES);
                 }
-                const uint32_t hostBpp = bytesPerHostAhbFormat(response.ahbFormat);
-                if (hostBpp == 0 || response.ahbFormat != ahbFormat ||
-                    response.stride < response.width * hostBpp ||
-                    response.stride % hostBpp != 0 ||
-                    static_cast<uint64_t>(response.stride) * response.height > response.size) {
-                    close(outFd);
-                    destroyHostColorBuffer(response.handle);
-                    return serviceError(AllocationError::NO_RESOURCES);
+                if (in_descriptor.format == PixelFormat::YV12) {
+                    const Yv12Layout layout = yv12Layout(in_descriptor.width, in_descriptor.height);
+                    if (response.ahbFormat != kDrmFormatYvu420 ||
+                        response.drmFourcc != kDrmFormatYvu420 ||
+                        response.stride != layout.lumaStride || response.offset != 0 ||
+                        response.size < layout.totalSize) {
+                        close(outFd);
+                        destroyHostColorBuffer(response.handle);
+                        return serviceError(AllocationError::NO_RESOURCES);
+                    }
+                    bufferFd = outFd;
+                    hostHandle = response.handle;
+                    resolvedFormat = response.ahbFormat;
+                    fourcc = response.drmFourcc;
+                    strideBytes = response.stride;
+                    offset = response.offset;
+                    allocationSize = response.size;
+                    planeSize = layout.lumaSize;
+                    reservedOffset = layout.totalSize;
+                    reservedSizeValue = 0;
+                    modifier = response.modifier;
+                    drmModifierBacked = response.drmModifierBacked != 0;
+                } else {
+                    const uint32_t hostBpp = bytesPerHostAhbFormat(response.ahbFormat);
+                    if (hostBpp == 0 || response.ahbFormat != ahbFormat ||
+                        response.stride < response.width * hostBpp ||
+                        response.stride % hostBpp != 0 ||
+                        static_cast<uint64_t>(response.stride) * response.height > response.size) {
+                        close(outFd);
+                        destroyHostColorBuffer(response.handle);
+                        return serviceError(AllocationError::NO_RESOURCES);
+                    }
+                    bufferFd = outFd;
+                    hostHandle = response.handle;
+                    resolvedFormat = response.ahbFormat;
+                    fourcc = response.drmFourcc;
+                    strideBytes = response.stride;
+                    offset = response.offset;
+                    allocationSize = response.size;
+                    planeSize = strideBytes * response.height;
+                    modifier = response.modifier;
+                    drmModifierBacked = response.drmModifierBacked != 0;
                 }
-                bufferFd = outFd;
-                hostHandle = response.handle;
-                resolvedFormat = response.ahbFormat;
-                fourcc = response.drmFourcc;
-                strideBytes = response.stride;
-                offset = response.offset;
-                allocationSize = response.size;
-                planeSize = strideBytes * response.height;
-                modifier = response.modifier;
-                drmModifierBacked = response.drmModifierBacked != 0;
             } else {
                 bufferFd = memfd_create("droidlayer-gfx-buf", MFD_CLOEXEC);
                 if (bufferFd < 0) return serviceError(AllocationError::NO_RESOURCES);
@@ -626,6 +711,11 @@ private:
         const uint64_t width = static_cast<uint64_t>(desc.width);
         const uint64_t height = static_cast<uint64_t>(desc.height);
         if (width > maxBytes || height > maxBytes) return false;
+        if (desc.format == PixelFormat::YV12) {
+            if (desc.layerCount != 1 || desc.reservedSize != 0) return false;
+            const Yv12Layout layout = yv12Layout(desc.width, desc.height);
+            return layout.totalSize > 0 && layout.totalSize <= maxBytes;
+        }
         const uint64_t strideBytes = alignUp(width * static_cast<uint64_t>(bpp), 64);
         if (strideBytes == 0 || height > maxBytes / strideBytes) return false;
         uint64_t total = strideBytes * height;

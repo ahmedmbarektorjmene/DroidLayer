@@ -74,6 +74,8 @@ pub struct Gralloc {
 const METADATA_PAGE_SIZE: usize = 256 + 32 * 1024;
 const METADATA_MAGIC: u32 = 0x4d455441; // "META"
 const METADATA_VERSION: u32 = 2;
+/// DRM_FORMAT_YVU420 / HAL_PIXEL_FORMAT_YV12: planar Y, Cr, Cb.
+const DRM_FORMAT_YVU420: u32 = 0x3231_5659;
 
 #[repr(C)]
 struct CbMetadataHeader {
@@ -147,15 +149,41 @@ pub unsafe fn gralloc(handle: *const NativeHandle) -> Gralloc {
             arrayPitch: 0,
             depthPitch: 0,
         }; MAX_PLANES];
-        planes[0].offset = offset;
-        planes[0].size = allocation_size;
-        planes[0].rowPitch = u64::from(stride);
+        let plane_count = if fourcc == DRM_FORMAT_YVU420 {
+            if stride % 2 != 0 {
+                rt::fail("invalid YV12 gralloc metadata stride");
+            }
+            let chroma_stride = u64::from(stride / 2);
+            let chroma_height = u64::from(height.div_ceil(2));
+            let luma_size = u64::from(stride) * u64::from(height);
+            let chroma_size = chroma_stride * chroma_height;
+            if luma_size + 2 * chroma_size > allocation_size {
+                rt::fail("YV12 gralloc metadata allocation is too small");
+            }
+            // Gralloc order follows the plane layouts: Y, Cr, Cb. The
+            // AHardwareBuffer import swaps to Vulkan's Y, Cb, Cr order.
+            planes[0].offset = offset;
+            planes[0].size = luma_size;
+            planes[0].rowPitch = u64::from(stride);
+            planes[1].offset = offset + luma_size;
+            planes[1].size = chroma_size;
+            planes[1].rowPitch = chroma_stride;
+            planes[2].offset = offset + luma_size + chroma_size;
+            planes[2].size = chroma_size;
+            planes[2].rowPitch = chroma_stride;
+            3
+        } else {
+            planes[0].offset = offset;
+            planes[0].size = allocation_size;
+            planes[0].rowPitch = u64::from(stride);
+            1
+        };
         Gralloc {
             fd: buffer_fd,
             fourcc,
             modifier,
             planes,
-            plane_count: 1,
+            plane_count,
         }
     }
 }

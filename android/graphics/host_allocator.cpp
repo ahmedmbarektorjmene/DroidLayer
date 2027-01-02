@@ -37,6 +37,7 @@ constexpr uint32_t kAllocOpCreate = 1;
 constexpr uint32_t kAllocOpExport = 2;
 constexpr uint32_t kAllocOpDestroy = 3;
 constexpr uint32_t kAllocOpCreateLinear = 4;
+constexpr uint32_t kDrmFormatYvu420 = 0x32315659u;
 struct AllocatorRequestLinear {
     uint32_t op = kAllocOpCreateLinear;
     uint32_t reserved = 0;
@@ -528,49 +529,81 @@ void serveConnection(int sock) {
         response.width = req.width;
         response.height = req.height;
         response.ahbFormat = req.ahbFormat;
-        FormatInfo fmt{};
-        if (!formatInfoForAhb(req.ahbFormat, &fmt)) {
+        if (req.width == 0 || req.height == 0 || req.width > 16384 || req.height > 16384) {
             response.status = -EINVAL;
-        } else if (req.width == 0 || req.height == 0 || req.width > 16384 || req.height > 16384) {
-            response.status = -EINVAL;
-        } else if (req.drmModifier != 0) {
-            uint32_t fourcc = 0;
-            uint64_t offset = 0, size = 0, modifier = 0;
-            fd = allocateVulkanBlockLinear(req.width, req.height, req.ahbFormat, req.drmModifier,
-                                           &response.handle, &fourcc, &response.stride, &offset,
-                                           &size, &modifier);
-            if (fd >= 0) {
-                response.status = 0;
-                response.drmFourcc = fourcc;
-                response.drmModifierBacked = 1;
-                response.modifier = modifier;
-                response.offset = offset;
-                response.size = size;
+        } else if (req.ahbFormat == kDrmFormatYvu420) {
+            if (req.drmModifier != 0) {
+                response.status = -EINVAL;
             } else {
-                response.status = fd;
-                fd = -1;
+                const uint64_t lumaStride = alignUp(req.width, 256);
+                const uint64_t chromaStride = lumaStride / 2;
+                const uint64_t chromaHeight = (static_cast<uint64_t>(req.height) + 1) / 2;
+                const uint64_t size =
+                        lumaStride * req.height + 2 * chromaStride * chromaHeight;
+                uint64_t stride = lumaStride;
+                uint64_t offset = 0, actualSize = 0, modifier = 0;
+                uint32_t fourcc = 0, modifierBacked = 0;
+                fd = createUdmabuf(size, &stride, &offset, &actualSize, &modifier, &fourcc,
+                                   &modifierBacked);
+                if (fd >= 0) {
+                    uint32_t handle = gNextHandle++;
+                    if (gNextHandle == 0) gNextHandle = 1;
+                    response.status = 0;
+                    response.handle = handle;
+                    response.stride = static_cast<uint32_t>(lumaStride);
+                    response.drmFourcc = kDrmFormatYvu420;
+                    response.drmModifierBacked = 0;
+                    response.modifier = 0;
+                    response.offset = 0;
+                    response.size = actualSize;
+                } else {
+                    response.status = fd;
+                    fd = -1;
+                }
             }
         } else {
-            uint64_t stride = alignUp(static_cast<uint64_t>(req.width) * fmt.bpp, 256);
-            const uint64_t size = stride * req.height;
-            uint64_t offset = 0, actualSize = 0, modifier = 0;
-            uint32_t modifierBacked = 0;
-            fd = createUdmabuf(size, &stride, &offset, &actualSize, &modifier, &fmt.fourcc,
-                               &modifierBacked);
-            if (fd >= 0) {
-                uint32_t handle = gNextHandle++;
-                if (gNextHandle == 0) gNextHandle = 1;
-                response.status = 0;
-                response.handle = handle;
-                response.stride = static_cast<uint32_t>(stride);
-                response.drmFourcc = fmt.fourcc;
-                response.drmModifierBacked = 0;
-                response.modifier = 0;
-                response.offset = 0;
-                response.size = actualSize;
+            FormatInfo fmt{};
+            if (!formatInfoForAhb(req.ahbFormat, &fmt)) {
+                response.status = -EINVAL;
+            } else if (req.drmModifier != 0) {
+                uint32_t fourcc = 0;
+                uint64_t offset = 0, size = 0, modifier = 0;
+                fd = allocateVulkanBlockLinear(req.width, req.height, req.ahbFormat,
+                                               req.drmModifier, &response.handle, &fourcc,
+                                               &response.stride, &offset, &size, &modifier);
+                if (fd >= 0) {
+                    response.status = 0;
+                    response.drmFourcc = fourcc;
+                    response.drmModifierBacked = 1;
+                    response.modifier = modifier;
+                    response.offset = offset;
+                    response.size = size;
+                } else {
+                    response.status = fd;
+                    fd = -1;
+                }
             } else {
-                response.status = fd;
-                fd = -1;
+                uint64_t stride = alignUp(static_cast<uint64_t>(req.width) * fmt.bpp, 256);
+                const uint64_t size = stride * req.height;
+                uint64_t offset = 0, actualSize = 0, modifier = 0;
+                uint32_t modifierBacked = 0;
+                fd = createUdmabuf(size, &stride, &offset, &actualSize, &modifier, &fmt.fourcc,
+                                   &modifierBacked);
+                if (fd >= 0) {
+                    uint32_t handle = gNextHandle++;
+                    if (gNextHandle == 0) gNextHandle = 1;
+                    response.status = 0;
+                    response.handle = handle;
+                    response.stride = static_cast<uint32_t>(stride);
+                    response.drmFourcc = fmt.fourcc;
+                    response.drmModifierBacked = 0;
+                    response.modifier = 0;
+                    response.offset = 0;
+                    response.size = actualSize;
+                } else {
+                    response.status = fd;
+                    fd = -1;
+                }
             }
         }
     } else if (op == kAllocOpCreateLinear &&
