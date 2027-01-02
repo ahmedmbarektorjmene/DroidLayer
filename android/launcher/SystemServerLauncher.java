@@ -119,6 +119,7 @@ public final class SystemServerLauncher {
         Thread.currentThread().setContextClassLoader(systemServerClassLoader);
         prefetchStandaloneSystemServerJars(systemServerClassLoader);
         HostNetworkAgent.start();
+        DroidLayerAudioRouting.start();
         DroidLayerWindowManager.start();
         ClipboardBridge.start();
         Class<?> server = Class.forName(

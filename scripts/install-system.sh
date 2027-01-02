@@ -226,7 +226,7 @@ if [ "$UNINSTALL" -eq 1 ]; then
   if [ -z "$DEST" ] && [ -n "${XDG_RUNTIME_DIR:-}" ] && command -v systemctl >/dev/null 2>&1; then
     systemctl --user disable --now droidlayerd.service >/dev/null 2>&1 || true
   fi
-  for bin in droidlayer droidlayerd droidlayer-presenter droidlayer-sandbox; do
+  for bin in droidlayer droidlayerd droidlayer-presenter droidlayer-sandbox droidlayer-gpu-server droidlayer-gpu-allocator droidlayer-audio-bridge; do
     rm -f "$BIN_DIR/$bin"
   done
   rm -f "$(join_path "$PREFIX" share/icons/hicolor/scalable/apps)/droidlayer.svg"
@@ -256,6 +256,9 @@ if [ "$DO_BUILD" -eq 1 ]; then
 fi
 
 RELEASE_DIR="${CARGO_TARGET_DIR:-$ROOT/target}/release"
+if [ "$DO_BUILD" -eq 1 ]; then
+  scripts/build-audio-bridge.sh --output "$RELEASE_DIR/droidlayer-audio-bridge"
+fi
 for bin in droidlayer droidlayerd droidlayer-presenter droidlayer-sandbox; do
   [ -x "$RELEASE_DIR/$bin" ] || die "missing $RELEASE_DIR/$bin (run without --no-build or build the workspace first)"
 done

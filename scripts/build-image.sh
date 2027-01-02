@@ -245,6 +245,8 @@ if [[ "$BUILD_GUEST" == 1 ]]; then
   [[ -x scripts/build-files-app.sh ]] && scripts/build-files-app.sh --stage
   [[ -x scripts/build-gpu-forward.sh ]] && scripts/build-gpu-forward.sh --stage
   [[ -x scripts/build-graphics-hal.sh ]] && scripts/build-graphics-hal.sh --stage
+  if [[ -x scripts/build-audio-hal.sh ]]; then scripts/build-audio-hal.sh --stage; fi
+  if [[ -x scripts/build-audio-bridge.sh ]]; then scripts/build-audio-bridge.sh; fi
 fi
 
 STAGED="$WORK_DIR/staged"

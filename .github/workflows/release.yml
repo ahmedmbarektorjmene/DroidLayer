@@ -31,7 +31,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             curl unzip zip python3 e2fsprogs android-sdk-libsparse-utils \
-            ca-certificates
+            ca-certificates pkg-config libpipewire-0.3-dev
 
       - name: Restore source, payload and build caches
         uses: actions/cache@v4
@@ -103,7 +103,8 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             curl ca-certificates build-essential pkg-config \
             libvulkan-dev libwayland-dev libxkbcommon-dev \
-            libcairo2-dev libpango1.0-dev libgdk-pixbuf-2.0-dev
+            libcairo2-dev libpango1.0-dev libgdk-pixbuf-2.0-dev \
+            libpipewire-0.3-dev
 
       - name: Restore cargo and binary caches
         uses: actions/cache@v4
@@ -128,6 +129,7 @@ jobs:
           g++ -std=c++17 -O2 -Wall -Wextra -Wno-unused-parameter \
             android/graphics/host_allocator.cpp \
             -o embed/droidlayer-gpu-allocator -lvulkan
+          scripts/build-audio-bridge.sh --output embed/droidlayer-audio-bridge
           cp target/release/droidlayerd embed/droidlayerd
           cp target/release/droidlayer-presenter embed/droidlayer-presenter
           cp target/release/droidlayer-sandbox embed/droidlayer-sandbox

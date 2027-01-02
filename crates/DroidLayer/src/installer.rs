@@ -735,7 +735,7 @@ fn write_embedded(name: &str, bytes: &[u8]) -> Result<PathBuf, String> {
 /// Extract any companion binaries embedded in this single-file droidlayer
 /// executable and return environment variable overrides for the daemon.
 pub fn prepare_embedded_companions() -> Result<Vec<(&'static str, PathBuf)>, String> {
-    let entries: [(&str, &str, &[u8], &str); 4] = [
+    let entries: [(&str, &str, &[u8], &str); 5] = [
         (
             "DROIDLAYER_PRESENTER_BIN",
             "droidlayer-presenter",
@@ -758,6 +758,12 @@ pub fn prepare_embedded_companions() -> Result<Vec<(&'static str, PathBuf)>, Str
             "DROIDLAYER_GPU_ALLOCATOR",
             "droidlayer-gpu-allocator",
             EMBEDDED_GPU_ALLOCATOR,
+            "",
+        ),
+        (
+            "DROIDLAYER_AUDIO_BRIDGE",
+            "droidlayer-audio-bridge",
+            EMBEDDED_AUDIO_BRIDGE,
             "",
         ),
     ];

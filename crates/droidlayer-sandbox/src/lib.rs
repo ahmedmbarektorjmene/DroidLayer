@@ -81,6 +81,10 @@ pub struct SandboxSpec {
     pub graphics_sockets: Vec<GraphicSocketBind>,
     #[serde(default)]
     pub graphics_devices: Vec<GraphicDeviceBind>,
+    /// Host audio bridge Unix socket bind-mounted into the guest (for example
+    /// /dev/socket/droidlayer_audio) for the audio HAL modules.
+    #[serde(default)]
+    pub audio_socket: Option<GraphicSocketBind>,
     /// Host home and host-mounted media exposed read-write at matching guest
     /// paths. `/root` is never included. Android apps still reach these files
     /// only through granted content URIs returned by the host picker broker;

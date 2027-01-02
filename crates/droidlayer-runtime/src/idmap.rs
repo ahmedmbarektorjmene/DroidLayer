@@ -266,6 +266,13 @@ pub fn build_sandbox_spec(
     }
     let mut graphics_sockets = Vec::new();
     let mut graphics_devices = Vec::new();
+    let audio_socket = cfg
+        .audio
+        .enabled
+        .then(|| droidlayer_sandbox::GraphicSocketBind {
+            host_path: cfg.audio.bridge_socket_path.clone(),
+            guest_path: cfg.audio.guest_socket_path.clone(),
+        });
     let mut env = BTreeMap::new();
     if cfg.graphics.enabled {
         graphics_sockets.push(droidlayer_sandbox::GraphicSocketBind {
@@ -321,6 +328,7 @@ pub fn build_sandbox_spec(
         binderfs: cfg.session.binderfs,
         graphics_sockets,
         graphics_devices,
+        audio_socket,
         host_paths,
         shared_home,
         network_config_dir: Some(layout.network_dir()),

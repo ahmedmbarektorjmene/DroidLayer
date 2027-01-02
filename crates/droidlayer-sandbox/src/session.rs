@@ -457,6 +457,17 @@ fn setup_mounts(
         bind_device(rootfs, &host_str, &dev.guest_path, 0o666)?;
     }
     fs::create_dir_all(rootfs.join("dev/socket")).map_err(|e| format!("mkdir dev/socket: {e}"))?;
+    if let Some(sock) = &spec.audio_socket {
+        if !sock.host_path.exists() {
+            eprintln!(
+                "droidlayer-sandbox: audio socket {} is not present yet",
+                sock.host_path.display()
+            );
+        } else {
+            let host_str = sock.host_path.to_string_lossy().into_owned();
+            bind_device(rootfs, &host_str, &sock.guest_path, 0o666)?;
+        }
+    }
 
     if spec.binderfs {
         let bdir = ensure_target(rootfs, "/dev/binderfs", false)?;
@@ -1358,10 +1369,204 @@ struct SockFprog {
 
 const BPF_LD_W_ABS: u16 = 0x20;
 const BPF_JMP_JEQ_K: u16 = 0x15;
+const BPF_JMP_JGE_K: u16 = 0x35;
 const BPF_RET_K: u16 = 0x06;
 const SECCOMP_RET_ALLOW: u32 = 0x7fff0000;
+const SECCOMP_RET_ERRNO_SUCCESS: u32 = 0x00050000;
 const SECCOMP_RET_ERRNO_EPERM: u32 = 0x00050000 | 1;
 const SECCOMP_RET_KILL_PROCESS: u32 = 0x80000000;
+
+/// Mirror Android init's `setrlimit nice 40 40` for guest processes. On hosts
+/// whose hard RLIMIT_NICE is lower (for example the common -11 ceiling from a
+/// desktop audio group), negative thread priorities requested by Android apps
+/// and media libraries would fail with EACCES. When the limit cannot be raised,
+/// let those out-of-range setpriority calls succeed as no-ops so apps that
+/// expect Android's init rlimit do not crash on a host policy difference.
+fn apply_nice_compat() -> Result<(), String> {
+    let mut rl = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    if unsafe { libc::getrlimit(libc::RLIMIT_NICE, &mut rl) } != 0 {
+        return Err(format!(
+            "getrlimit(RLIMIT_NICE): {}",
+            std::io::Error::last_os_error()
+        ));
+    }
+    let mut cur = rl.rlim_cur;
+    if cur < 40 && rl.rlim_max > cur {
+        let target = rl.rlim_max.min(40);
+        let next = libc::rlimit {
+            rlim_cur: target,
+            rlim_max: rl.rlim_max,
+        };
+        if unsafe { libc::setrlimit(libc::RLIMIT_NICE, &next) } == 0 {
+            cur = target;
+        }
+    }
+    if cur < 40 && rl.rlim_max < 40 {
+        let wanted = libc::rlimit {
+            rlim_cur: 40,
+            rlim_max: 40,
+        };
+        if unsafe { libc::setrlimit(libc::RLIMIT_NICE, &wanted) } == 0 {
+            cur = 40;
+        }
+    }
+    if cur >= 40 {
+        return Ok(());
+    }
+
+    let min_nice = 20i32.saturating_sub(cur.min(39) as i32);
+    if unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) } != 0 {
+        return Err(format!(
+            "PR_SET_NO_NEW_PRIVS: {}",
+            std::io::Error::last_os_error()
+        ));
+    }
+    let mut f = Vec::new();
+    f.push(SockFilter {
+        code: BPF_LD_W_ABS,
+        jt: 0,
+        jf: 0,
+        k: 4,
+    });
+    f.push(SockFilter {
+        code: BPF_JMP_JEQ_K,
+        jt: 1,
+        jf: 0,
+        k: 0xc000003e,
+    });
+    f.push(SockFilter {
+        code: BPF_RET_K,
+        jt: 0,
+        jf: 0,
+        k: SECCOMP_RET_KILL_PROCESS,
+    });
+    f.push(SockFilter {
+        code: BPF_LD_W_ABS,
+        jt: 0,
+        jf: 0,
+        k: 0,
+    });
+    if min_nice >= 0 {
+        // Negative priorities are all outside the allowed range.
+        f.push(SockFilter {
+            code: BPF_JMP_JEQ_K,
+            jt: 0,
+            jf: 5,
+            k: libc::SYS_setpriority as u32,
+        });
+        f.push(SockFilter {
+            code: BPF_LD_W_ABS,
+            jt: 0,
+            jf: 0,
+            k: 16,
+        });
+        f.push(SockFilter {
+            code: BPF_JMP_JEQ_K,
+            jt: 0,
+            jf: 3,
+            k: 0,
+        });
+        f.push(SockFilter {
+            code: BPF_LD_W_ABS,
+            jt: 0,
+            jf: 0,
+            k: 32,
+        });
+        f.push(SockFilter {
+            code: BPF_JMP_JGE_K,
+            jt: 0,
+            jf: 1,
+            k: 0x80000000,
+        });
+        f.push(SockFilter {
+            code: BPF_RET_K,
+            jt: 0,
+            jf: 0,
+            k: SECCOMP_RET_ERRNO_SUCCESS,
+        });
+        f.push(SockFilter {
+            code: BPF_RET_K,
+            jt: 0,
+            jf: 0,
+            k: SECCOMP_RET_ALLOW,
+        });
+    } else {
+        // Intercept negative priorities below min_nice (all negative values
+        // are greater as unsigned integers; test the sign bit first).
+        let threshold = min_nice as u32;
+        f.push(SockFilter {
+            code: BPF_JMP_JEQ_K,
+            jt: 0,
+            jf: 6,
+            k: libc::SYS_setpriority as u32,
+        });
+        f.push(SockFilter {
+            code: BPF_LD_W_ABS,
+            jt: 0,
+            jf: 0,
+            k: 16,
+        });
+        f.push(SockFilter {
+            code: BPF_JMP_JEQ_K,
+            jt: 0,
+            jf: 4,
+            k: 0,
+        });
+        f.push(SockFilter {
+            code: BPF_LD_W_ABS,
+            jt: 0,
+            jf: 0,
+            k: 32,
+        });
+        f.push(SockFilter {
+            code: BPF_JMP_JGE_K,
+            jt: 0,
+            jf: 2,
+            k: 0x80000000,
+        });
+        f.push(SockFilter {
+            code: BPF_JMP_JGE_K,
+            jt: 1,
+            jf: 0,
+            k: threshold,
+        });
+        f.push(SockFilter {
+            code: BPF_RET_K,
+            jt: 0,
+            jf: 0,
+            k: SECCOMP_RET_ERRNO_SUCCESS,
+        });
+        f.push(SockFilter {
+            code: BPF_RET_K,
+            jt: 0,
+            jf: 0,
+            k: SECCOMP_RET_ALLOW,
+        });
+    }
+    let prog = SockFprog {
+        len: f.len() as u16,
+        filter: f.as_ptr(),
+    };
+    let rc = unsafe {
+        libc::prctl(
+            libc::PR_SET_SECCOMP,
+            libc::SECCOMP_MODE_FILTER,
+            &prog as *const SockFprog,
+            0,
+            0,
+        )
+    };
+    if rc != 0 {
+        return Err(format!(
+            "PR_SET_SECCOMP(nice): {}",
+            std::io::Error::last_os_error()
+        ));
+    }
+    Ok(())
+}
 
 fn apply_seccomp_app() -> Result<(), String> {
     // Baseline app denylist (Milestone 1). Hardening to a tested allowlist is
@@ -1856,6 +2061,9 @@ fn spawn_task(
             eprintln!("droidlayer-sandbox: task {}: {msg}", task.id);
             unsafe { libc::_exit(125) };
         };
+        if let Err(e) = apply_nice_compat() {
+            fail_child(&format!("nice compatibility: {e}"));
+        }
         if profile == TaskProfile::App {
             if unsafe { libc::unshare(CLONE_NEWNS) } != 0 {
                 fail_child("unshare(CLONE_NEWNS) failed");

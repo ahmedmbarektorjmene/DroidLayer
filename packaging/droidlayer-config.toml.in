@@ -28,6 +28,13 @@ enabled = true
 gpu_socket_path = "/tmp/droidlayer-gpu.sock"
 allocator_socket_path = "/tmp/droidlayer-alloc.sock"
 
+[audio]
+enabled = true
+# Empty path is auto-discovered next to droidlayerd (droidlayer-audio-bridge).
+# bridge_daemon = "/usr/bin/droidlayer-audio-bridge"
+bridge_socket_path = "/tmp/droidlayer-audio.sock"
+guest_socket_path = "/dev/socket/droidlayer_audio"
+
 [[tasks]]
 id = "logd"
 program = "/system/bin/logd"

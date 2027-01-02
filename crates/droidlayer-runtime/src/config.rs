@@ -15,6 +15,8 @@ struct ConfigFile {
     #[serde(default)]
     graphics: GraphicsConfig,
     #[serde(default)]
+    audio: AudioConfig,
+    #[serde(default)]
     tasks: Vec<TaskConfig>,
 }
 
@@ -146,6 +148,33 @@ impl Default for GraphicsConfig {
     }
 }
 
+/// Host PipeWire audio bridge configuration.
+///
+/// The host bridge publishes each Android audio stream as an individually
+/// controllable PipeWire node and exchanges PCM with the guest HAL through a
+/// shared-memory ring passed over the control socket.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AudioConfig {
+    pub enabled: bool,
+    /// Host droidlayer-audio-bridge executable.
+    pub bridge_daemon: Option<PathBuf>,
+    pub bridge_socket_path: PathBuf,
+    /// Guest socket path bind-mounted from the host bridge socket.
+    pub guest_socket_path: String,
+}
+
+impl Default for AudioConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            bridge_daemon: None,
+            bridge_socket_path: PathBuf::from("/tmp/droidlayer-audio.sock"),
+            guest_socket_path: "/dev/socket/droidlayer_audio".into(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum Profile {
@@ -216,6 +245,7 @@ pub struct ResolvedConfig {
     pub daemon: DaemonConfig,
     pub session: SessionConfig,
     pub graphics: GraphicsConfig,
+    pub audio: AudioConfig,
     pub tasks: Vec<TaskConfig>,
 }
 
@@ -283,6 +313,7 @@ impl ResolvedConfig {
             daemon: parsed.daemon,
             session: parsed.session,
             graphics: parsed.graphics,
+            audio: parsed.audio,
             tasks: parsed.tasks,
         };
         resolved.validate()?;
@@ -329,6 +360,21 @@ impl ResolvedConfig {
                 if parsed.is_err() {
                     return Err("graphics.drm_modifier must be an unsigned integer".into());
                 }
+            }
+        }
+        if self.audio.enabled {
+            if self.audio.bridge_socket_path.as_os_str().is_empty() {
+                return Err("audio.bridge_socket_path must not be empty".into());
+            }
+            let guest = self.audio.guest_socket_path.as_str();
+            if !guest.starts_with('/')
+                || guest == "/"
+                || guest.split('/').any(|c| c == "..")
+                || guest.ends_with('/')
+            {
+                return Err(
+                    "audio.guest_socket_path must be an absolute file path without ..".into(),
+                );
             }
         }
         let mut seen = std::collections::BTreeSet::new();

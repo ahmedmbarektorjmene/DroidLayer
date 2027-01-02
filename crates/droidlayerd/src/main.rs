@@ -167,8 +167,10 @@ struct Daemon {
     pending_guest_apps: Vec<desktop::GuestAppInfo>,
     gpu_daemon: Option<Child>,
     allocator_daemon: Option<Child>,
+    audio_bridge: Option<Child>,
     gpu_retry_at: Option<Instant>,
     allocator_retry_at: Option<Instant>,
+    audio_retry_at: Option<Instant>,
     next_op_seq: u64,
     shutting_down: bool,
     shutdown_deadline: Option<Instant>,
@@ -275,6 +277,24 @@ fn find_allocator_daemon(cfg: &ResolvedConfig) -> Result<PathBuf, String> {
     check_executable(&candidate, "GPU allocator daemon").map_err(|_| {
         format!(
             "cannot find droidlayer-gpu-allocator in {}; install it or set graphics.allocator_daemon",
+            dir.display()
+        )
+    })
+}
+
+fn find_audio_bridge(cfg: &ResolvedConfig) -> Result<PathBuf, String> {
+    if let Some(p) = cfg.audio.bridge_daemon.as_ref() {
+        return check_executable(p, "audio.bridge_daemon");
+    }
+    if let Some(p) = std::env::var_os("DROIDLAYER_AUDIO_BRIDGE") {
+        return check_executable(Path::new(&p), "DROIDLAYER_AUDIO_BRIDGE");
+    }
+    let exe = std::env::current_exe().map_err(|e| format!("current_exe: {e}"))?;
+    let dir = exe.parent().unwrap_or_else(|| Path::new("."));
+    let candidate = dir.join("droidlayer-audio-bridge");
+    check_executable(&candidate, "audio bridge").map_err(|_| {
+        format!(
+            "cannot find droidlayer-audio-bridge in {}; install it or set audio.bridge_daemon",
             dir.display()
         )
     })
@@ -914,6 +934,7 @@ exit 0
                     self.session_restart_at = None;
                     self.session_backoff_ms = 500;
                     self.ensure_gpu_daemon();
+                    self.ensure_audio_bridge();
                     self.refresh_host_network();
                     self.start_session();
                 }
@@ -2107,6 +2128,18 @@ exit 20
         }
     }
 
+    fn stop_audio_bridge(&mut self, reason: &str) {
+        if let Some(mut child) = self.audio_bridge.take() {
+            let pid = child.id();
+            let _ = child.kill();
+            let _ = child.wait();
+            self.log(
+                "INFO",
+                &format!("stopped audio bridge pid={pid} ({reason})"),
+            );
+        }
+    }
+
     fn stop_gpu_daemon(&mut self, reason: &str) {
         let gpu = self.gpu_daemon.take();
         let allocator = self.allocator_daemon.take();
@@ -2144,6 +2177,18 @@ exit 20
                 &format!("GPU allocator pid={pid} exited status={status}"),
             );
             self.allocator_retry_at = Some(Instant::now() + Duration::from_secs(2));
+        }
+        let audio_exited = self
+            .audio_bridge
+            .as_mut()
+            .and_then(|child| child.try_wait().ok().flatten().map(|s| (child.id(), s)));
+        if let Some((pid, status)) = audio_exited {
+            self.audio_bridge = None;
+            self.log(
+                "WARN",
+                &format!("audio bridge pid={pid} exited status={status}"),
+            );
+            self.audio_retry_at = Some(Instant::now() + Duration::from_secs(2));
         }
     }
 
@@ -2358,6 +2403,91 @@ exit 20
         }
     }
 
+    fn ensure_audio_bridge(&mut self) {
+        if !self.cfg.audio.enabled || self.shutting_down || self.audio_bridge.is_some() {
+            return;
+        }
+        if let Some(at) = self.audio_retry_at {
+            if Instant::now() < at {
+                return;
+            }
+        }
+        self.audio_retry_at = None;
+        let bin = match find_audio_bridge(&self.cfg) {
+            Ok(bin) => bin,
+            Err(e) => {
+                self.log("ERROR", &format!("audio bridge unavailable: {e}"));
+                self.audio_retry_at = Some(Instant::now() + Duration::from_secs(5));
+                return;
+            }
+        };
+        let socket = self.cfg.audio.bridge_socket_path.clone();
+        if let Some(parent) = socket.parent() {
+            if let Err(e) = fs::create_dir_all(parent) {
+                self.log(
+                    "ERROR",
+                    &format!("audio bridge: create {}: {e}", parent.display()),
+                );
+                return;
+            }
+        }
+        let _ = fs::remove_file(&socket);
+        let Some(log) = self.open_daemon_log("audio-bridge.log") else {
+            return;
+        };
+        let (Ok(stdout), Ok(stderr)) = (log.try_clone(), log.try_clone()) else {
+            self.log("ERROR", "audio bridge: clone log handle failed");
+            return;
+        };
+        let mut command = Command::new(&bin);
+        command
+            .arg("--socket")
+            .arg(&socket)
+            .stdin(Stdio::null())
+            .stdout(Stdio::from(stdout))
+            .stderr(Stdio::from(stderr));
+        match command.spawn() {
+            Ok(mut child) => {
+                let pid = child.id();
+                let deadline = Instant::now() + Duration::from_secs(3);
+                while Instant::now() < deadline {
+                    if let Ok(Some(status)) = child.try_wait() {
+                        self.log(
+                            "ERROR",
+                            &format!(
+                                "audio bridge pid={pid} exited during startup status={status}"
+                            ),
+                        );
+                        self.audio_retry_at = Some(Instant::now() + Duration::from_secs(2));
+                        return;
+                    }
+                    if socket.exists() {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                if !socket.exists() {
+                    self.log(
+                        "WARN",
+                        "audio bridge socket not ready yet; continuing startup",
+                    );
+                }
+                self.log(
+                    "INFO",
+                    &format!("started audio bridge pid={pid} bin={}", bin.display()),
+                );
+                self.audio_bridge = Some(child);
+            }
+            Err(e) => {
+                self.log(
+                    "ERROR",
+                    &format!("audio bridge: spawn {}: {e}", bin.display()),
+                );
+                self.audio_retry_at = Some(Instant::now() + Duration::from_secs(2));
+            }
+        }
+    }
+
     fn spawn_presenter_for(&mut self, display_id: i64, package: &str, title_hint: &str) {
         if self.presenters.contains_key(&display_id) {
             return;
@@ -2555,6 +2685,7 @@ exit 20
         self.log("INFO", "shutdown requested");
         self.stop_all_presenters("daemon shutdown");
         self.drop_controller();
+        self.stop_audio_bridge("daemon shutdown");
         self.stop_gpu_daemon("daemon shutdown");
         let grace = self.cfg.daemon.shutdown_grace_ms;
         if let Some(session) = self.session.as_mut() {
@@ -2677,6 +2808,7 @@ exit 20
             self.session_desired = true;
             self.refresh_host_network();
             self.ensure_gpu_daemon();
+            self.ensure_audio_bridge();
             self.start_session();
         }
         loop {
@@ -2715,6 +2847,7 @@ exit 20
             self.reap_gpu_daemon();
             if !self.shutting_down && (self.session.is_some() || self.session_desired) {
                 self.ensure_gpu_daemon();
+                self.ensure_audio_bridge();
                 if self
                     .network_retry_at
                     .map(|t| Instant::now() >= t)
@@ -2754,6 +2887,7 @@ exit 20
             }
             std::thread::sleep(Duration::from_millis(10));
         }
+        self.stop_audio_bridge("daemon exit");
         self.stop_gpu_daemon("daemon exit");
         self.clean_shutdown = true;
         self.write_state();
@@ -2924,8 +3058,10 @@ fn main() {
         pending_guest_apps: Vec::new(),
         gpu_daemon: None,
         allocator_daemon: None,
+        audio_bridge: None,
         gpu_retry_at: None,
         allocator_retry_at: None,
+        audio_retry_at: None,
         next_op_seq: 0,
         shutting_down: false,
         shutdown_deadline: None,

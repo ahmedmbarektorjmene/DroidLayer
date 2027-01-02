@@ -21,6 +21,7 @@ fn main() {
         ("EMBEDDED_SANDBOX", "droidlayer-sandbox"),
         ("EMBEDDED_GPU_SERVER", "droidlayer-gpu-server"),
         ("EMBEDDED_GPU_ALLOCATOR", "droidlayer-gpu-allocator"),
+        ("EMBEDDED_AUDIO_BRIDGE", "droidlayer-audio-bridge"),
     ];
     let mut generated = String::new();
     for (ident, file) in entries {
